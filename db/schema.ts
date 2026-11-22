@@ -152,3 +152,17 @@ export const changeAudit = pgTable('change_audit', { id: id(), companyId: uuid('
 
 export const companyRelations = relations(companies, ({ many }) => ({ memberships: many(memberships), departments: many(departments), sites: many(sites), groups: many(groups) }));
 export const userRelations = relations(users, ({ many }) => ({ memberships: many(memberships), sessions: many(sessions), recoveryTokens: many(recoveryTokens), peopleAudit: many(peopleAudit) }));
+
+export const knowledgeArticles = pgTable('knowledge_articles', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(), body: text('body').notNull(), visibility: text('visibility').notNull(), status: text('status').default('draft').notNull(), ownerId: uuid('owner_id').notNull().references(() => users.id), reviewerId: uuid('reviewer_id').references(() => users.id), reviewDueAt: timestamp('review_due_at', { withTimezone: true }), publishedAt: timestamp('published_at', { withTimezone: true }), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex('knowledge_articles_company_title_idx').on(t.companyId, t.title)]);
+export const mailboxMessages = pgTable('mailbox_messages', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), messageId: text('message_id').notNull(), sender: text('sender').notNull(), subject: text('subject').notNull(), body: text('body').notNull(), ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }), loopSuppressed: boolean('loop_suppressed').default(false).notNull(), receivedAt: timestamp('received_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex('mailbox_messages_company_message_idx').on(t.companyId, t.messageId)]);
+export const outboundEmails = pgTable('outbound_emails', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }), toAddress: text('to_address').notNull(), subject: text('subject').notNull(), body: text('body').notNull(), idempotencyKey: text('idempotency_key').notNull(), state: text('state').default('queued').notNull(), attempts: integer('attempts').default(0).notNull(), nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }), lastError: text('last_error'), messageId: text('message_id'), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex('outbound_emails_company_idempotency_idx').on(t.companyId, t.idempotencyKey)]);
+export const reportExports = pgTable('report_exports', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), actorUserId: uuid('actor_user_id').notNull().references(() => users.id), reportType: text('report_type').notNull(), rowCount: integer('row_count').notNull(), createdAt: createdAt(),
+});

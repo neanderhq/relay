@@ -43,6 +43,13 @@
       "when": 1795383275062,
       "tag": "0006_assets_problems_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795384000000,
+      "tag": "0007_knowledge_mail_reports",
+      "breakpoints": true
     }
   ]
 }

@@ -112,3 +112,7 @@ offer is complete.
 - `CI=true node --test tests/catalog.test.mjs` and `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true node --test tests/catalog.integration.test.mjs` — not run in this implementation pass.
 - `pnpm dev` from the repository root — expected local URL `http://localhost:3000`.
 - `CI=true node --test tests/assets-problems-changes.test.mjs` — focused asset CSV/validation and change transition tests are intended for this slice; PostgreSQL integration is not run here.
+
+## Knowledge, mail, reporting evidence (local slice)
+
+The local implementation adds company-scoped knowledge articles with employee versus IT-only visibility, draft/published/archived states, review due dates, and owner/reviewer separation. Mail ingestion deduplicates provider message IDs, rejects unknown senders, matches explicit ticket thread markers, and suppresses generated-loop messages. Outbound mail has idempotency keys, queued/sent/failed states, bounded retry timestamps, and durable error fields; there is no configured provider or scheduler, so no actual round-trip delivery is claimed. Reports calculate backlog, aging, workload, and resolution counts from ticket data and authorized CSV exports exclude private messages and attachments while recording export audits. Satisfaction and approval-specific report inputs, archive/restore, and verified database/attachment/configuration recovery remain unresolved.
