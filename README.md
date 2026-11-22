@@ -1,7 +1,8 @@
 # Relay
 
 Private Relay repository initialized from Neander App Starter.
-The starting source is a minimal Next.js/React/TypeScript shell and health route.
+The current slice provides a PostgreSQL-backed identity foundation, company-scoped
+People administration, and a workspace shell that labels future ITSM modules honestly.
 
 ## Development
 
@@ -18,8 +19,13 @@ Open http://localhost:3000. Application source is in `app/`; the display name is
 `project.json`. No credentials or external services are needed for the shell.
 Put real local environment values in ignored `.env.local`.
 
-Identity development uses the local PostgreSQL service above. Run its integration
-tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`.
+Identity and People development uses the local PostgreSQL service above. Run its
+integration tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`.
+People administration is available to signed-in company admins and IT managers at
+`/api/people?companyId=...`; updates are non-destructive, preserve audit history,
+and revoke sessions when access is deactivated. Employee CSV imports use the
+`type=import` POST body as a validation preview; they reject bad headers, duplicate
+emails, and formula-like values before any persistence is attempted.
 
 ## Checks
 
@@ -49,11 +55,12 @@ acceptance; see [release procedure](docs/acceptance.md).
 
 ## Layout
 
-- `app/`: framework shell and `/api/health`.
+- `app/`: workspace shell and API routes, including `/api/people` and `/api/health`.
+- `db/`, `lib/people/`: Drizzle schema/migrations and People authorization/data access.
 - `.github/`: CI, CODEOWNERS and PR checklist.
 - `.neander/`: deployment recipe, Dockerfile and entrypoint.
 - `scripts/`, `tests/`: verification and repository setup tools.
-- `docs/`: technical setup, verification and source provenance.
+- `docs/`: technical setup, verification, source provenance, and the [offer evidence matrix](docs/relay-spec.md).
 
 Third-party packages retain their licenses. No open-source license is supplied
 for this private repository; review licensing before public release. Source

@@ -1,4 +1,28 @@
-import project from '../project.json';
-export default function Home() {
-  return <main><p>{project.name}</p><h1>Ready to build.</h1></main>;
+import { sessionToken } from '../lib/auth/http.ts';
+import { getSession } from '../lib/auth/service.ts';
+
+export const dynamic = 'force-dynamic';
+
+const modules = [
+  ['People', 'Manage company users, roles, departments, sites, and groups.', true],
+  ['Tickets', 'Incidents and service requests are coming next.', false],
+  ['Catalog', 'Service forms and approval flows are coming next.', false],
+  ['SLAs', 'Working hours, targets, and escalations are coming next.', false],
+  ['Assets', 'Equipment and license records are coming next.', false],
+  ['Problems', 'Root cause and known-error tracking is coming next.', false],
+  ['Changes', 'Change planning and approvals are coming next.', false],
+  ['Knowledge', 'Employee and IT knowledge articles are coming next.', false],
+  ['Reports', 'Operational reporting and exports are coming next.', false],
+] as const;
+
+export default async function Home() {
+  const current = await getSession(await sessionToken());
+  return <main className="workspace">
+    <header className="workspaceHeader">
+      <div><p className="eyebrow">Relay ITSM workspace</p><h1>Work clearly. Resolve reliably.</h1><p className="lede">A shared service desk for your people, requests, and operational work.</p></div>
+      <div className="identity" aria-label="Current authentication state"><span className={`statusDot ${current ? 'signedIn' : ''}`} />{current ? <><strong>{current.publicUser.name}</strong><span>{current.publicUser.role.replace('_', ' ')} · signed in</span></> : <><strong>Guest preview</strong><span>Sign in to access company data</span></>}</div>
+    </header>
+    <section className="moduleGrid" aria-label="Relay modules">{modules.map(([name, description, ready]) => <article className={`moduleCard ${ready ? 'ready' : 'planned'}`} key={name}><div className="moduleTop"><h2>{name}</h2><span>{ready ? 'Available' : 'Planned'}</span></div><p>{description}</p>{ready && <a href="/api/me">View current access →</a>}</article>)}</section>
+    <footer><span>Relay</span><span>Private workspace · company-scoped access</span></footer>
+  </main>;
 }

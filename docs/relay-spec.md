@@ -1,0 +1,110 @@
+# Relay offer evidence matrix
+
+This matrix records the current state against the authoritative offer at
+`/Users/ibrahimghost/Desktop/Consegna-Sourabh/review-22nov/relay-scope.md`.
+Labels mean **Pass** (implemented and checked), **Partial** (some behavior is
+implemented), **Not run** (no evidence collected), or **Blocked** (a dependency
+prevents verification). This is a delivery snapshot, not a claim that the full
+offer is complete.
+
+## PLATFORM
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| MacBook; build/test/publish in Neander with hosting/database and AI credits | Repository and local checks exist; hosted release evidence is not available in this run. | Partial |
+| Authentication, recovery, sessions; no unagreed paid service | PostgreSQL/Drizzle auth, recovery, opaque tokens, and revocable sessions are implemented; provider/fee disclosure is not complete. | Partial |
+
+## SCOPE 1 — People
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Companies, departments, sites, groups, roles and accounts | Schema and company-scoped People APIs cover these records and roles. | Partial |
+| Invitations and validated employee CSV | Invitation acceptance exists; CSV parser validates headers, duplicates, formula-like values, email, role, and names. | Partial |
+| Permissions, deactivation, reassignment, history | Admin/IT-manager checks, tenant isolation, non-destructive deactivation, session revocation, and audit records are implemented. | Partial |
+
+## SCOPE 2 — Portal and tickets
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Search, submit, files, tracking, queues, filters, assignment, replies, resolution and links | No ticket domain or portal implementation exists. | Not run |
+
+## SCOPE 3 — Catalog
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Service forms, checklists, ordered approvals, reapproval and history | No catalog implementation exists. | Not run |
+
+## SCOPE 4 — SLAs and rules
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Targets, working hours, priorities, routing, reminders and escalation | No SLA/rules implementation exists. | Not run |
+
+## SCOPE 5 — Assets and services
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Equipment, licenses, custody, warranty, import/export and history | No asset/service implementation exists. | Not run |
+
+## SCOPE 6 — Problems
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Related incidents, owners, causes, workarounds and resolution | No problem implementation exists. | Not run |
+
+## SCOPE 7 — Changes
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Templates, approvals, risk, plans, schedule and transition rules | No change implementation exists. | Not run |
+
+## SCOPE 8 — Knowledge and mail
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Articles, inbound mailbox, outbound replies, invitations, resets, retries and loop prevention | Auth routes exist; knowledge, mailbox, outbound delivery, retries, and loop prevention are not implemented. | Partial |
+
+## SCOPE 9 — Reports and recovery
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Backlog, workload, SLA, satisfaction, exports, audits, archive and backup restore | People audit records exist; reports, archive, attachments, and verified backup/restore do not. | Partial |
+
+## RELIABILITY / TESTING
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Persistent data and server validation | Drizzle/PostgreSQL schema, route validation, and migration are present. | Partial |
+| Safe uploads and private-data boundaries | No file/upload or ticket search/export surface exists to test. | Not run |
+| Atomic updates, retries, conflicts, draft retention, recovery | People writes use transactions and deactivation revokes sessions; broader workflows are absent. | Partial |
+| Synthetic companies and role/session/token tests | Two-company PostgreSQL fixture plus unit auth tests pass under configured DATABASE_URL. | Pass |
+| End-to-end ticket, catalog, asset, problem and change scenarios | Those modules are not implemented. | Not run |
+| CSV bad headers/duplicates/formula-safe behavior | Parser tests cover these validation paths. | Pass |
+| Preview and published desktop/phone checks | Local preview can be launched; published and phone evidence is unavailable. | Not run |
+
+## DELIVERY
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Published URL, account email, walkthrough, secure test roles | No published delivery package or walkthrough exists. | Not run |
+| Rules, import samples, providers/jobs and recovery instructions | Local setup is documented; provider/jobs and complete recovery runbook are absent. | Partial |
+| Fixed/unresolved bugs with reproduction and retest | This matrix records known scope gaps; no complete release issue register exists. | Partial |
+
+## EXCLUDED
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| AI, chat/voice/social, SSO, discovery/control, procurement/finance, enterprise CMDB, paging, deployments, MSP billing, full HR, native mobile | No excluded module was added by this slice. | Pass |
+
+## OFFER TERMS
+
+| Requirement | Evidence | Status |
+| --- | --- | --- |
+| Private `neanderhq/relay`, feature branches, PRs, protected main | Work is on `feature/relay-itsm-scope`; main was not edited. | Partial |
+| Neander hosting/database, authorized credits, provider/access/fee disclosure | Local PostgreSQL and repository checks are configured; hosted/provider disclosure remains unresolved. | Blocked |
+| Agree limitations and preserve records/accounts | Scope limitations are explicit here; full delivery acceptance has not occurred. | Partial |
+
+## Current evidence commands
+
+- `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true pnpm verify` — passed with 5 JavaScript tests, 7 policy tests, lint, TypeScript, and build; Node 26 was used instead of the pinned Node 24.
+- `pnpm dev` from the repository root — expected local URL `http://localhost:3000`.

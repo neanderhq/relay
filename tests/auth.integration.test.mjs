@@ -14,6 +14,7 @@ integration('PostgreSQL identity schema is reachable for two-company fixtures', 
     const [user] = await sql`insert into users (email, name, password_hash) values (${`person-${suffix}@example.test`}, 'Test Person', ${await hashPassword('correct horse battery staple')}) returning id`;
     await sql`insert into memberships (user_id, company_id, role) values (${user.id}, ${companyA.id}, 'admin'), (${user.id}, ${companyB.id}, 'requester')`;
     const { createSession, getSession, requestRecovery, resetPassword } = await import('../lib/auth/service.ts');
+    const { createPerson, listPeople, updatePerson } = await import('../lib/people/service.ts');
     const token = await createSession(user.id);
     assert.equal((await getSession(token, companyA.id)).membership.role, 'admin');
     assert.equal((await getSession(token, '00000000-0000-0000-0000-000000000000')), null);
@@ -22,6 +23,14 @@ integration('PostgreSQL identity schema is reachable for two-company fixtures', 
     assert.equal(await resetPassword(recovery, 'new secure password 123'), true);
     assert.equal(await resetPassword(recovery, 'another secure password 123'), false);
     assert.equal(await getSession(token, companyA.id), null);
+    await sql`update users set active = true where id = ${user.id}`;
+    const createdPerson = await createPerson(companyA.id, user.id, 'admin', { email: `other-${suffix}@example.test`, name: 'Other Person', password: 'correct horse battery staple', role: 'requester' });
+    assert.equal((await listPeople(companyA.id)).people.some((person) => person.id === createdPerson.id), true);
+    assert.equal((await listPeople(companyB.id)).people.some((person) => person.id === createdPerson.id), false);
+    await assert.rejects(() => updatePerson(companyA.id, user.id, 'admin', user.id, { active: false }), /retain an active admin/);
+    await updatePerson(companyA.id, user.id, 'admin', createdPerson.id, { role: 'admin' });
+    await updatePerson(companyA.id, user.id, 'admin', createdPerson.id, { active: false });
+    await assert.rejects(() => updatePerson(companyB.id, user.id, 'admin', createdPerson.id, { active: true }), /Person not found/);
     const { tokenDigest } = await import('../lib/auth/crypto.ts');
     const expiredToken = `expired-${suffix}`;
     await sql`insert into recovery_tokens (user_id, token_hash, expires_at) values (${user.id}, ${tokenDigest(expiredToken)}, now() - interval '1 minute')`;
