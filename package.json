@@ -14,6 +14,9 @@
     "lint": "eslint .",
     "test": "node --test tests/*.test.mjs",
     "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
+    "evidence": "node scripts/generate-evidence.mjs",
+    "neander:check": "node scripts/neander-check.mjs",
+    "phone:smoke": "node scripts/phone-smoke.mjs",
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
     "test:production": "node scripts/verify-production.mjs"
   },

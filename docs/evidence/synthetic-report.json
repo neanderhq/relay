@@ -1,0 +1,33 @@
+{
+  "generatedAt": "2026-11-22T17:40:55.563Z",
+  "dataDir": "isolated-temp",
+  "dataset": {
+    "companies": 2,
+    "primaryUsers": 500,
+    "primaryTickets": 500,
+    "secondCompanyId": "co_second"
+  },
+  "timingsMs": {
+    "bootstrapAndUsers": 738,
+    "concurrentTicketCreates": 712,
+    "paginatedReads": 1,
+    "maxPageRead": 0
+  },
+  "pagination": {
+    "pageSize": 50,
+    "pages": 10
+  },
+  "concurrency": {
+    "attempted": 500,
+    "uniqueIds": 500,
+    "duplicateIdempotencyReplay": true
+  },
+  "isolation": {
+    "secondCompanyPresent": true,
+    "routeDenialFixture": "tests/relay-api.test.mjs"
+  },
+  "limitations": [
+    "Synthetic records use isolated local state and do not certify managed Neander throughput.",
+    "Provider round trips and phone evidence require external credentials/device."
+  ]
+}

@@ -1,0 +1,5 @@
+import { chromium } from '@playwright/test';
+const origin = process.env.RELAY_PUBLISHED_URL;
+if (!origin) { console.log(JSON.stringify({ status: 'Blocked', reason: 'RELAY_PUBLISHED_URL is not configured; no published Neander URL was supplied.' })); process.exit(2); }
+const browser = await chromium.launch({ headless: true });
+try { const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 }); const errors = []; page.on('pageerror', (error) => errors.push(error.message)); await page.goto(origin, { waitUntil: 'networkidle' }); const width = await page.evaluate(() => document.documentElement.scrollWidth); await page.screenshot({ path: 'test-results/relay-phone.png', fullPage: true }); const result = { status: errors.length || width > 390 ? 'Fail' : 'Pass', origin, viewport: '390x844', scrollWidth: width, errors, screenshot: 'test-results/relay-phone.png' }; console.log(JSON.stringify(result, null, 2)); process.exit(result.status === 'Pass' ? 0 : 1); } finally { await browser.close(); }

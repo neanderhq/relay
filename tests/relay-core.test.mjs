@@ -13,6 +13,7 @@ import {
   getSession,
   createTicket,
   readState,
+  calculateWorkingDueAt,
 } from '../lib/store.ts';
 
 let dataDir;
@@ -46,5 +47,11 @@ test('ticket creation is durable and records an audit event', async () => {
   const state = await readState();
   assert.equal(state.tickets.length, 1);
   assert.ok(state.auditEvents.some((event) => event.entityId === ticket.id && event.action === 'ticket.created'));
+});
+
+test('working-hour SLA calculation skips weekends and holidays', () => {
+  const company = { id: 'co', name: 'Acme', createdAt: new Date().toISOString(), timezone: 'UTC', workingHours: { start: '09:00', end: '17:00', days: [1, 2, 3, 4, 5] }, holidays: ['2026-11-23'] };
+  const due = calculateWorkingDueAt(company, '2026-11-20T16:00:00.000Z', 120);
+  assert.equal(due, '2026-11-24T10:00:00.000Z');
 });
 

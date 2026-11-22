@@ -1,0 +1,5 @@
+id,area,reproduction,expected,actual,environment,status,workaround,retest
+BUG-001,Neander import,present no NEANDER_PROJECT_URL and run scripts/neander-check.mjs,Import cloned repo and publish a private preview,Credentials are unavailable so no import is attempted,local Codex workspace,Blocked,Provide connected Neander project/account credentials,Not run
+BUG-002,Outbound email,leave SMTP_URL unset and run POST /api/jobs/run,Invitation/reset job is delivered or reports provider error,Job remains blocked with SMTP_URL is not configured,Node 24 local,Pass,Configure SMTP_URL and replay the job,Passed locally
+BUG-003,Off-host backup,leave BACKUP_WEBHOOK_URL unset and create a backup,Snapshot is uploaded and recoverable off host,Local checksum snapshot is retained and delivery job is blocked,Node 24 local,Pass,Configure BACKUP_WEBHOOK_URL and replay the job,Passed locally
+BUG-004,Phone acceptance,run scripts/phone-smoke.mjs without RELAY_PUBLISHED_URL,Published app renders at 390px with no overflow,Script reports Blocked because no published URL exists,Local Codex workspace,Blocked,Supply published Neander URL and phone/device access,Not run

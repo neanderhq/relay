@@ -39,3 +39,13 @@ managed Neander publish, real mailbox round trip, off-host backup restore, and a
 phone capture still require the connected Neander/provider accounts and should be
 recorded as Pass, Partial, or Blocked during acceptance rather than inferred from local
 tests.
+
+Second-phase evidence commands:
+
+- `pnpm evidence` writes the 500-user/500-ticket synthetic dataset and timing report to `docs/evidence/synthetic-report.json`.
+- `pnpm neander:check` reports whether the required Neander project/account connection is present.
+- `pnpm phone:smoke` runs a 390px Playwright smoke against `RELAY_PUBLISHED_URL`, or exits as Blocked when no published URL is configured.
+
+See `docs/evidence/requirements-matrix.md`, `docs/evidence/bug-sheet.csv`, and
+`docs/evidence/provider-readiness.md` for requirement-by-requirement status and
+provider costs/access boundaries.
