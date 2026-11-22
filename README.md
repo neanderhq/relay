@@ -52,6 +52,14 @@ human public replies record first response while private notes and auto-receipts
 do not. Reminder/escalation events are idempotent records for a future scheduler;
 production scheduler and email evidence are not included.
 
+Assets, services, problems, and changes are available from `/assets`, `/problems`,
+and `/changes` and their company-scoped APIs. Asset custody changes require an
+expected current custodian and record transfer/return history; CSV import is a
+validation preview that rejects unsafe formula-like values. Problems link only to
+company tickets. Change templates and records enforce approval transitions and
+invalidate approvals after material plan edits. Deployment execution, scanning,
+and production integration evidence remain out of scope for this slice.
+
 ## Checks
 
 ```sh

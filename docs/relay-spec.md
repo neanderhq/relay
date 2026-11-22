@@ -44,19 +44,19 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Equipment, licenses, custody, warranty, import/export and history | No asset/service implementation exists. | Not run |
+| Equipment, licenses, custody, warranty, import/export and history | Company-scoped equipment/license records, services, unique asset tags, custodian/site/status, warranty/renewal fields, safe CSV preview parsing, custody transfer/return history, and optimistic conflict checks are implemented. Binary scanning and PostgreSQL integration evidence are not run. | Partial |
 
 ## SCOPE 6 — Problems
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Related incidents, owners, causes, workarounds and resolution | No problem implementation exists. | Not run |
+| Related incidents, owners, causes, workarounds and resolution | Company-scoped problem records link to same-company tickets and record owners, root cause, workaround, known error, resolution, status, and audit history. | Partial |
 
 ## SCOPE 7 — Changes
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Templates, approvals, risk, plans, schedule and transition rules | No change implementation exists. | Not run |
+| Templates, approvals, risk, plans, schedule and transition rules | Standard/normal/emergency templates and records include risk, implementation/test/rollback plans, service/asset link tables, schedule/outcome fields, guarded transitions, idempotent manager decisions, and material-edit approval invalidation. Execution and production change evidence are not included. | Partial |
 
 ## SCOPE 8 — Knowledge and mail
 
@@ -111,3 +111,4 @@ offer is complete.
 - `CI=true pnpm check` and `CI=true node --test tests/sla.test.mjs` — SLA type and focused calendar/pause/response tests passed under Node 26; the PostgreSQL SLA integration test is not run in this implementation pass.
 - `CI=true node --test tests/catalog.test.mjs` and `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true node --test tests/catalog.integration.test.mjs` — not run in this implementation pass.
 - `pnpm dev` from the repository root — expected local URL `http://localhost:3000`.
+- `CI=true node --test tests/assets-problems-changes.test.mjs` — focused asset CSV/validation and change transition tests are intended for this slice; PostgreSQL integration is not run here.

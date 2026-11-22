@@ -36,6 +36,13 @@
       "when": 1795381931861,
       "tag": "0005_sla_rules",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795383275062,
+      "tag": "0006_assets_problems_changes",
+      "breakpoints": true
     }
   ]
 }
