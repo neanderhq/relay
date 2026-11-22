@@ -9,6 +9,11 @@ export const messageVisibility = pgEnum('message_visibility', ['public', 'privat
 export const taskStatus = pgEnum('task_status', ['open', 'in_progress', 'completed', 'cancelled']);
 export const ticketLinkType = pgEnum('ticket_link_type', ['related', 'duplicate']);
 export const attachmentVisibility = pgEnum('attachment_visibility', ['public', 'private']);
+export const catalogItemType = pgEnum('catalog_item_type', ['laptop', 'software', 'starter', 'leaver']);
+export const catalogRequestStatus = pgEnum('catalog_request_status', ['pending_approval', 'approved', 'rejected', 'cancelled', 'in_fulfillment', 'fulfilled']);
+export const approvalStage = pgEnum('approval_stage', ['manager', 'service_owner']);
+export const approvalDecision = pgEnum('approval_decision', ['pending', 'approved', 'rejected']);
+export const catalogTaskStatus = pgEnum('catalog_task_status', ['open', 'in_progress', 'completed', 'cancelled']);
 
 const id = () => uuid('id').defaultRandom().primaryKey();
 const createdAt = () => timestamp('created_at', { withTimezone: true }).defaultNow().notNull();
@@ -69,6 +74,36 @@ export const ticketAttachments = pgTable('ticket_attachments', {
 
 export const ticketAudit = pgTable('ticket_audit', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), actorUserId: uuid('actor_user_id').notNull().references(() => users.id), action: text('action').notNull(), details: jsonb('details').$type<Record<string, unknown>>().notNull(), createdAt: createdAt(),
+});
+
+export const catalogForms = pgTable('catalog_forms', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  itemType: catalogItemType('item_type').notNull(), version: integer('version').notNull(), title: text('title').notNull(),
+  schema: jsonb('schema').$type<Record<string, unknown>>().notNull(), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
+}, (t) => [uniqueIndex('catalog_forms_company_type_version_idx').on(t.companyId, t.itemType, t.version)]);
+
+export const catalogRequests = pgTable('catalog_requests', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  formId: uuid('form_id').notNull().references(() => catalogForms.id), requesterId: uuid('requester_id').notNull().references(() => users.id),
+  itemType: catalogItemType('item_type').notNull(), formVersion: integer('form_version').notNull(), formData: jsonb('form_data').$type<Record<string, unknown>>().notNull(),
+  status: catalogRequestStatus('status').default('pending_approval').notNull(), ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }),
+  cancellationReason: text('cancellation_reason'), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex('catalog_requests_company_updated_idx').on(t.companyId, t.updatedAt)]);
+
+export const catalogApprovals = pgTable('catalog_approvals', {
+  id: id(), requestId: uuid('request_id').notNull().references(() => catalogRequests.id, { onDelete: 'cascade' }),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), stage: approvalStage('stage').notNull(), approverId: uuid('approver_id').notNull().references(() => users.id),
+  decision: approvalDecision('decision').default('pending').notNull(), decisionBy: uuid('decision_by').references(() => users.id), decisionAt: timestamp('decision_at', { withTimezone: true }), comment: text('comment'), idempotencyKey: text('idempotency_key'),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex('catalog_approvals_request_stage_idx').on(t.requestId, t.stage), uniqueIndex('catalog_approvals_request_idempotency_idx').on(t.requestId, t.idempotencyKey)]);
+
+export const catalogTasks = pgTable('catalog_tasks', {
+  id: id(), requestId: uuid('request_id').notNull().references(() => catalogRequests.id, { onDelete: 'cascade' }), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(), status: catalogTaskStatus('status').default('open').notNull(), assigneeId: uuid('assignee_id').references(() => users.id), idempotencyKey: text('idempotency_key'), startedAt: timestamp('started_at', { withTimezone: true }), completedAt: timestamp('completed_at', { withTimezone: true }), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex('catalog_tasks_request_idempotency_idx').on(t.requestId, t.idempotencyKey)]);
+
+export const catalogAudit = pgTable('catalog_audit', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), requestId: uuid('request_id').notNull().references(() => catalogRequests.id, { onDelete: 'cascade' }), actorUserId: uuid('actor_user_id').notNull().references(() => users.id), action: text('action').notNull(), details: jsonb('details').$type<Record<string, unknown>>().notNull(), createdAt: createdAt(),
 });
 
 export const companyRelations = relations(companies, ({ many }) => ({ memberships: many(memberships), departments: many(departments), sites: many(sites), groups: many(groups) }));

@@ -32,7 +32,7 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Service forms, checklists, ordered approvals, reapproval and history | No catalog implementation exists. | Not run |
+| Service forms, checklists, ordered approvals, reapproval and history | Company-scoped versioned laptop, software, starter, and leaver forms; requester-owned submissions; ordered manager/service-owner approvals; rejection, cancellation, audit history, material-edit reapproval, idempotent decisions, and approval-gated fulfillment tasks are implemented. Focused unit and PostgreSQL integration tests are present but not run in this implementation pass. | Partial |
 
 ## SCOPE 4 — SLAs and rules
 
@@ -106,5 +106,7 @@ offer is complete.
 
 ## Current evidence commands
 
-- `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true pnpm verify` — passed with 5 JavaScript tests, 7 policy tests, lint, TypeScript, and build; Node 26 was used instead of the pinned Node 24.
+- `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true pnpm verify` — passed for the earlier identity/People/ticket slice; catalog checks are not included in that receipt.
+- `CI=true pnpm check` — passed after adding the catalog schema, service, routes, and UI; Node 26 was used instead of the pinned Node 24.
+- `CI=true node --test tests/catalog.test.mjs` and `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true node --test tests/catalog.integration.test.mjs` — not run in this implementation pass.
 - `pnpm dev` from the repository root — expected local URL `http://localhost:3000`.

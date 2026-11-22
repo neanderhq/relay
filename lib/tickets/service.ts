@@ -11,6 +11,8 @@ export const staffRoles: Role[] = ['admin', 'it_manager', 'technician'];
 const isStaff = (role: Role) => staffRoles.includes(role);
 
 export function derivePriority(impact: number, urgency: number): TicketPriority {
+  level(impact);
+  level(urgency);
   if (impact === 1 && urgency === 1) return 'p1';
   if (Math.min(impact, urgency) <= 2) return 'p2';
   if (Math.min(impact, urgency) <= 3) return 'p3';

@@ -35,6 +35,15 @@ tasks, links, assignments, and lifecycle updates. Attachments currently store va
 metadata and visibility only; binary storage, search, saved views, and bulk actions are
 follow-on work.
 
+The service catalog is available at `/catalog` and `/api/catalog?companyId=...` for
+laptop, software, starter, and leaver requests. Forms are versioned per company and
+validated on the server. Each request records manager then service-owner approvals;
+requesters cannot approve themselves, duplicate or stale decisions are rejected, and
+fulfillment checklist tasks cannot start until both approvals are complete. Rejection,
+cancellation, material-edit reapproval, inactive-approver reassignment, and audit history
+are included. Email delivery, scheduler automation, and external fulfillment integrations
+remain follow-on work.
+
 ## Checks
 
 ```sh
