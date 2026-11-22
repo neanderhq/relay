@@ -166,3 +166,16 @@ export const outboundEmails = pgTable('outbound_emails', {
 export const reportExports = pgTable('report_exports', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), actorUserId: uuid('actor_user_id').notNull().references(() => users.id), reportType: text('report_type').notNull(), rowCount: integer('row_count').notNull(), createdAt: createdAt(),
 });
+
+export const archivedTickets = pgTable('archived_tickets', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), archivedBy: uuid('archived_by').notNull().references(() => users.id), archivedAt: createdAt(), restoredAt: timestamp('restored_at', { withTimezone: true }), restoredBy: uuid('restored_by').references(() => users.id), reason: text('reason').notNull(),
+}, (t) => [uniqueIndex('archived_tickets_company_ticket_idx').on(t.companyId, t.ticketId)]);
+export const attachmentBlobs = pgTable('attachment_blobs', {
+  attachmentId: uuid('attachment_id').primaryKey().references(() => ticketAttachments.id, { onDelete: 'cascade' }), content: text('content').notNull(), sha256: text('sha256').notNull(), createdAt: createdAt(),
+});
+export const ticketSatisfaction = pgTable('ticket_satisfaction', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), respondentId: uuid('respondent_id').notNull().references(() => users.id), rating: integer('rating').notNull(), comment: text('comment'), createdAt: createdAt(),
+}, (t) => [uniqueIndex('ticket_satisfaction_ticket_respondent_idx').on(t.ticketId, t.respondentId)]);
+export const backupManifests = pgTable('backup_manifests', {
+  id: id(), companyId: uuid('company_id').references(() => companies.id, { onDelete: 'cascade' }), kind: text('kind').notNull(), manifest: jsonb('manifest').$type<Record<string, unknown>>().notNull(), checksum: text('checksum').notNull(), verifiedAt: timestamp('verified_at', { withTimezone: true }), createdAt: createdAt(),
+});

@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
-import { memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
+import { archivedTickets, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
 
@@ -58,12 +58,13 @@ export async function createTicket(companyId: string, actorUserId: string, actor
 export async function listTickets(companyId: string, actorUserId: string, actorRole: Role, status?: TicketStatus) {
   const predicates = [eq(tickets.companyId, companyId), status ? eq(tickets.status, status) : undefined];
   const scoped = isStaff(actorRole) ? undefined : eq(tickets.requesterId, actorUserId);
-  const rows = await db.select({ ticket: tickets, requester: users }).from(tickets).innerJoin(users, eq(users.id, tickets.requesterId)).where(and(...predicates, scoped)).orderBy(asc(tickets.createdAt));
+  const visible = isStaff(actorRole) ? undefined : notExists(db.select({ id: archivedTickets.id }).from(archivedTickets).where(and(eq(archivedTickets.ticketId, tickets.id), isNull(archivedTickets.restoredAt))));
+  const rows = await db.select({ ticket: tickets, requester: users }).from(tickets).innerJoin(users, eq(users.id, tickets.requesterId)).where(and(...predicates, scoped, visible)).orderBy(asc(tickets.createdAt));
   return rows.map(({ ticket, requester }) => ({ ...ticket, requester: { id: requester.id, name: requester.name } }));
 }
 
 export async function getTicket(companyId: string, actorUserId: string, actorRole: Role, ticketId: string) {
-  const ticket = await ticketFor(db as any, companyId, ticketId); if (!canView(ticket, actorUserId, actorRole)) throw new Error('Ticket not found');
+  const ticket = await ticketFor(db as any, companyId, ticketId); const archived = (await db.select({ id: archivedTickets.id }).from(archivedTickets).where(and(eq(archivedTickets.ticketId, ticketId), isNull(archivedTickets.restoredAt))))[0]; if (archived && !isStaff(actorRole)) throw new Error('Ticket not found'); if (!canView(ticket, actorUserId, actorRole)) throw new Error('Ticket not found');
   const [messages, tasks, links, attachments] = await Promise.all([
     db.select().from(ticketMessages).where(and(eq(ticketMessages.ticketId, ticketId), isStaff(actorRole) ? undefined : eq(ticketMessages.visibility, 'public'))).orderBy(asc(ticketMessages.createdAt)),
     isStaff(actorRole) ? db.select().from(ticketTasks).where(eq(ticketTasks.ticketId, ticketId)).orderBy(asc(ticketTasks.createdAt)) : Promise.resolve([]),

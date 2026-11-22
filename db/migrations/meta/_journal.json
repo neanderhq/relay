@@ -50,6 +50,13 @@
       "when": 1795384000000,
       "tag": "0007_knowledge_mail_reports",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795385000000,
+      "tag": "0008_recovery_reporting",
+      "breakpoints": true
     }
   ]
 }
