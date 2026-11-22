@@ -9,12 +9,17 @@ Use Node **24.22.3** and pnpm **11.18.0** (`mise.toml`).
 
 ```sh
 pnpm install --frozen-lockfile
+docker compose -f .neander/compose.yaml up -d db
+DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm db:migrate
 pnpm dev
 ```
 
 Open http://localhost:3000. Application source is in `app/`; the display name is in
 `project.json`. No credentials or external services are needed for the shell.
 Put real local environment values in ignored `.env.local`.
+
+Identity development uses the local PostgreSQL service above. Run its integration
+tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`.
 
 ## Checks
 

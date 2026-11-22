@@ -1,0 +1,77 @@
+import { and, eq, gt, isNull } from 'drizzle-orm';
+import { db } from '../../db/client.ts';
+import { companies, invitations, memberships, recoveryTokens, sessions, users } from '../../db/schema.ts';
+import { assertPassword, hashPassword, newOpaqueToken, tokenDigest, verifyPassword } from './crypto.ts';
+import { safeUser, type Role } from './authorization.ts';
+
+const SESSION_DAYS = 14;
+const TOKEN_HOURS = 2;
+const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
+const normalizedEmail = (email: string) => email.trim().toLowerCase();
+
+export async function createSession(userId: string) {
+  const token = newOpaqueToken();
+  await db.insert(sessions).values({ userId, tokenHash: tokenDigest(token), expiresAt: expiry(SESSION_DAYS * 24) });
+  return token;
+}
+
+export async function getSession(token: string | undefined, companyId?: string) {
+  if (!token) return null;
+  const rows = await db.select({ session: sessions, user: users, membership: memberships })
+    .from(sessions).innerJoin(users, eq(users.id, sessions.userId)).innerJoin(memberships, eq(memberships.userId, users.id))
+    .where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()), eq(users.active, true), eq(memberships.active, true), companyId ? eq(memberships.companyId, companyId) : undefined));
+  const row = rows[0];
+  if (!row || row.user.passwordChangedAt > row.session.createdAt) return null;
+  return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
+}
+
+export async function revokeSession(token: string | undefined) {
+  if (!token) return;
+  await db.update(sessions).set({ revokedAt: new Date() }).where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt)));
+}
+
+export async function signIn(email: string, password: string) {
+  const row = (await db.select().from(users).where(eq(users.email, normalizedEmail(email))))[0];
+  if (!row || !row.active || !(await verifyPassword(password, row.passwordHash))) return null;
+  const membership = (await db.select().from(memberships).where(and(eq(memberships.userId, row.id), eq(memberships.active, true))))[0];
+  if (!membership) return null;
+  return { token: await createSession(row.id), user: safeUser(row, membership as { companyId: string; role: Role }) };
+}
+
+export async function requestRecovery(email: string) {
+  const user = (await db.select().from(users).where(eq(users.email, normalizedEmail(email))))[0];
+  if (!user || !user.active) return null;
+  const token = newOpaqueToken();
+  await db.insert(recoveryTokens).values({ userId: user.id, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) });
+  return token;
+}
+
+export async function resetPassword(token: string, password: string) {
+  assertPassword(password);
+  const result = await db.transaction(async (tx) => {
+    const row = (await tx.select({ recovery: recoveryTokens, user: users }).from(recoveryTokens).innerJoin(users, eq(users.id, recoveryTokens.userId)).where(and(eq(recoveryTokens.tokenHash, tokenDigest(token)), isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, new Date()), eq(users.active, true))))[0];
+    if (!row) return false;
+    const now = new Date();
+    await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.id, row.recovery.id), isNull(recoveryTokens.usedAt)));
+    await tx.update(users).set({ passwordHash: await hashPassword(password), passwordChangedAt: now }).where(eq(users.id, row.user.id));
+    await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, row.user.id), isNull(sessions.revokedAt)));
+    return true;
+  });
+  return result;
+}
+
+export async function acceptInvitation(token: string, name: string, password: string) {
+  assertPassword(password);
+  if (!name.trim() || name.length > 200) throw new Error('Name is required');
+  return db.transaction(async (tx) => {
+    const row = (await tx.select({ invitation: invitations, company: companies }).from(invitations).innerJoin(companies, eq(companies.id, invitations.companyId)).where(and(eq(invitations.tokenHash, tokenDigest(token)), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date()), eq(companies.active, true))))[0];
+    if (!row) return null;
+    const now = new Date();
+    const passwordHash = await hashPassword(password);
+    const existing = (await tx.select().from(users).where(eq(users.email, normalizedEmail(row.invitation.email))))[0];
+    const user = existing ? (await tx.update(users).set({ name: name.trim(), passwordHash, passwordChangedAt: now, active: true }).where(eq(users.id, existing.id)).returning())[0] : (await tx.insert(users).values({ email: normalizedEmail(row.invitation.email), name: name.trim(), passwordHash }).returning())[0];
+    await tx.insert(memberships).values({ userId: user.id, companyId: row.invitation.companyId, role: row.invitation.role }).onConflictDoUpdate({ target: [memberships.userId, memberships.companyId], set: { role: row.invitation.role, active: true } });
+    await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt)));
+    return { token: await createSession(user.id), companyId: row.invitation.companyId };
+  });
+}

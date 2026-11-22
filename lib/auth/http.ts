@@ -1,0 +1,10 @@
+import { cookies } from 'next/headers';
+
+export const SESSION_COOKIE = 'relay_session';
+export async function sessionToken() { return (await cookies()).get(SESSION_COOKIE)?.value; }
+export function setSessionCookie(response: Response, token: string) {
+  response.headers.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
+}
+export function clearSessionCookie(response: Response) { response.headers.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`); }
+export async function jsonBody(request: Request) { try { return await request.json() as Record<string, unknown>; } catch { return null; } }
+export function text(value: unknown) { return typeof value === 'string' ? value : ''; }

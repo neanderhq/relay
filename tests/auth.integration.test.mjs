@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+const databaseUrl = process.env.DATABASE_URL;
+const integration = databaseUrl ? test : test.skip;
+integration('PostgreSQL identity schema is reachable for two-company fixtures', async () => {
+  const { default: postgres } = await import('postgres');
+  const sql = postgres(databaseUrl, { prepare: false });
+  try {
+    const suffix = Date.now().toString();
+    const [companyA] = await sql`insert into companies (name, slug) values (${`Company A ${suffix}`}, ${`company-a-${suffix}`}) returning id`;
+    const [companyB] = await sql`insert into companies (name, slug) values (${`Company B ${suffix}`}, ${`company-b-${suffix}`}) returning id`;
+    const { hashPassword } = await import('../lib/auth/crypto.ts');
+    const [user] = await sql`insert into users (email, name, password_hash) values (${`person-${suffix}@example.test`}, 'Test Person', ${await hashPassword('correct horse battery staple')}) returning id`;
+    await sql`insert into memberships (user_id, company_id, role) values (${user.id}, ${companyA.id}, 'admin'), (${user.id}, ${companyB.id}, 'requester')`;
+    const { createSession, getSession, requestRecovery, resetPassword } = await import('../lib/auth/service.ts');
+    const token = await createSession(user.id);
+    assert.equal((await getSession(token, companyA.id)).membership.role, 'admin');
+    assert.equal((await getSession(token, '00000000-0000-0000-0000-000000000000')), null);
+    const recovery = await requestRecovery(`person-${suffix}@example.test`);
+    assert.ok(recovery);
+    assert.equal(await resetPassword(recovery, 'new secure password 123'), true);
+    assert.equal(await resetPassword(recovery, 'another secure password 123'), false);
+    assert.equal(await getSession(token, companyA.id), null);
+    const { tokenDigest } = await import('../lib/auth/crypto.ts');
+    const expiredToken = `expired-${suffix}`;
+    await sql`insert into recovery_tokens (user_id, token_hash, expires_at) values (${user.id}, ${tokenDigest(expiredToken)}, now() - interval '1 minute')`;
+    assert.equal(await resetPassword(expiredToken, 'new secure password 123'), false);
+    await sql`update users set active = false where id = ${user.id}`;
+    assert.equal(await getSession(token, companyA.id), null);
+    await sql`delete from companies where id in (${companyA.id}, ${companyB.id})`;
+  } finally { await sql.end(); try { const { sql: serviceSql } = await import('../db/client.ts'); await serviceSql.end(); } catch {} }
+});
