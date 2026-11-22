@@ -2,7 +2,8 @@
 
 Private Relay repository initialized from Neander App Starter.
 The current slice provides a PostgreSQL-backed identity foundation, company-scoped
-People administration, and a workspace shell that labels future ITSM modules honestly.
+People administration, a ticket/portal foundation, and a workspace shell that labels
+future ITSM modules honestly.
 
 ## Development
 
@@ -26,6 +27,13 @@ People administration is available to signed-in company admins and IT managers a
 and revoke sessions when access is deactivated. Employee CSV imports use the
 `type=import` POST body as a validation preview; they reject bad headers, duplicate
 emails, and formula-like values before any persistence is attempted.
+
+Tickets are available at `/tickets` and through `/api/tickets?companyId=...` for
+incidents and service requests. Requesters see their own records and public replies;
+technicians, IT managers, and admins see their company queue and may add private notes,
+tasks, links, assignments, and lifecycle updates. Attachments currently store validated
+metadata and visibility only; binary storage, search, saved views, and bulk actions are
+follow-on work.
 
 ## Checks
 

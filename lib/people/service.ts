@@ -2,7 +2,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import { departments, groups, memberships, peopleAudit, sessions, sites, users } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
-import type { Role } from '../auth/authorization.ts';
+import { ROLES, type Role } from '../auth/authorization.ts';
 import { parseEmployeeCsv } from './csv.ts';
 
 export type DirectoryResource = 'departments' | 'sites' | 'groups';
@@ -11,6 +11,16 @@ const roleRank: Record<Role, number> = { requester: 1, approver: 1, technician: 
 
 export function canManageRole(actor: Role, target: Role) {
   return actor === 'admin' || (actor === 'it_manager' && roleRank[target] <= roleRank.technician);
+}
+
+function validRole(value: unknown): value is Role { return typeof value === 'string' && ROLES.includes(value as Role); }
+async function validateReferences(tx: any, companyId: string, input: { departmentId?: string | null; siteId?: string | null; groupId?: string | null }) {
+  for (const [key, table] of [['departmentId', departments], ['siteId', sites], ['groupId', groups]] as const) {
+    const value = input[key];
+    if (value === undefined || value === null || value === '') continue;
+    const row = (await tx.select({ id: table.id }).from(table).where(and(eq(table.id, value), eq(table.companyId, companyId))))[0];
+    if (!row) throw new Error(`${key} must belong to the selected company`);
+  }
 }
 
 async function audit(tx: { insert: (table: typeof peopleAudit) => { values: (value: typeof peopleAudit.$inferInsert) => Promise<unknown> } }, companyId: string, actorUserId: string, action: string, details: Record<string, unknown>, targetUserId?: string) {
@@ -28,10 +38,12 @@ export async function listPeople(companyId: string) {
 }
 
 export async function createPerson(companyId: string, actorUserId: string, actorRole: Role, input: { email: string; name: string; password: string; role: Role; departmentId?: string; siteId?: string; groupId?: string }) {
+  if (!validRole(input.role)) throw new Error('Invalid role');
   if (!canManageRole(actorRole, input.role)) throw new Error('Role is not permitted');
   const email = input.email.trim().toLowerCase();
   if (!email || !input.name.trim() || !input.password) throw new Error('Email, name, password, and role are required');
   return db.transaction(async (tx) => {
+    await validateReferences(tx, companyId, input);
     const existing = (await tx.select().from(users).where(eq(users.email, email)))[0];
     if (existing) throw new Error('Email is already in use');
     const user = (await tx.insert(users).values({ email, name: input.name.trim(), passwordHash: await hashPassword(input.password) }).returning())[0];
@@ -43,6 +55,8 @@ export async function createPerson(companyId: string, actorUserId: string, actor
 
 export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null }) {
   return db.transaction(async (tx) => {
+    if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
+    await validateReferences(tx, companyId, input);
     const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))))[0];
     if (!row) throw new Error('Person not found');
     if (input.role && !canManageRole(actorRole, input.role)) throw new Error('Role is not permitted');

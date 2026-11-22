@@ -26,7 +26,7 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Search, submit, files, tracking, queues, filters, assignment, replies, resolution and links | No ticket domain or portal implementation exists. | Not run |
+| Search, submit, files, tracking, queues, filters, assignment, replies, resolution and links | Company-scoped incident/service-request schema, portal/work queue, lifecycle, public/private conversation filtering, tasks, links, major-incident field, audit history, and attachment metadata routes are implemented. Binary upload/storage, saved views, search, bulk actions, and full acceptance evidence remain absent. | Partial |
 
 ## SCOPE 3 — Catalog
 
@@ -74,9 +74,9 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Persistent data and server validation | Drizzle/PostgreSQL schema, route validation, and migration are present. | Partial |
-| Safe uploads and private-data boundaries | No file/upload or ticket search/export surface exists to test. | Not run |
-| Atomic updates, retries, conflicts, draft retention, recovery | People writes use transactions and deactivation revokes sessions; broader workflows are absent. | Partial |
+| Persistent data and server validation | Drizzle/PostgreSQL ticket schema, route validation, and migration are present alongside the identity foundation. | Partial |
+| Safe uploads and private-data boundaries | Attachment metadata has public/private visibility filtering; binary upload/storage and final privacy tests remain absent. | Partial |
+| Atomic updates, retries, conflicts, draft retention, recovery | Ticket writes use transactions; message/task/link idempotency keys avoid duplicate inserts; broader failure recovery is absent. | Partial |
 | Synthetic companies and role/session/token tests | Two-company PostgreSQL fixture plus unit auth tests pass under configured DATABASE_URL. | Pass |
 | End-to-end ticket, catalog, asset, problem and change scenarios | Those modules are not implemented. | Not run |
 | CSV bad headers/duplicates/formula-safe behavior | Parser tests cover these validation paths. | Pass |

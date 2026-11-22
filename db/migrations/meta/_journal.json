@@ -15,6 +15,13 @@
       "when": 1795379755633,
       "tag": "0001_high_the_professor",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795380931274,
+      "tag": "0003_far_kitty_pryde",
+      "breakpoints": true
     }
   ]
 }
