@@ -12,9 +12,15 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Open http://localhost:3000. Application source is in `app/`; the display name is in
-`project.json`. No credentials or external services are needed for the shell.
-Put real local environment values in ignored `.env.local`.
+Open http://localhost:3000. The first registration creates the workspace administrator;
+subsequent users sign in with a company account. Application source is in `app/`; the
+display name is in `project.json`. Put real local provider values in ignored `.env.local`.
+
+Relay stores its durable state as an atomic JSON snapshot under `.data/` by default.
+Set `RELAY_DATA_DIR` to the writable Neander volume path. SMTP, inbound mailbox and
+off-host backup adapters stay visibly blocked until `SMTP_URL`, `INBOUND_EMAIL_SECRET`
+and `BACKUP_WEBHOOK_URL` are configured; no provider action is reported as successful
+without that connection.
 
 ## Checks
 
