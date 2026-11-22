@@ -38,7 +38,7 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Targets, working hours, priorities, routing, reminders and escalation | No SLA/rules implementation exists. | Not run |
+| Targets, working hours, priorities, routing, reminders and escalation | Company-scoped SLA policies, P1-P4 target snapshots, timezone-aware working-minute calculations, holiday and allowed-pause support, routing rules, deduplicated reminder/escalation event records, and ticket response tracking are implemented. Scheduler delivery, live reminders, and production email evidence are not available. | Partial |
 
 ## SCOPE 5 — Assets and services
 
@@ -108,5 +108,6 @@ offer is complete.
 
 - `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true pnpm verify` — passed for the earlier identity/People/ticket slice; catalog checks are not included in that receipt.
 - `CI=true pnpm check` — passed after adding the catalog schema, service, routes, and UI; Node 26 was used instead of the pinned Node 24.
+- `CI=true pnpm check` and `CI=true node --test tests/sla.test.mjs` — SLA type and focused calendar/pause/response tests passed under Node 26; the PostgreSQL SLA integration test is not run in this implementation pass.
 - `CI=true node --test tests/catalog.test.mjs` and `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay CI=true node --test tests/catalog.integration.test.mjs` — not run in this implementation pass.
 - `pnpm dev` from the repository root — expected local URL `http://localhost:3000`.

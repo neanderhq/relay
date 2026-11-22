@@ -29,6 +29,13 @@
       "when": 1795381479582,
       "tag": "0004_catalog_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795381931861,
+      "tag": "0005_sla_rules",
+      "breakpoints": true
     }
   ]
 }

@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '../../db/client.ts';
 import { memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
+import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
 
 export type TicketType = 'incident' | 'service_request';
 export type TicketStatus = 'open' | 'in_progress' | 'pending' | 'resolved' | 'closed' | 'reopened';
@@ -44,7 +45,11 @@ export async function createTicket(companyId: string, actorUserId: string, actor
     let assigneeId = input.assigneeId ?? null;
     if (assigneeId) { const assignee = await companyUser(tx as any, companyId, assigneeId); if (!isStaff(assignee.membership.role as Role)) throw new Error('Assignee must be a technician or manager'); }
     if (assigneeId && !isStaff(actorRole)) throw new Error('Only staff may assign tickets');
-    const [ticket] = await tx.insert(tickets).values({ companyId, type: input.type, subject, description, requesterId: actorUserId, assigneeId, impact: input.impact, urgency: input.urgency, priority: derivePriority(input.impact, input.urgency) }).returning();
+    const priority = derivePriority(input.impact, input.urgency);
+    const draft = { companyId, type: input.type, subject, description, requesterId: actorUserId, assigneeId, impact: input.impact, urgency: input.urgency, priority };
+    assigneeId = await routeTicket(tx, companyId, draft);
+    const [ticket] = await tx.insert(tickets).values({ ...draft, assigneeId }).returning();
+    await ensureTicketSla(tx, companyId, ticket);
     await audit(tx, companyId, ticket.id, actorUserId, 'ticket.created', { type: input.type, priority: ticket.priority });
     return ticket;
   });
@@ -82,6 +87,7 @@ export async function updateTicket(companyId: string, actorUserId: string, actor
     const status = input.status ?? current.status; const now = new Date();
     const majorIncidentId = input.majorIncidentId === undefined ? current.majorIncidentId : input.majorIncidentId;
     const [updated] = await tx.update(tickets).set({ impact, urgency, priority: derivePriority(impact, urgency), status, assigneeId, majorIncidentId, resolvedAt: ['resolved', 'closed'].includes(status) ? current.resolvedAt ?? now : null, closedAt: status === 'closed' ? current.closedAt ?? now : null, updatedAt: now }).where(eq(tickets.id, ticketId)).returning();
+    await recordTicketChange(tx, companyId, updated, current, actorUserId);
     await audit(tx, companyId, ticketId, actorUserId, 'ticket.updated', { status, impact, urgency, assigneeId, majorIncidentId }); return updated;
   });
 }
@@ -94,6 +100,7 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
     if (!isStaff(actorRole) && ticket.requesterId !== actorUserId) throw new Error('Ticket not found');
     if (idempotencyKey) { const existing = (await tx.select().from(ticketMessages).where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.idempotencyKey, idempotencyKey))))[0]; if (existing) return existing; }
     const [message] = await tx.insert(ticketMessages).values({ ticketId, authorUserId: actorUserId, body: clean, visibility, idempotencyKey }).returning();
+    if (visibility === 'public' && actorUserId !== ticket.requesterId) await recordHumanResponse(tx, companyId, ticketId);
     await audit(tx, companyId, ticketId, actorUserId, visibility === 'private' ? 'ticket.private_note_added' : 'ticket.reply_added', {}); return message;
   });
 }

@@ -44,6 +44,14 @@ cancellation, material-edit reapproval, inactive-approver reassignment, and audi
 are included. Email delivery, scheduler automation, and external fulfillment integrations
 remain follow-on work.
 
+SLA administration is available at `/settings/sla` and through
+`/api/sla/policies?companyId=...`. Policies define timezone, working hours,
+holidays, pause states, and P1-P4 response/resolution targets. Ticket creation
+stores a policy snapshot and routing keeps reassignment from resetting clocks;
+human public replies record first response while private notes and auto-receipts
+do not. Reminder/escalation events are idempotent records for a future scheduler;
+production scheduler and email evidence are not included.
+
 ## Checks
 
 ```sh

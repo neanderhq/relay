@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { businessSecondsBetween, calculateSlaProgress, defaultWorkingHours, isWorkingMinute } from '../lib/sla/service.ts';
+
+test('business time excludes weekends and configured holidays', () => {
+  const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };
+  assert.equal(businessSecondsBetween(new Date('2026-11-20T08:00:00Z'), new Date('2026-11-23T18:00:00Z'), { timezone: 'UTC', workingHours: hours }), 16 * 3600);
+  assert.equal(businessSecondsBetween(new Date('2026-11-20T08:00:00Z'), new Date('2026-11-23T18:00:00Z'), { timezone: 'UTC', workingHours: hours, holidays: ['2026-11-20'] }), 8 * 3600);
+});
+
+test('timezone-aware working minute and allowed pauses are respected', () => {
+  const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };
+  assert.equal(isWorkingMinute(new Date('2026-11-23T10:00:00Z'), 'Europe/Rome', hours), true);
+  const progress = calculateSlaProgress({ openedAt: new Date('2026-11-23T09:00:00Z'), now: new Date('2026-11-23T17:00:00Z'), lastCalculatedAt: new Date('2026-11-23T09:00:00Z'), status: 'pending', firstResponseElapsedSeconds: 0, resolutionElapsedSeconds: 0, timezone: 'UTC', workingHours: hours, allowedPauseStatuses: ['pending'] });
+  assert.equal(progress.increment, 0);
+  assert.equal(progress.paused, true);
+});
+
+test('response clock stops after a human response while resolution keeps elapsed time', () => {
+  const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };
+  const progress = calculateSlaProgress({ openedAt: new Date('2026-11-23T09:00:00Z'), now: new Date('2026-11-23T11:00:00Z'), lastCalculatedAt: new Date('2026-11-23T09:00:00Z'), status: 'open', firstResponseAt: new Date('2026-11-23T10:00:00Z'), firstResponseElapsedSeconds: 3600, resolutionElapsedSeconds: 0, timezone: 'UTC', workingHours: hours, allowedPauseStatuses: ['pending'] });
+  assert.equal(progress.firstResponseElapsedSeconds, 3600);
+  assert.equal(progress.resolutionElapsedSeconds, 7200);
+});

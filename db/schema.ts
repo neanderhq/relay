@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, date, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export const role = pgEnum('role', ['admin', 'it_manager', 'technician', 'requester', 'approver']);
 export const ticketType = pgEnum('ticket_type', ['incident', 'service_request']);
@@ -14,6 +14,7 @@ export const catalogRequestStatus = pgEnum('catalog_request_status', ['pending_a
 export const approvalStage = pgEnum('approval_stage', ['manager', 'service_owner']);
 export const approvalDecision = pgEnum('approval_decision', ['pending', 'approved', 'rejected']);
 export const catalogTaskStatus = pgEnum('catalog_task_status', ['open', 'in_progress', 'completed', 'cancelled']);
+export const slaEventStatus = pgEnum('sla_event_status', ['pending', 'processed', 'cancelled']);
 
 const id = () => uuid('id').defaultRandom().primaryKey();
 const createdAt = () => timestamp('created_at', { withTimezone: true }).defaultNow().notNull();
@@ -105,6 +106,30 @@ export const catalogTasks = pgTable('catalog_tasks', {
 export const catalogAudit = pgTable('catalog_audit', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), requestId: uuid('request_id').notNull().references(() => catalogRequests.id, { onDelete: 'cascade' }), actorUserId: uuid('actor_user_id').notNull().references(() => users.id), action: text('action').notNull(), details: jsonb('details').$type<Record<string, unknown>>().notNull(), createdAt: createdAt(),
 });
+
+export const slaPolicies = pgTable('sla_policies', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(), timezone: text('timezone').notNull(),
+  targets: jsonb('targets').$type<Record<string, { firstResponseSeconds: number; resolutionSeconds: number }>>().notNull(),
+  workingHours: jsonb('working_hours').$type<Record<string, Array<{ start: string; end: string }>>>().notNull(),
+  allowedPauseStatuses: text('allowed_pause_statuses').array().notNull(), active: boolean('active').default(true).notNull(), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex('sla_policies_company_name_idx').on(t.companyId, t.name)]);
+
+export const slaHolidays = pgTable('sla_holidays', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), policyId: uuid('policy_id').notNull().references(() => slaPolicies.id, { onDelete: 'cascade' }), holidayDate: date('holiday_date').notNull(), name: text('name').notNull(), createdAt: createdAt(),
+}, (t) => [uniqueIndex('sla_holidays_policy_date_idx').on(t.policyId, t.holidayDate)]);
+
+export const routingRules = pgTable('routing_rules', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), priority: ticketPriority('priority'), targetGroupId: uuid('target_group_id').references(() => groups.id, { onDelete: 'set null' }), targetAssigneeId: uuid('target_assignee_id').references(() => users.id, { onDelete: 'set null' }), sortOrder: integer('sort_order').default(0).notNull(), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
+}, (t) => [uniqueIndex('routing_rules_company_order_idx').on(t.companyId, t.sortOrder, t.name)]);
+
+export const ticketSlaSnapshots = pgTable('ticket_sla_snapshots', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), policyId: uuid('policy_id').notNull().references(() => slaPolicies.id), priority: ticketPriority('priority').notNull(), firstResponseTargetSeconds: integer('first_response_target_seconds').notNull(), resolutionTargetSeconds: integer('resolution_target_seconds').notNull(), firstResponseElapsedSeconds: integer('first_response_elapsed_seconds').default(0).notNull(), resolutionElapsedSeconds: integer('resolution_elapsed_seconds').default(0).notNull(), firstResponseAt: timestamp('first_response_at', { withTimezone: true }), responseBreached: boolean('response_breached').default(false).notNull(), resolutionBreached: boolean('resolution_breached').default(false).notNull(), accumulatedPausedSeconds: integer('accumulated_paused_seconds').default(0).notNull(), lastCalculatedAt: timestamp('last_calculated_at', { withTimezone: true }).notNull(), reopenCount: integer('reopen_count').default(0).notNull(), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [uniqueIndex('ticket_sla_snapshots_ticket_idx').on(t.ticketId)]);
+
+export const slaEvents = pgTable('sla_events', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), snapshotId: uuid('snapshot_id').notNull().references(() => ticketSlaSnapshots.id, { onDelete: 'cascade' }), eventKey: text('event_key').notNull(), eventType: text('event_type').notNull(), status: slaEventStatus('status').default('pending').notNull(), dueAt: timestamp('due_at', { withTimezone: true }).notNull(), processedAt: timestamp('processed_at', { withTimezone: true }), details: jsonb('details').$type<Record<string, unknown>>().notNull(), createdAt: createdAt(),
+}, (t) => [uniqueIndex('sla_events_event_key_idx').on(t.companyId, t.eventKey)]);
 
 export const companyRelations = relations(companies, ({ many }) => ({ memberships: many(memberships), departments: many(departments), sites: many(sites), groups: many(groups) }));
 export const userRelations = relations(users, ({ many }) => ({ memberships: many(memberships), sessions: many(sessions), recoveryTokens: many(recoveryTokens), peopleAudit: many(peopleAudit) }));
