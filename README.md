@@ -1,6 +1,6 @@
-# Neander App Starter
+# Relay
 
-Private GitHub template for new Neander projects.
+Private Relay repository initialized from Neander App Starter.
 The starting source is a minimal Next.js/React/TypeScript shell and health route.
 
 ## Development
