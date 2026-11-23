@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { mailboxMessages, outboundEmails, ticketAudit, ticketMessages, tickets, users, memberships } from '../../db/schema.ts';
+import { visibleTicket } from '../tickets/access.ts';
 import { createTicket, staffRoles } from '../tickets/service.ts';
 import { recordHumanResponse } from '../sla/service.ts';
 import type { Role } from '../auth/authorization.ts';
@@ -24,6 +25,7 @@ export async function ingestInbound(companyId:string, input:{messageId:string;se
     const ticket = (await tx.select().from(tickets).where(and(eq(tickets.id, match[1].toLowerCase()), eq(tickets.companyId, companyId))))[0]; if (!ticket) throw new Error('Ticket not found');
     const sender = await activeSender(tx, companyId, email); const staff = !!sender && staffRoles.includes(sender.role as Role);
     if (!sender || (sender.id !== ticket.requesterId && !staff)) throw new Error('Sender may not reply to this ticket');
+    await visibleTicket(tx, companyId, sender.id, sender.role as Role, ticket.id, true);
     const [message] = await tx.insert(ticketMessages).values({ ticketId: ticket.id, authorUserId: sender.id, body: input.body.trim(), visibility: 'public', idempotencyKey: `mail:${input.messageId}` }).returning();
     if (sender.id !== ticket.requesterId) await recordHumanResponse(tx, companyId, ticket.id);
     await tx.insert(ticketAudit).values({ companyId, ticketId: ticket.id, actorUserId: sender.id, action: 'ticket.reply_added', details: { via: 'email', messageId: input.messageId } });
@@ -42,6 +44,7 @@ export async function queueStaffEmail(companyId:string,actorUserId:string,actorR
   if (!staffRoles.includes(actorRole)) throw new Error('Only IT staff may send email'); if (!input.subject.trim() || !input.body.trim()) throw new Error('Subject and body are required'); if (!input.ticketId && !input.userId) throw new Error('A ticket or recipient is required');
   return getDb().transaction(async (tx) => {
     const ticket = input.ticketId ? (await tx.select().from(tickets).where(and(eq(tickets.id, input.ticketId), eq(tickets.companyId, companyId))))[0] : null; if (input.ticketId && !ticket) throw new Error('Ticket not found');
+    if (ticket) await visibleTicket(tx, companyId, actorUserId, actorRole, ticket.id);
     const recipientId = input.userId ?? ticket!.requesterId;
     const recipient = (await tx.select({ email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id)).where(and(eq(users.id, recipientId), eq(memberships.companyId, companyId), eq(users.active, true), eq(memberships.active, true))))[0]; if (!recipient) throw new Error('Recipient is not an active company member');
     const email = await queueOutbound(tx, companyId, { toAddress: recipient.email, subject: input.subject.trim(), body: input.body.trim(), ticketId: ticket?.id ?? null, idempotencyKey: input.idempotencyKey });

@@ -1,7 +1,8 @@
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { departments, groups, memberships, peopleAudit, sessions, sites, users } from '../../db/schema.ts';
+import { assetHistory, assets, catalogApprovals, catalogAudit, catalogRequests, departments, groups, memberships, peopleAudit, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
+import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
 import { parseEmployeeCsv } from './csv.ts';
 
@@ -10,7 +11,7 @@ const resourceTables = { departments, sites, groups } as const;
 const roleRank: Record<Role, number> = { requester: 1, approver: 1, technician: 2, it_manager: 3, admin: 4 };
 
 export function canManageRole(actor: Role, target: Role) {
-  return actor === 'admin' || (actor === 'it_manager' && roleRank[target] <= roleRank.technician);
+  return validRole(target) && (actor === 'admin' || (actor === 'it_manager' && roleRank[target] <= roleRank.technician));
 }
 
 function validRole(value: unknown): value is Role { return typeof value === 'string' && ROLES.includes(value as Role); }
@@ -34,7 +35,7 @@ export async function listPeople(companyId: string) {
     getDb().select().from(sites).where(eq(sites.companyId, companyId)),
     getDb().select().from(groups).where(eq(groups.companyId, companyId)),
   ]);
-  return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
+  return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
 }
 
 export async function createPerson(companyId: string, actorUserId: string, actorRole: Role, input: { email: string; name: string; password: string; role: Role; departmentId?: string; siteId?: string; groupId?: string }) {
@@ -53,7 +54,7 @@ export async function createPerson(companyId: string, actorUserId: string, actor
   });
 }
 
-export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null }) {
+export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null; managerId?: string | null; reassignTo?: string }) {
   return getDb().transaction(async (tx) => {
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
@@ -66,21 +67,53 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
       const admins = await tx.select({ userId: memberships.userId, userActive: users.active }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true))).orderBy(asc(memberships.userId)).for('update', { of: memberships });
       if (admins.filter((admin) => admin.userActive).length <= 1) throw new Error('The company must retain an active admin');
     }
+    if (input.managerId) {
+      const [manager] = await tx.select().from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, input.managerId), eq(memberships.active, true), eq(users.active, true)));
+      if (!manager || input.managerId === targetUserId) throw new Error('Manager must be another active company member');
+    }
     const now = new Date();
+    if (input.active === false) {
+      const replacementId = input.reassignTo ?? actorUserId;
+      const [replacement] = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, replacementId), eq(memberships.active, true), eq(users.active, true)));
+      if (!replacement || replacementId === targetUserId || !['admin', 'it_manager', 'technician'].includes(replacement.member.role)) throw new Error('Choose another active staff member for reassignment');
+      const assigned = await tx.select().from(tickets).where(and(eq(tickets.companyId, companyId), eq(tickets.assigneeId, targetUserId))).orderBy(asc(tickets.id)).for('update');
+      for (const ticket of assigned) {
+        const [updated] = await tx.update(tickets).set({ assigneeId: replacementId, version: ticket.version + 1, updatedAt: now }).where(eq(tickets.id, ticket.id)).returning();
+        await recordTicketChange(tx, companyId, updated, ticket);
+        await tx.insert(ticketAudit).values({ companyId, ticketId: ticket.id, actorUserId, action: 'ticket.deactivation_reassigned', details: { from: targetUserId, to: replacementId } });
+      }
+      const custody = await tx.select().from(assets).where(and(eq(assets.companyId, companyId), eq(assets.custodianId, targetUserId))).for('update');
+      for (const asset of custody) {
+        await tx.update(assets).set({ custodianId: replacementId, updatedAt: now }).where(eq(assets.id, asset.id));
+        await tx.insert(assetHistory).values({ companyId, assetId: asset.id, actorUserId, action: 'deactivation_transfer', fromCustodianId: targetUserId, toCustodianId: replacementId, details: {} });
+      }
+      const requests = await tx.select().from(catalogRequests).where(eq(catalogRequests.companyId, companyId)).orderBy(asc(catalogRequests.id)).for('update');
+      for (const request of requests) {
+        if (request.status !== 'pending_approval') continue;
+        const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, request.id));
+        for (const step of steps.filter((s) => s.approverId === targetUserId && s.decision === 'pending')) {
+          const candidates = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true))).orderBy(asc(memberships.userId));
+          const candidate = candidates.find(({ member }) => ['admin', 'it_manager', 'technician', 'approver'].includes(member.role) && member.userId !== targetUserId && member.userId !== request.requesterId && !steps.some((s) => s.id !== step.id && (s.approverId === member.userId || s.decisionBy === member.userId)));
+          if (!candidate) throw new Error('No independent active approver available; assign one before deactivation');
+          await tx.update(catalogApprovals).set({ approverId: candidate.member.userId }).where(eq(catalogApprovals.id, step.id));
+          await tx.insert(catalogAudit).values({ companyId, requestId: request.id, actorUserId, action: 'catalog.inactive_approver_reassigned', details: { stage: step.stage, from: targetUserId, to: candidate.member.userId } });
+        }
+      }
+    }
     const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }) };
     if (Object.keys(userChanges).length) await tx.update(users).set(userChanges).where(eq(users.id, targetUserId));
-    const membershipChanges = { ...(input.role === undefined ? {} : { role: input.role }), ...(input.active === undefined ? {} : { active: input.active }), ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }), ...(input.siteId === undefined ? {} : { siteId: input.siteId }), ...(input.groupId === undefined ? {} : { groupId: input.groupId }) };
+    const membershipChanges = { ...(input.managerId === undefined ? {} : { managerId: input.managerId }), ...(input.role === undefined ? {} : { role: input.role }), ...(input.active === undefined ? {} : { active: input.active }), ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }), ...(input.siteId === undefined ? {} : { siteId: input.siteId }), ...(input.groupId === undefined ? {} : { groupId: input.groupId }) };
     if (Object.keys(membershipChanges).length) await tx.update(memberships).set(membershipChanges).where(and(eq(memberships.userId, targetUserId), eq(memberships.companyId, companyId)));
     if (input.active === false) await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
     await audit(tx, companyId, actorUserId, 'person.updated', { changes: input }, targetUserId);
-    return { ...row.user, ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }), role: input.role ?? row.membership.role, active: input.active ?? (row.user.active && row.membership.active), departmentId: input.departmentId === undefined ? row.membership.departmentId : input.departmentId, siteId: input.siteId === undefined ? row.membership.siteId : input.siteId, groupId: input.groupId === undefined ? row.membership.groupId : input.groupId };
+    return { id: row.user.id, email: row.user.email, name: row.user.name, ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }), role: input.role ?? row.membership.role, active: input.active ?? (row.user.active && row.membership.active), departmentId: input.departmentId === undefined ? row.membership.departmentId : input.departmentId, siteId: input.siteId === undefined ? row.membership.siteId : input.siteId, groupId: input.groupId === undefined ? row.membership.groupId : input.groupId };
   });
 }
 
-export async function createResource(companyId: string, actorUserId: string, resource: DirectoryResource, name: string) {
+export async function createResource(companyId: string, actorUserId: string, resource: DirectoryResource, name: string, sensitive = false) {
   if (!name.trim() || name.length > 200) throw new Error('Name is required');
   const table = resourceTables[resource];
-  const [created] = await getDb().insert(table).values({ companyId, name: name.trim() }).returning();
+  const [created] = await getDb().insert(table).values({ companyId, name: name.trim(), ...(resource === 'groups' ? { sensitive } : {}) }).returning();
   await getDb().insert(peopleAudit).values({ companyId, actorUserId, action: `${resource}.created`, details: { name: created.name } });
   return created;
 }

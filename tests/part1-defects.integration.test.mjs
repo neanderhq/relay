@@ -117,7 +117,7 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     assert.equal(snap.resolutionBreached, true);
     assert.equal(snap.responseBreached, true);
 
-    current = await updateTicket(companyId, userId, 'it_manager', ticket.id, { version: current.version, status: 'resolved' });
+    current = await updateTicket(companyId, userId, 'it_manager', ticket.id, { version: current.version, status: 'resolved', resolution: 'Verified repair' });
     const resolvedTime = (await snapshot(companyId, userId, ticket.id)).resolutionElapsedSeconds;
     await backdate(sql, ticket.id, 2);
     await updateTicket(companyId, requesterId, 'requester', ticket.id, { version: current.version, status: 'reopened' });
@@ -297,11 +297,11 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     exactlyOneWins(race, ConflictError);
     let current = race.find((r) => r.status === 'fulfilled').value;
     assert.equal(current.version, ticket.version + 1);
-    await assert.rejects(() => updateTicket(companyId, userId, 'it_manager', ticket.id, { version: ticket.version, status: 'resolved' }), ConflictError);
+    await assert.rejects(() => updateTicket(companyId, userId, 'it_manager', ticket.id, { version: ticket.version, status: 'resolved', resolution: 'Verified repair' }), ConflictError);
     await assert.rejects(() => updateTicket(companyId, userId, 'it_manager', ticket.id, { version: current.version, status: 'reopened' }), /Cannot change ticket status/);
     await assert.rejects(() => updateTicket(companyId, userId, 'it_manager', ticket.id, { version: current.version, majorIncidentId: ticket.id }), /own major incident/);
-    await assert.rejects(() => updateTicket(companyId, requesterId, 'requester', ticket.id, { version: current.version, status: 'resolved' }), /Only staff/);
-    current = await updateTicket(companyId, userId, 'it_manager', ticket.id, { version: current.version, status: 'closed' });
+    await assert.rejects(() => updateTicket(companyId, requesterId, 'requester', ticket.id, { version: current.version, status: 'resolved', resolution: 'Verified repair' }), /Only staff/);
+    current = await updateTicket(companyId, userId, 'it_manager', ticket.id, { version: current.version, status: 'closed', resolution: 'Verified repair' });
     await assert.rejects(() => updateTicket(companyId, userId, 'it_manager', ticket.id, { version: current.version, status: 'in_progress' }), /Cannot change ticket status from closed/);
     assert.equal((await updateTicket(companyId, requesterId, 'requester', ticket.id, { version: current.version, status: 'reopened' })).status, 'reopened');
 

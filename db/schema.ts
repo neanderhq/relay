@@ -3,7 +3,7 @@ import { boolean, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text
 
 export const role = pgEnum('role', ['admin', 'it_manager', 'technician', 'requester', 'approver']);
 export const ticketType = pgEnum('ticket_type', ['incident', 'service_request']);
-export const ticketStatus = pgEnum('ticket_status', ['open', 'in_progress', 'pending', 'resolved', 'closed', 'reopened']);
+export const ticketStatus = pgEnum('ticket_status', ['open', 'in_progress', 'pending', 'resolved', 'closed', 'reopened', 'cancelled']);
 export const ticketPriority = pgEnum('ticket_priority', ['p1', 'p2', 'p3', 'p4']);
 export const messageVisibility = pgEnum('message_visibility', ['public', 'private']);
 export const taskStatus = pgEnum('task_status', ['open', 'in_progress', 'completed', 'cancelled']);
@@ -31,10 +31,10 @@ export const companies = pgTable('companies', {
 
 export const departments = pgTable('departments', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), active: boolean('active').default(true).notNull() }, (t) => [uniqueIndex('departments_company_name_idx').on(t.companyId, t.name)]);
 export const sites = pgTable('sites', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), active: boolean('active').default(true).notNull() }, (t) => [uniqueIndex('sites_company_name_idx').on(t.companyId, t.name)]);
-export const groups = pgTable('groups', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), active: boolean('active').default(true).notNull() }, (t) => [uniqueIndex('groups_company_name_idx').on(t.companyId, t.name)]);
+export const groups = pgTable('groups', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), sensitive: boolean('sensitive').default(false).notNull(), active: boolean('active').default(true).notNull() }, (t) => [uniqueIndex('groups_company_name_idx').on(t.companyId, t.name)]);
 
 export const users = pgTable('users', { id: id(), email: text('email').notNull(), name: text('name').notNull(), passwordHash: text('password_hash').notNull(), active: boolean('active').default(true).notNull(), passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }).defaultNow().notNull(), createdAt: createdAt() }, (t) => [uniqueIndex('users_email_idx').on(t.email)]);
-export const memberships = pgTable('memberships', { userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), role: role('role').notNull(), departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }), siteId: uuid('site_id').references(() => sites.id, { onDelete: 'set null' }), groupId: uuid('group_id').references(() => groups.id, { onDelete: 'set null' }), active: boolean('active').default(true).notNull() }, (t) => [primaryKey({ columns: [t.userId, t.companyId] })]);
+export const memberships = pgTable('memberships', { userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), role: role('role').notNull(), managerId: uuid('manager_id').references(() => users.id), departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }), siteId: uuid('site_id').references(() => sites.id, { onDelete: 'set null' }), groupId: uuid('group_id').references(() => groups.id, { onDelete: 'set null' }), active: boolean('active').default(true).notNull() }, (t) => [primaryKey({ columns: [t.userId, t.companyId] })]);
 
 export const invitations = pgTable('invitations', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), email: text('email').notNull(), role: role('role').notNull(), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), invitedBy: uuid('invited_by').notNull().references(() => users.id), createdAt: createdAt() }, (t) => [uniqueIndex('invitations_token_hash_idx').on(t.tokenHash)]);
 export const recoveryTokens = pgTable('recovery_tokens', { id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), createdAt: createdAt() }, (t) => [uniqueIndex('recovery_token_hash_idx').on(t.tokenHash)]);
@@ -54,6 +54,7 @@ export const tickets = pgTable('tickets', {
   type: ticketType('type').notNull(), subject: text('subject').notNull(), description: text('description').notNull(),
   requesterId: uuid('requester_id').notNull().references(() => users.id), assigneeId: uuid('assignee_id').references(() => users.id),
   impact: integer('impact').notNull(), urgency: integer('urgency').notNull(), priority: ticketPriority('priority').notNull(),
+  groupId: uuid('group_id').references(() => groups.id), resolution: text('resolution'), cancellationReason: text('cancellation_reason'),
   status: ticketStatus('status').default('open').notNull(), majorIncidentId: uuid('major_incident_id'),
   resolvedAt: timestamp('resolved_at', { withTimezone: true }), closedAt: timestamp('closed_at', { withTimezone: true }), version: integer('version').default(1).notNull(),
   createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -86,7 +87,7 @@ export const ticketAudit = pgTable('ticket_audit', {
 export const catalogForms = pgTable('catalog_forms', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
   itemType: catalogItemType('item_type').notNull(), version: integer('version').notNull(), title: text('title').notNull(),
-  schema: jsonb('schema').$type<Record<string, unknown>>().notNull(), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
+  serviceOwnerId: uuid('service_owner_id').references(() => users.id), schema: jsonb('schema').$type<Record<string, unknown>>().notNull(), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
 }, (t) => [uniqueIndex('catalog_forms_company_type_version_idx').on(t.companyId, t.itemType, t.version)]);
 
 export const catalogRequests = pgTable('catalog_requests', {
@@ -179,3 +180,24 @@ export const ticketSatisfaction = pgTable('ticket_satisfaction', {
 export const backupManifests = pgTable('backup_manifests', {
   id: id(), companyId: uuid('company_id').references(() => companies.id, { onDelete: 'cascade' }), kind: text('kind').notNull(), manifest: jsonb('manifest').$type<Record<string, unknown>>().notNull(), checksum: text('checksum').notNull(), verifiedAt: timestamp('verified_at', { withTimezone: true }), createdAt: createdAt(),
 });
+
+// Persist dry runs separately from directory writes; one company key identifies one immutable input.
+export const employeeImports = pgTable('employee_imports', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
+  actorUserId: uuid('actor_user_id').notNull().references(() => users.id), idempotencyKey: text('idempotency_key').notNull(), sha256: text('sha256').notNull(),
+  rows: jsonb('rows').$type<Array<{ row: number; values: string[]; errors: string[] }>>().notNull(), appliedAt: timestamp('applied_at', { withTimezone: true }), createdAt: createdAt(),
+}, (t) => [uniqueIndex('employee_imports_company_key_idx').on(t.companyId, t.idempotencyKey)]);
+
+// Accord delivery_jobs pattern: enqueue in the business transaction; provider delivery is a later worker.
+export const deliveryJobs = pgTable('delivery_jobs', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), kind: text('kind').notNull(),
+  eventKey: text('event_key').notNull(), payload: text('payload').notNull(), status: text('status').default('pending').notNull(),
+  attempts: integer('attempts').default(0).notNull(), nextAt: timestamp('next_at', { withTimezone: true }).defaultNow().notNull(),
+  lastError: text('last_error'), providerId: text('provider_id'), createdAt: createdAt(),
+}, (t) => [uniqueIndex('delivery_jobs_event_key_idx').on(t.companyId, t.eventKey)]);
+export const deliveryAttempts = pgTable('delivery_attempts', { id: id(), jobId: uuid('job_id').notNull().references(() => deliveryJobs.id, { onDelete: 'cascade' }), status: text('status').notNull(), detail: text('detail').notNull(), createdAt: createdAt() });
+
+export const ticketViews = pgTable('ticket_views', {
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(), filters: jsonb('filters').$type<Record<string, string>>().notNull(), createdAt: createdAt(),
+}, (t) => [uniqueIndex('ticket_views_owner_name_idx').on(t.companyId, t.userId, t.name)]);

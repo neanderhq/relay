@@ -24,7 +24,7 @@ x-neander:
     service: web
     port: 8080
     root_probe: /
-  environment: []
+  environment: [RELAY_QUEUE_SECRET, RELAY_PUBLIC_URL, JOB_TICK_SECRET]
   probes:
     - path: /api/health
       success_status_range: 2xx

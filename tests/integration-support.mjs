@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { getSql } from '../db/client.ts';
 
+// Isolated test encryption key; never used by the app or a provider.
+process.env.RELAY_QUEUE_SECRET ??= randomUUID() + randomUUID();
+
 export function requireDatabaseUrl() {
   if (!process.env.DATABASE_URL?.trim()) throw new Error('DATABASE_URL is required for database integration tests; use a fresh migrated test database');
   return process.env.DATABASE_URL;
@@ -34,5 +37,5 @@ export async function fixture(t) {
     await sql`insert into memberships (company_id, user_id, role) values (${companyId}, ${row.id}, ${role})`;
     return row;
   };
-  return { requesterId: requester.id, sql, companyId: company.id, otherCompanyId: other.id, userId: user.id, addUser };
+  return { trackUser: (id) => userIds.push(id), requesterId: requester.id, sql, companyId: company.id, otherCompanyId: other.id, userId: user.id, addUser };
 }

@@ -10,7 +10,7 @@ export type WorkingHours = Record<string, TimeWindow[]>;
 export type SlaTargets = Record<TicketPriority, { firstResponseSeconds: number; resolutionSeconds: number }>;
 export const defaultWorkingHours: WorkingHours = { '0': [], '1': [{ start: '09:00', end: '17:00' }], '2': [{ start: '09:00', end: '17:00' }], '3': [{ start: '09:00', end: '17:00' }], '4': [{ start: '09:00', end: '17:00' }], '5': [{ start: '09:00', end: '17:00' }], '6': [] };
 const staffRoles: Role[] = ['admin', 'it_manager', 'technician'];
-const stoppedStatuses: TicketStatus[] = ['resolved', 'closed'];
+const stoppedStatuses: TicketStatus[] = ['resolved', 'closed', 'cancelled'];
 export const defaultTargets: SlaTargets = { p1: { firstResponseSeconds: 15 * 60, resolutionSeconds: 4 * 3600 }, p2: { firstResponseSeconds: 60 * 60, resolutionSeconds: 8 * 3600 }, p3: { firstResponseSeconds: 4 * 3600, resolutionSeconds: 2 * 86400 }, p4: { firstResponseSeconds: 8 * 3600, resolutionSeconds: 5 * 86400 } };
 
 function localParts(date: Date, timezone: string) {

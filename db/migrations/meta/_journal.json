@@ -64,6 +64,27 @@
       "when": 1795386000000,
       "tag": "0009_concurrency_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795450000000,
+      "tag": "0010_people_workflows",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795450100000,
+      "tag": "0011_ticket_workflows",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795450200000,
+      "tag": "0012_catalog_owners",
+      "breakpoints": true
     }
   ]
 }

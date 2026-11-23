@@ -1,6 +1,6 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
-import { companies, invitations, memberships, recoveryTokens, sessions, users } from '../../db/schema.ts';
+import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, hashPassword, newOpaqueToken, tokenDigest, verifyPassword } from './crypto.ts';
 import { safeUser, type Role } from './authorization.ts';
 
@@ -63,16 +63,20 @@ export async function resetPassword(token: string, password: string) {
 export async function acceptInvitation(token: string, name: string, password: string) {
   if (!password) throw new Error('Password is required');
   return getDb().transaction(async (tx) => {
-    const row = (await tx.select({ invitation: invitations, company: companies }).from(invitations).innerJoin(companies, eq(companies.id, invitations.companyId)).where(and(eq(invitations.tokenHash, tokenDigest(token)), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date()), eq(companies.active, true))))[0];
+    const row = (await tx.select({ invitation: invitations, company: companies }).from(invitations).innerJoin(companies, eq(companies.id, invitations.companyId)).where(and(eq(invitations.tokenHash, tokenDigest(token)), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date()), eq(companies.active, true))).for('update', { of: invitations }))[0];
     if (!row) return null;
     const now = new Date();
-    const existing = (await tx.select().from(users).where(eq(users.email, normalizedEmail(row.invitation.email))))[0];
+    const existing = (await tx.select().from(users).where(eq(users.email, normalizedEmail(row.invitation.email))).for('update'))[0];
+    const imported = existing && (await tx.select().from(peopleAudit).where(and(eq(peopleAudit.companyId, row.invitation.companyId), eq(peopleAudit.targetUserId, existing.id), eq(peopleAudit.action, 'person.awaiting_invitation'))))[0];
     // An invitation grants a membership; it never resets an existing account's credentials, so the holder must prove the current password.
-    if (existing && (!existing.active || !(await verifyPassword(password, existing.passwordHash)))) throw new Error('Sign in with your existing Relay password to accept this invitation');
-    if (!existing) { assertPassword(password); if (!name.trim() || name.length > 200) throw new Error('Name is required'); }
+    if (existing && (!existing.active || (!imported && !(await verifyPassword(password, existing.passwordHash))))) throw new Error('Sign in with your existing Relay password to accept this invitation');
+    if (!existing || imported) { assertPassword(password); if (!name.trim() || name.length > 200) throw new Error('Name is required'); }
+    if (imported && existing) { await tx.update(users).set({ passwordHash: await hashPassword(password), passwordChangedAt: now }).where(eq(users.id, existing.id)); await tx.update(peopleAudit).set({ action: 'person.invitation_activated' }).where(eq(peopleAudit.id, imported.id)); }
     const user = existing ?? (await tx.insert(users).values({ email: normalizedEmail(row.invitation.email), name: name.trim(), passwordHash: await hashPassword(password) }).returning())[0];
     const [claimed] = await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt))).returning(); if (!claimed) return null;
     await tx.insert(memberships).values({ userId: user.id, companyId: row.invitation.companyId, role: row.invitation.role }).onConflictDoUpdate({ target: [memberships.userId, memberships.companyId], set: { role: row.invitation.role, active: true } });
-    return { token: await createSession(user.id), companyId: row.invitation.companyId };
+    const session = newOpaqueToken();
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
+    return { token: session, companyId: row.invitation.companyId };
   });
 }

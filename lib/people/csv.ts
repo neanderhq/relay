@@ -1,46 +1,29 @@
 import { ROLES, type Role } from '../auth/authorization.ts';
-
+import { parseCsv } from '../csv.ts';
 export const EMPLOYEE_HEADERS = ['email', 'name', 'role', 'department', 'site', 'group'] as const;
 export type EmployeeRow = { email: string; name: string; role: Role; department?: string; site?: string; group?: string };
-
-function splitLine(line: string) {
-  const values: string[] = [];
-  let value = '';
-  let quoted = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const character = line[i];
-    if (character === '"' && line[i + 1] === '"' && quoted) { value += '"'; i += 1; continue; }
-    if (character === '"') { quoted = !quoted; continue; }
-    if (character === ',' && !quoted) { values.push(value.trim()); value = ''; continue; }
-    value += character;
-  }
-  if (quoted) throw new Error('CSV contains an unterminated quoted value');
-  values.push(value.trim());
-  return values;
-}
-
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const formulaPattern = /^[=+\-@]/;
-
-export function parseEmployeeCsv(input: string): EmployeeRow[] {
-  const lines = input.replace(/^\uFEFF/, '').split(/\r?\n/).filter((line) => line.trim() !== '');
-  if (!lines.length) throw new Error('CSV is empty');
-  const headers = splitLine(lines[0]).map((header) => header.toLowerCase());
-  if (headers.length !== EMPLOYEE_HEADERS.length || headers.some((header, index) => header !== EMPLOYEE_HEADERS[index])) {
-    throw new Error(`CSV headers must be: ${EMPLOYEE_HEADERS.join(',')}`);
-  }
+export function previewEmployeeCsv(input: string) {
+  const records = parseCsv(input.replace(/^\uFEFF/, '')).filter((row) => row.some((value) => value.trim()));
+  if (!records.length) throw new Error('CSV is empty');
+  const headers = records.shift()!.map((value) => value.trim().toLowerCase());
+  if (headers.length !== EMPLOYEE_HEADERS.length || headers.some((value, i) => value !== EMPLOYEE_HEADERS[i])) throw new Error(`CSV headers must be: ${EMPLOYEE_HEADERS.join(',')}`);
   const seen = new Set<string>();
-  return lines.slice(1).map((line, index) => {
-    const values = splitLine(line);
-    if (values.length !== headers.length) throw new Error(`CSV row ${index + 2} has the wrong number of columns`);
-    if (values.some((value) => formulaPattern.test(value))) throw new Error(`CSV row ${index + 2} contains a formula-like value`);
+  return records.map((raw, index) => {
+    const values = raw.map((value) => value.trim()); const [email, name, role] = values; const errors: string[] = [];
+    if (raw.some((value) => /^[\t\r]/.test(value) || /^[=+\-@]/.test(value.trimStart()))) errors.push('Contains a formula-like value');
+    if (values.length !== headers.length) errors.push('Wrong number of columns');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email ?? '') || (email?.length ?? 0) > 254) errors.push('Invalid email');
+    if (seen.has(email?.toLowerCase())) errors.push(`duplicate email: ${email}`);
+    seen.add(email?.toLowerCase()); values[0] = email?.toLowerCase();
+    if (!ROLES.includes(role as Role)) errors.push('Invalid role');
+    if (!name || name.length > 200) errors.push('Invalid name');
+    return { row: index + 2, values, errors };
+  });
+}
+export function parseEmployeeCsv(input: string): EmployeeRow[] {
+  return previewEmployeeCsv(input).map(({ row, values, errors }) => {
+    if (errors.length) throw new Error(`CSV row ${row}: ${errors.join('; ')}`);
     const [email, name, role, department, site, group] = values;
-    const normalizedEmail = email.toLowerCase();
-    if (!emailPattern.test(normalizedEmail)) throw new Error(`CSV row ${index + 2} has an invalid email`);
-    if (seen.has(normalizedEmail)) throw new Error(`CSV contains duplicate email: ${normalizedEmail}`);
-    seen.add(normalizedEmail);
-    if (!ROLES.includes(role as Role)) throw new Error(`CSV row ${index + 2} has an invalid role`);
-    if (!name || name.length > 200) throw new Error(`CSV row ${index + 2} has an invalid name`);
-    return { email: normalizedEmail, name, role: role as Role, department: department || undefined, site: site || undefined, group: group || undefined };
+    return { email, name, role: role as Role, department: department || undefined, site: site || undefined, group: group || undefined };
   });
 }
