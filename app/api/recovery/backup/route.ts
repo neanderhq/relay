@@ -1,2 +1,4 @@
 import { sessionToken } from '../../../../lib/auth/http.ts'; import { getSession } from '../../../../lib/auth/service.ts'; import { createBackupManifest } from '../../../../lib/recovery/service.ts';
 export async function POST(req:Request){const companyId=new URL(req.url).searchParams.get('companyId');const s=companyId&&await getSession(await sessionToken(),companyId);if(!s||!companyId||!['admin','it_manager'].includes(s.membership.role))return Response.json({error:'Unauthorized'},{status:403});const body=await req.json().catch(()=>({}));const kind=body.kind;if(!['database','attachments','configuration'].includes(kind))return Response.json({error:'Invalid backup kind'},{status:400});return Response.json({manifest:await createBackupManifest(companyId,kind,Array.isArray(body.records)?body.records:[])},{status:201});}
+
+export const dynamic = 'force-dynamic';

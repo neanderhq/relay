@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 const databaseUrl = process.env.DATABASE_URL;
 const integration = databaseUrl ? test : test.skip;
 integration('ticket records stay company-scoped and private notes are hidden from requesters', async () => {
@@ -23,3 +23,5 @@ integration('ticket records stay company-scoped and private notes are hidden fro
     await sql`delete from companies where id in (${companyA.id}, ${companyB.id})`;
   } finally { await sql.end(); }
 });
+
+after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end({ timeout: 5 }); } });

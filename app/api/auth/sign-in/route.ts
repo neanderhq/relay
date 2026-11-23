@@ -5,3 +5,5 @@ export async function POST(request: Request) {
   if (!result) return Response.json({ error: 'Invalid credentials' }, { status: 401 });
   const response = Response.json({ user: result.user }); setSessionCookie(response, result.token); return response;
 }
+
+export const dynamic = 'force-dynamic';

@@ -5,3 +5,5 @@ export async function POST(request: Request) {
   // The response is intentionally identical for known and unknown addresses; a future mail provider delivers the opaque token.
   return Response.json({ ok: true });
 }
+
+export const dynamic = 'force-dynamic';

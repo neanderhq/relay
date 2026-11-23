@@ -20,3 +20,5 @@ export async function POST(request: Request) {
     return Response.json({ person }, { status: 201 });
   } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to create record' }, { status: 400 }); }
 }
+
+export const dynamic = 'force-dynamic';

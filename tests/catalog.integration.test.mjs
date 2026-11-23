@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 const databaseUrl = process.env.DATABASE_URL;
 const integration = databaseUrl ? test : test.skip;
 
@@ -21,9 +21,9 @@ integration('catalog requests enforce ordered approvals, idempotency, and tenant
     const request = await catalog.createCatalogRequest(companyA.id, requester.id, 'requester', 'laptop', { model: 'Standard', startDate: '2026-12-01', reason: 'New starter' });
     assert.equal((await catalog.listCatalogRequests(companyB.id, requester.id, 'requester')).length, 0);
     await assert.rejects(() => catalog.addCatalogTask(companyA.id, owner.id, 'technician', request.id, 'Prepare laptop'), /approved/);
+    await assert.rejects(() => catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved'), /Manager approval/);
     const managerApproval = await catalog.decideCatalogApproval(companyA.id, manager.id, 'it_manager', request.id, 'manager', 'approved', undefined, 'manager-1');
     assert.equal(managerApproval.decision, 'approved');
-    await assert.rejects(() => catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved'), /Manager approval/);
     const ownerApproval = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', undefined, 'owner-1');
     assert.equal(ownerApproval.decision, 'approved');
     const duplicate = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', undefined, 'owner-1');
@@ -33,3 +33,5 @@ integration('catalog requests enforce ordered approvals, idempotency, and tenant
     await sql`delete from companies where id in (${companyA.id}, ${companyB.id})`;
   } finally { await sql.end(); }
 });
+
+after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end({ timeout: 5 }); } });

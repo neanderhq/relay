@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 
 const databaseUrl = process.env.DATABASE_URL;
 const integration = databaseUrl ? test : test.skip;
@@ -38,5 +38,7 @@ integration('PostgreSQL identity schema is reachable for two-company fixtures', 
     await sql`update users set active = false where id = ${user.id}`;
     assert.equal(await getSession(token, companyA.id), null);
     await sql`delete from companies where id in (${companyA.id}, ${companyB.id})`;
-  } finally { await sql.end(); try { const { sql: serviceSql } = await import('../db/client.ts'); await serviceSql.end(); } catch {} }
+  } finally { await sql.end();  }
 });
+
+after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end({ timeout: 5 }); } });

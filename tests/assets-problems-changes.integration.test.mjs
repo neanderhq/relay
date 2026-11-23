@@ -1,3 +1,36 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-test('PostgreSQL asset/problem/change integration requires an isolated database', { skip: !process.env.DATABASE_URL }, async () => { assert.ok(process.env.DATABASE_URL); });
+import { fixture } from './integration-support.mjs';
+import { createAsset, transferAsset, listAssets } from '../lib/assets/service.ts';
+import { createProblem, linkProblemTicket, listProblems } from '../lib/problems/service.ts';
+import { createChange, approveChange, updateChange, listChanges } from '../lib/changes/service.ts';
+import { createTicket } from '../lib/tickets/service.ts';
+
+test('PostgreSQL custody conflicts, problem isolation and material change reapproval', { skip: !process.env.DATABASE_URL }, async (t) => {
+  const { sql, companyId, otherCompanyId, userId } = await fixture(t);
+  const [asset] = await createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Laptop' });
+  await assert.rejects(() => createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Duplicate' }), /unique|duplicate/i);
+  await transferAsset(companyId, userId, 'it_manager', asset.id, userId, null);
+  await assert.rejects(() => transferAsset(companyId, userId, 'it_manager', asset.id, null, null), /custody changed/);
+  await transferAsset(companyId, userId, 'it_manager', asset.id, null, userId);
+  const history = await sql`select * from asset_history where asset_id = ${asset.id}`;
+  assert.equal(history.length, 2);
+  assert.deepEqual(new Set(history.map((row) => row.action)), new Set(['asset.assigned', 'asset.returned']));
+  assert.equal((await listAssets(otherCompanyId)).length, 0);
+  const ticket = await createTicket(companyId, userId, 'it_manager', { type: 'incident', subject: 'Offline printer', description: 'Cannot print', impact: 2, urgency: 2 });
+  const problem = await createProblem(companyId, userId, 'it_manager', { number: 'PR-CI', title: 'Printer fault', description: 'Recurring issue' });
+  const link = await linkProblemTicket(companyId, userId, 'it_manager', problem.id, ticket.id);
+  assert.equal(link.problemId, problem.id);
+  assert.equal((await linkProblemTicket(companyId, userId, 'it_manager', problem.id, ticket.id)).ticketId, ticket.id);
+  await assert.rejects(() => linkProblemTicket(otherCompanyId, userId, 'it_manager', problem.id, ticket.id), /Problem not found/);
+  assert.equal((await listProblems(otherCompanyId)).length, 0);
+  const change = await createChange(companyId, userId, 'it_manager', { number: 'CH-CI', title: 'Printer fix', description: 'Replace driver', type: 'normal', risk: 2, implementationPlan: 'Install driver', testPlan: 'Print page', rollbackPlan: 'Restore driver' });
+  const approval = await approveChange(companyId, userId, 'it_manager', change.id, 'approved', change.version);
+  const updated = await updateChange(companyId, userId, 'it_manager', change.id, { implementationPlan: 'Install revised driver' });
+  assert.equal(updated.status, 'pending_approval');
+  assert.equal(updated.version, change.version + 1);
+  const [stored] = await sql`select state from change_approvals where id = ${approval.id}`;
+  assert.equal(stored.state, 'invalidated');
+  await assert.rejects(() => approveChange(companyId, userId, 'it_manager', change.id, 'approved', change.version), /Stale/);
+  assert.equal((await listChanges(otherCompanyId)).length, 0);
+});

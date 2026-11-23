@@ -12,3 +12,5 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ us
     return Response.json({ person });
   } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to update record' }, { status: 400 }); }
 }
+
+export const dynamic = 'force-dynamic';

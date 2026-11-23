@@ -1,6 +1,5 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { and, asc, eq, isNull } from 'drizzle-orm';
-import { db } from '../../db/client.ts';
+import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { memberships, routingRules, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import type { TicketPriority, TicketStatus } from '../tickets/service.ts';
@@ -35,10 +34,10 @@ export function calculateSlaProgress(input: { openedAt: Date; now: Date; lastCal
   return { firstResponseElapsedSeconds: input.firstResponseAt ? input.firstResponseElapsedSeconds : input.firstResponseElapsedSeconds + increment, resolutionElapsedSeconds: input.resolutionElapsedSeconds + increment, paused, increment };
 }
 
-async function activePolicy(tx: any, companyId: string) { return (await tx.select().from(slaPolicies).where(and(eq(slaPolicies.companyId, companyId), eq(slaPolicies.active, true))).orderBy(asc(slaPolicies.createdAt)).limit(1))[0]; }
-async function ticketFor(tx: any, companyId: string, ticketId: string) { const row = (await tx.select().from(tickets).where(and(eq(tickets.id, ticketId), eq(tickets.companyId, companyId))))[0]; if (!row) throw new Error('Ticket not found'); return row; }
+async function activePolicy(tx: DatabaseExecutor, companyId: string) { return (await tx.select().from(slaPolicies).where(and(eq(slaPolicies.companyId, companyId), eq(slaPolicies.active, true))).orderBy(asc(slaPolicies.createdAt)).limit(1))[0]; }
+async function ticketFor(tx: DatabaseExecutor, companyId: string, ticketId: string) { const row = (await tx.select().from(tickets).where(and(eq(tickets.id, ticketId), eq(tickets.companyId, companyId))))[0]; if (!row) throw new Error('Ticket not found'); return row; }
 
-export async function ensureTicketSla(tx: any, companyId: string, ticket: any) {
+export async function ensureTicketSla(tx: DatabaseExecutor, companyId: string, ticket: typeof tickets.$inferSelect) {
   const existing = (await tx.select().from(ticketSlaSnapshots).where(eq(ticketSlaSnapshots.ticketId, ticket.id)))[0]; if (existing) return existing;
   const policy = await activePolicy(tx, companyId); if (!policy) return null;
   const target = (policy.targets as SlaTargets)[ticket.priority as TicketPriority] ?? defaultTargets[ticket.priority as TicketPriority];
@@ -46,7 +45,7 @@ export async function ensureTicketSla(tx: any, companyId: string, ticket: any) {
   return snapshot;
 }
 
-export async function recordTicketChange(tx: any, companyId: string, ticket: any, previous: any, actorUserId?: string) {
+export async function recordTicketChange(tx: DatabaseExecutor, companyId: string, ticket: typeof tickets.$inferSelect, previous: typeof tickets.$inferSelect | null, actorUserId?: string) {
   const snapshot = await ensureTicketSla(tx, companyId, ticket); if (!snapshot) return null;
   const policy = (await tx.select().from(slaPolicies).where(eq(slaPolicies.id, snapshot.policyId)))[0]; if (!policy) return snapshot;
   const target = (policy.targets as SlaTargets)[ticket.priority as TicketPriority] ?? defaultTargets[ticket.priority as TicketPriority];
@@ -56,7 +55,7 @@ export async function recordTicketChange(tx: any, companyId: string, ticket: any
   const [updated] = await tx.update(ticketSlaSnapshots).set(patch).where(eq(ticketSlaSnapshots.id, snapshot.id)).returning(); return updated;
 }
 
-export async function recordHumanResponse(tx: any, companyId: string, ticketId: string, at = new Date()) {
+export async function recordHumanResponse(tx: DatabaseExecutor, companyId: string, ticketId: string, at = new Date()) {
   const snapshot = (await tx.select().from(ticketSlaSnapshots).where(and(eq(ticketSlaSnapshots.companyId, companyId), eq(ticketSlaSnapshots.ticketId, ticketId))))[0];
   if (!snapshot || snapshot.firstResponseAt) return snapshot;
   const [updated] = await tx.update(ticketSlaSnapshots).set({ firstResponseAt: at, updatedAt: at }).where(and(eq(ticketSlaSnapshots.id, snapshot.id), isNull(ticketSlaSnapshots.firstResponseAt))).returning(); return updated ?? snapshot;
@@ -71,25 +70,25 @@ export async function createPolicy(companyId: string, actorRole: Role, input: { 
   if (!['admin', 'it_manager'].includes(actorRole)) throw new Error('Only administrators may manage SLA policies');
   if (!input.name.trim() || !input.timezone.trim()) throw new Error('Policy name and timezone are required');
   const targets = input.targets ?? defaultTargets; const workingHours = input.workingHours ?? defaultWorkingHours; validatePolicyInput({ timezone: input.timezone, targets, workingHours });
-  return db.insert(slaPolicies).values({ companyId, name: input.name.trim(), timezone: input.timezone, targets, workingHours, allowedPauseStatuses: input.allowedPauseStatuses ?? ['pending'] }).returning();
+  return getDb().insert(slaPolicies).values({ companyId, name: input.name.trim(), timezone: input.timezone, targets, workingHours, allowedPauseStatuses: input.allowedPauseStatuses ?? ['pending'] }).returning();
 }
-export async function listPolicies(companyId: string) { return db.select().from(slaPolicies).where(eq(slaPolicies.companyId, companyId)).orderBy(asc(slaPolicies.createdAt)); }
-export async function createHoliday(companyId: string, actorRole: Role, input: { policyId: string; holidayDate: string; name: string }) { if (!['admin', 'it_manager'].includes(actorRole)) throw new Error('Only administrators may manage holidays'); if (!/^\d{4}-\d{2}-\d{2}$/.test(input.holidayDate) || !input.name.trim()) throw new Error('Holiday date and name are required'); return db.insert(slaHolidays).values({ companyId, policyId: input.policyId, holidayDate: input.holidayDate, name: input.name.trim() }).returning(); }
-export async function listHolidays(companyId: string, policyId: string) { return db.select().from(slaHolidays).where(and(eq(slaHolidays.companyId, companyId), eq(slaHolidays.policyId, policyId))).orderBy(asc(slaHolidays.holidayDate)); }
-export async function listSlaQueue(companyId: string) { return db.select({ ticket: tickets, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(eq(tickets.companyId, companyId)).orderBy(asc(ticketSlaSnapshots.resolutionBreached), asc(tickets.createdAt)); }
+export async function listPolicies(companyId: string) { return getDb().select().from(slaPolicies).where(eq(slaPolicies.companyId, companyId)).orderBy(asc(slaPolicies.createdAt)); }
+export async function createHoliday(companyId: string, actorRole: Role, input: { policyId: string; holidayDate: string; name: string }) { if (!['admin', 'it_manager'].includes(actorRole)) throw new Error('Only administrators may manage holidays'); if (!/^\d{4}-\d{2}-\d{2}$/.test(input.holidayDate) || !input.name.trim()) throw new Error('Holiday date and name are required'); return getDb().insert(slaHolidays).values({ companyId, policyId: input.policyId, holidayDate: input.holidayDate, name: input.name.trim() }).returning(); }
+export async function listHolidays(companyId: string, policyId: string) { return getDb().select().from(slaHolidays).where(and(eq(slaHolidays.companyId, companyId), eq(slaHolidays.policyId, policyId))).orderBy(asc(slaHolidays.holidayDate)); }
+export async function listSlaQueue(companyId: string) { return getDb().select({ ticket: tickets, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(eq(tickets.companyId, companyId)).orderBy(asc(ticketSlaSnapshots.resolutionBreached), asc(tickets.createdAt)); }
 
-export async function routeTicket(tx: any, companyId: string, ticket: any) {
+export async function routeTicket(tx: DatabaseExecutor, companyId: string, ticket: Pick<typeof tickets.$inferSelect, 'priority' | 'assigneeId'>) {
   const rules = await tx.select().from(routingRules).where(and(eq(routingRules.companyId, companyId), eq(routingRules.active, true))).orderBy(asc(routingRules.sortOrder));
-  const rule = rules.find((r: any) => !r.priority || r.priority === ticket.priority); if (!rule) return ticket.assigneeId;
+  const rule = rules.find((r) => !r.priority || r.priority === ticket.priority); if (!rule) return ticket.assigneeId;
   if (rule.targetAssigneeId) { const member = (await tx.select({ membership: memberships, user: users }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, rule.targetAssigneeId), eq(memberships.active, true), eq(users.active, true))))[0]; if (member) return rule.targetAssigneeId; }
   if (rule.targetGroupId) { const member = (await tx.select({ membership: memberships }).from(memberships).where(and(eq(memberships.companyId, companyId), eq(memberships.groupId, rule.targetGroupId), eq(memberships.active, true))).limit(1))[0]; if (member) return member.membership.userId; }
   return ticket.assigneeId;
 }
 
 export async function enqueueSlaEvent(companyId: string, ticketId: string, snapshotId: string, eventType: string, dueAt: Date, eventKey: string, details: Record<string, unknown> = {}) {
-  return db.insert(slaEvents).values({ companyId, ticketId, snapshotId, eventType, dueAt, eventKey, details }).onConflictDoNothing({ target: [slaEvents.companyId, slaEvents.eventKey] }).returning();
+  return getDb().insert(slaEvents).values({ companyId, ticketId, snapshotId, eventType, dueAt, eventKey, details }).onConflictDoNothing({ target: [slaEvents.companyId, slaEvents.eventKey] }).returning();
 }
-export async function processSlaEvent(companyId: string, eventId: string) { const [event] = await db.update(slaEvents).set({ status: 'processed', processedAt: new Date() }).where(and(eq(slaEvents.id, eventId), eq(slaEvents.companyId, companyId), eq(slaEvents.status, 'pending'))).returning(); return event ?? null; }
+export async function processSlaEvent(companyId: string, eventId: string) { const [event] = await getDb().update(slaEvents).set({ status: 'processed', processedAt: new Date() }).where(and(eq(slaEvents.id, eventId), eq(slaEvents.companyId, companyId), eq(slaEvents.status, 'pending'))).returning(); return event ?? null; }
 
-export async function getTicketSla(companyId: string, ticketId: string) { await ticketFor(db as any, companyId, ticketId); return (await db.select({ snapshot: ticketSlaSnapshots, policy: slaPolicies }).from(ticketSlaSnapshots).innerJoin(slaPolicies, eq(slaPolicies.id, ticketSlaSnapshots.policyId)).where(and(eq(ticketSlaSnapshots.companyId, companyId), eq(ticketSlaSnapshots.ticketId, ticketId))))[0] ?? null; }
+export async function getTicketSla(companyId: string, ticketId: string) { await ticketFor(getDb(), companyId, ticketId); return (await getDb().select({ snapshot: ticketSlaSnapshots, policy: slaPolicies }).from(ticketSlaSnapshots).innerJoin(slaPolicies, eq(slaPolicies.id, ticketSlaSnapshots.policyId)).where(and(eq(ticketSlaSnapshots.companyId, companyId), eq(ticketSlaSnapshots.ticketId, ticketId))))[0] ?? null; }
 

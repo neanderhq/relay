@@ -1,5 +1,5 @@
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { db } from '../../db/client.ts';
+import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { departments, groups, memberships, peopleAudit, sessions, sites, users } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
@@ -14,7 +14,7 @@ export function canManageRole(actor: Role, target: Role) {
 }
 
 function validRole(value: unknown): value is Role { return typeof value === 'string' && ROLES.includes(value as Role); }
-async function validateReferences(tx: any, companyId: string, input: { departmentId?: string | null; siteId?: string | null; groupId?: string | null }) {
+async function validateReferences(tx: DatabaseExecutor, companyId: string, input: { departmentId?: string | null; siteId?: string | null; groupId?: string | null }) {
   for (const [key, table] of [['departmentId', departments], ['siteId', sites], ['groupId', groups]] as const) {
     const value = input[key];
     if (value === undefined || value === null || value === '') continue;
@@ -29,10 +29,10 @@ async function audit(tx: { insert: (table: typeof peopleAudit) => { values: (val
 
 export async function listPeople(companyId: string) {
   const [people, companyDepartments, companySites, companyGroups] = await Promise.all([
-    db.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.companyId, companyId)),
-    db.select().from(departments).where(eq(departments.companyId, companyId)),
-    db.select().from(sites).where(eq(sites.companyId, companyId)),
-    db.select().from(groups).where(eq(groups.companyId, companyId)),
+    getDb().select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.companyId, companyId)),
+    getDb().select().from(departments).where(eq(departments.companyId, companyId)),
+    getDb().select().from(sites).where(eq(sites.companyId, companyId)),
+    getDb().select().from(groups).where(eq(groups.companyId, companyId)),
   ]);
   return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
 }
@@ -42,7 +42,7 @@ export async function createPerson(companyId: string, actorUserId: string, actor
   if (!canManageRole(actorRole, input.role)) throw new Error('Role is not permitted');
   const email = input.email.trim().toLowerCase();
   if (!email || !input.name.trim() || !input.password) throw new Error('Email, name, password, and role are required');
-  return db.transaction(async (tx) => {
+  return getDb().transaction(async (tx) => {
     await validateReferences(tx, companyId, input);
     const existing = (await tx.select().from(users).where(eq(users.email, email)))[0];
     if (existing) throw new Error('Email is already in use');
@@ -54,7 +54,7 @@ export async function createPerson(companyId: string, actorUserId: string, actor
 }
 
 export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null }) {
-  return db.transaction(async (tx) => {
+  return getDb().transaction(async (tx) => {
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
     const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))))[0];
@@ -79,8 +79,8 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
 export async function createResource(companyId: string, actorUserId: string, resource: DirectoryResource, name: string) {
   if (!name.trim() || name.length > 200) throw new Error('Name is required');
   const table = resourceTables[resource];
-  const [created] = await db.insert(table).values({ companyId, name: name.trim() }).returning();
-  await db.insert(peopleAudit).values({ companyId, actorUserId, action: `${resource}.created`, details: { name: created.name } });
+  const [created] = await getDb().insert(table).values({ companyId, name: name.trim() }).returning();
+  await getDb().insert(peopleAudit).values({ companyId, actorUserId, action: `${resource}.created`, details: { name: created.name } });
   return created;
 }
 

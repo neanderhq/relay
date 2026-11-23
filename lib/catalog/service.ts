@@ -1,5 +1,5 @@
 import { and, asc, eq } from 'drizzle-orm';
-import { db } from '../../db/client.ts';
+import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { catalogApprovals, catalogAudit, catalogForms, catalogRequests, catalogTasks, memberships, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 
@@ -18,20 +18,20 @@ const defaultForms: Record<CatalogItemType, { title: string; schema: Record<stri
 
 function cleanText(value: unknown, field: string, max = 1000) { if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${field} is required`); return value.trim(); }
 function isStaff(role: Role) { return staffRoles.includes(role); }
-async function activeUser(tx: any, companyId: string, userId: string) {
+async function activeUser(tx: DatabaseExecutor, companyId: string, userId: string) {
   const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true))))[0];
   if (!row) throw new Error('User is not active in this company');
   return row;
 }
-async function companyRequest(tx: any, companyId: string, requestId: string) {
+async function companyRequest(tx: DatabaseExecutor, companyId: string, requestId: string) {
   const request = (await tx.select().from(catalogRequests).where(and(eq(catalogRequests.id, requestId), eq(catalogRequests.companyId, companyId))))[0];
   if (!request) throw new Error('Catalog request not found');
   return request;
 }
-async function audit(tx: any, companyId: string, requestId: string, actorUserId: string, action: string, details: Record<string, unknown> = {}) { await tx.insert(catalogAudit).values({ companyId, requestId, actorUserId, action, details }); }
+async function audit(tx: DatabaseExecutor, companyId: string, requestId: string, actorUserId: string, action: string, details: Record<string, unknown> = {}) { await tx.insert(catalogAudit).values({ companyId, requestId, actorUserId, action, details }); }
 
 export async function ensureDefaultCatalogForms(companyId: string) {
-  return db.transaction(async (tx) => {
+  return getDb().transaction(async (tx) => {
     const existing = await tx.select().from(catalogForms).where(eq(catalogForms.companyId, companyId));
     const byType = new Map(existing.map((form) => [form.itemType, form]));
     for (const itemType of Object.keys(defaultForms) as CatalogItemType[]) {
@@ -57,21 +57,21 @@ export function validateCatalogFormData(form: { schema?: { fields?: Array<{ name
     if (value !== undefined && typeof value !== 'string') throw new Error(`${field.label ?? field.name} must be text`);
     if (typeof value === 'string' && value.length > (field.maxLength ?? 1000)) throw new Error(`${field.label ?? field.name} is too long`);
   }
-  const allowed = new Set(fields.map((field: any) => field.name));
+  const allowed = new Set(fields.map((field) => field.name));
   for (const key of Object.keys(data)) if (!allowed.has(key)) throw new Error(`Unknown form field: ${key}`);
   return Object.fromEntries(Object.entries(data).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]));
 }
 
-async function chooseApprover(tx: any, companyId: string, roles: Role[], exclude: string, used: string[] = []) {
+async function chooseApprover(tx: DatabaseExecutor, companyId: string, roles: Role[], exclude: string, used: string[] = []) {
   const rows = await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true)));
-  const row = rows.find((candidate: any) => roles.includes(candidate.membership.role) && candidate.user.id !== exclude && !used.includes(candidate.user.id));
+  const row = rows.find((candidate) => roles.includes(candidate.membership.role) && candidate.user.id !== exclude && !used.includes(candidate.user.id));
   if (!row) throw new Error('No active approver is available for this company');
   return row.user.id as string;
 }
 
 export async function createCatalogRequest(companyId: string, actorUserId: string, actorRole: Role, itemType: CatalogItemType, formData: unknown) {
   if (!(Object.keys(defaultForms) as string[]).includes(itemType)) throw new Error('Invalid catalog item');
-  return db.transaction(async (tx) => {
+  return getDb().transaction(async (tx) => {
     await activeUser(tx, companyId, actorUserId);
     let forms = await tx.select().from(catalogForms).where(and(eq(catalogForms.companyId, companyId), eq(catalogForms.itemType, itemType), eq(catalogForms.active, true))).orderBy(asc(catalogForms.version));
     if (!forms.length) {
@@ -92,24 +92,24 @@ export async function createCatalogRequest(companyId: string, actorUserId: strin
 }
 
 export async function listCatalogRequests(companyId: string, actorUserId: string, actorRole: Role) {
-  const rows = await db.select().from(catalogRequests).where(and(eq(catalogRequests.companyId, companyId), isStaff(actorRole) ? undefined : eq(catalogRequests.requesterId, actorUserId))).orderBy(asc(catalogRequests.createdAt));
+  const rows = await getDb().select().from(catalogRequests).where(and(eq(catalogRequests.companyId, companyId), isStaff(actorRole) ? undefined : eq(catalogRequests.requesterId, actorUserId))).orderBy(asc(catalogRequests.createdAt));
   return rows;
 }
 
 export async function getCatalogRequest(companyId: string, actorUserId: string, actorRole: Role, requestId: string) {
-  const request = await companyRequest(db as any, companyId, requestId);
+  const request = await companyRequest(getDb(), companyId, requestId);
   if (!isStaff(actorRole) && request.requesterId !== actorUserId) throw new Error('Catalog request not found');
   const [approvals, tasks, history] = await Promise.all([
-    db.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId)).orderBy(asc(catalogApprovals.createdAt)),
-    db.select().from(catalogTasks).where(eq(catalogTasks.requestId, requestId)).orderBy(asc(catalogTasks.createdAt)),
-    db.select().from(catalogAudit).where(and(eq(catalogAudit.companyId, companyId), eq(catalogAudit.requestId, requestId))).orderBy(asc(catalogAudit.createdAt)),
+    getDb().select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId)).orderBy(asc(catalogApprovals.createdAt)),
+    getDb().select().from(catalogTasks).where(eq(catalogTasks.requestId, requestId)).orderBy(asc(catalogTasks.createdAt)),
+    getDb().select().from(catalogAudit).where(and(eq(catalogAudit.companyId, companyId), eq(catalogAudit.requestId, requestId))).orderBy(asc(catalogAudit.createdAt)),
   ]);
   return { request, approvals, tasks: isStaff(actorRole) ? tasks : tasks.filter((task) => task.status === 'completed'), history };
 }
 
 export async function decideCatalogApproval(companyId: string, actorUserId: string, actorRole: Role, requestId: string, stage: ApprovalStage, decision: ApprovalDecision, comment?: string, idempotencyKey?: string) {
   if (!['manager', 'service_owner'].includes(stage) || !['approved', 'rejected'].includes(decision)) throw new Error('Invalid approval decision');
-  return db.transaction(async (tx) => {
+  return getDb().transaction(async (tx) => {
     const request = await companyRequest(tx, companyId, requestId); const actor = await activeUser(tx, companyId, actorUserId);
     if (request.requesterId === actorUserId) throw new Error('Requesters cannot approve their own requests');
     const approval = (await tx.select().from(catalogApprovals).where(and(eq(catalogApprovals.requestId, requestId), eq(catalogApprovals.stage, stage))))[0];
@@ -128,7 +128,7 @@ export async function decideCatalogApproval(companyId: string, actorUserId: stri
 
 export async function reassignCatalogApproval(companyId: string, actorUserId: string, actorRole: Role, requestId: string, stage: ApprovalStage, approverId: string) {
   if (!isStaff(actorRole)) throw new Error('Only staff may reassign approvals');
-  return db.transaction(async (tx) => {
+  return getDb().transaction(async (tx) => {
     await companyRequest(tx, companyId, requestId); await activeUser(tx, companyId, actorUserId); const candidate = await activeUser(tx, companyId, approverId);
     if (!approverRoles.includes(candidate.membership.role as Role) || approverId === actorUserId) throw new Error('Invalid active approver');
     const [approval] = await tx.update(catalogApprovals).set({ approverId }).where(and(eq(catalogApprovals.requestId, requestId), eq(catalogApprovals.stage, stage), eq(catalogApprovals.decision, 'pending'))).returning();
@@ -138,7 +138,7 @@ export async function reassignCatalogApproval(companyId: string, actorUserId: st
 }
 
 export async function updateCatalogRequest(companyId: string, actorUserId: string, actorRole: Role, requestId: string, formData: unknown) {
-  return db.transaction(async (tx) => {
+  return getDb().transaction(async (tx) => {
     const request = await companyRequest(tx, companyId, requestId); if (request.requesterId !== actorUserId && !isStaff(actorRole)) throw new Error('Catalog request not found');
     if (['cancelled', 'fulfilled'].includes(request.status)) throw new Error('This request can no longer be edited');
     const form = (await tx.select().from(catalogForms).where(eq(catalogForms.id, request.formId)))[0]; if (!form) throw new Error('Catalog form is unavailable');
@@ -152,14 +152,14 @@ export async function updateCatalogRequest(companyId: string, actorUserId: strin
 
 export async function cancelCatalogRequest(companyId: string, actorUserId: string, actorRole: Role, requestId: string, reason: string) {
   const clean = cleanText(reason, 'Cancellation reason', 500);
-  return db.transaction(async (tx) => { const request = await companyRequest(tx, companyId, requestId); if (request.requesterId !== actorUserId && !isStaff(actorRole)) throw new Error('Catalog request not found'); if (['cancelled', 'fulfilled'].includes(request.status)) throw new Error('Request cannot be cancelled'); const [updated] = await tx.update(catalogRequests).set({ status: 'cancelled', cancellationReason: clean, updatedAt: new Date() }).where(eq(catalogRequests.id, requestId)).returning(); await audit(tx, companyId, requestId, actorUserId, 'catalog.request_cancelled', { reason: clean }); return updated; });
+  return getDb().transaction(async (tx) => { const request = await companyRequest(tx, companyId, requestId); if (request.requesterId !== actorUserId && !isStaff(actorRole)) throw new Error('Catalog request not found'); if (['cancelled', 'fulfilled'].includes(request.status)) throw new Error('Request cannot be cancelled'); const [updated] = await tx.update(catalogRequests).set({ status: 'cancelled', cancellationReason: clean, updatedAt: new Date() }).where(eq(catalogRequests.id, requestId)).returning(); await audit(tx, companyId, requestId, actorUserId, 'catalog.request_cancelled', { reason: clean }); return updated; });
 }
 
 export async function addCatalogTask(companyId: string, actorUserId: string, actorRole: Role, requestId: string, title: string, assigneeId?: string | null, idempotencyKey?: string) {
   if (!isStaff(actorRole)) throw new Error('Only staff may create fulfillment tasks'); const clean = cleanText(title, 'Task title', 200);
-  return db.transaction(async (tx) => { const request = await companyRequest(tx, companyId, requestId); await activeUser(tx, companyId, actorUserId); if (request.status !== 'approved' && request.status !== 'in_fulfillment') throw new Error('Fulfillment tasks require an approved request'); if (assigneeId) await activeUser(tx, companyId, assigneeId); if (idempotencyKey) { const existing = (await tx.select().from(catalogTasks).where(and(eq(catalogTasks.requestId, requestId), eq(catalogTasks.idempotencyKey, idempotencyKey))))[0]; if (existing) return existing; } const [task] = await tx.insert(catalogTasks).values({ requestId, companyId, title: clean, assigneeId: assigneeId ?? null, idempotencyKey: idempotencyKey ?? null }).returning(); await audit(tx, companyId, requestId, actorUserId, 'catalog.task_added', { taskId: task.id }); return task; });
+  return getDb().transaction(async (tx) => { const request = await companyRequest(tx, companyId, requestId); await activeUser(tx, companyId, actorUserId); if (request.status !== 'approved' && request.status !== 'in_fulfillment') throw new Error('Fulfillment tasks require an approved request'); if (assigneeId) await activeUser(tx, companyId, assigneeId); if (idempotencyKey) { const existing = (await tx.select().from(catalogTasks).where(and(eq(catalogTasks.requestId, requestId), eq(catalogTasks.idempotencyKey, idempotencyKey))))[0]; if (existing) return existing; } const [task] = await tx.insert(catalogTasks).values({ requestId, companyId, title: clean, assigneeId: assigneeId ?? null, idempotencyKey: idempotencyKey ?? null }).returning(); await audit(tx, companyId, requestId, actorUserId, 'catalog.task_added', { taskId: task.id }); return task; });
 }
 
 export async function updateCatalogTask(companyId: string, actorUserId: string, actorRole: Role, requestId: string, taskId: string, status: 'open' | 'in_progress' | 'completed' | 'cancelled') {
-  if (!isStaff(actorRole)) throw new Error('Only staff may update fulfillment tasks'); return db.transaction(async (tx) => { const request = await companyRequest(tx, companyId, requestId); if (request.status !== 'approved' && request.status !== 'in_fulfillment') throw new Error('Fulfillment tasks require an approved request'); const task = (await tx.select().from(catalogTasks).where(and(eq(catalogTasks.id, taskId), eq(catalogTasks.requestId, requestId), eq(catalogTasks.companyId, companyId))))[0]; if (!task) throw new Error('Fulfillment task not found'); const now = new Date(); const [updated] = await tx.update(catalogTasks).set({ status, startedAt: status === 'in_progress' ? task.startedAt ?? now : task.startedAt, completedAt: status === 'completed' ? task.completedAt ?? now : task.completedAt, updatedAt: now }).where(eq(catalogTasks.id, taskId)).returning(); await tx.update(catalogRequests).set({ status: status === 'in_progress' ? 'in_fulfillment' : request.status, updatedAt: now }).where(eq(catalogRequests.id, requestId)); await audit(tx, companyId, requestId, actorUserId, 'catalog.task_updated', { taskId, status }); return updated; });
+  if (!isStaff(actorRole)) throw new Error('Only staff may update fulfillment tasks'); return getDb().transaction(async (tx) => { const request = await companyRequest(tx, companyId, requestId); if (request.status !== 'approved' && request.status !== 'in_fulfillment') throw new Error('Fulfillment tasks require an approved request'); const task = (await tx.select().from(catalogTasks).where(and(eq(catalogTasks.id, taskId), eq(catalogTasks.requestId, requestId), eq(catalogTasks.companyId, companyId))))[0]; if (!task) throw new Error('Fulfillment task not found'); const now = new Date(); const [updated] = await tx.update(catalogTasks).set({ status, startedAt: status === 'in_progress' ? task.startedAt ?? now : task.startedAt, completedAt: status === 'completed' ? task.completedAt ?? now : task.completedAt, updatedAt: now }).where(eq(catalogTasks.id, taskId)).returning(); await tx.update(catalogRequests).set({ status: status === 'in_progress' ? 'in_fulfillment' : request.status, updatedAt: now }).where(eq(catalogRequests.id, requestId)); await audit(tx, companyId, requestId, actorUserId, 'catalog.task_updated', { taskId, status }); return updated; });
 }
