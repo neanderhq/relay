@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { getSql } from '../db/client.ts';
 
+export function requireDatabaseUrl() {
+  if (!process.env.DATABASE_URL?.trim()) throw new Error('DATABASE_URL is required for database integration tests; use a fresh migrated test database');
+  return process.env.DATABASE_URL;
+}
+
 export async function fixture(t) {
+  requireDatabaseUrl();
   const sql = getSql();
   const suffix = randomUUID();
   const companyIds = [];

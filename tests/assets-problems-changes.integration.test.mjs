@@ -6,7 +6,7 @@ import { createProblem, linkProblemTicket, listProblems } from '../lib/problems/
 import { createChange, approveChange, updateChange, listChanges } from '../lib/changes/service.ts';
 import { createTicket } from '../lib/tickets/service.ts';
 
-test('PostgreSQL custody conflicts, problem isolation and material change reapproval', { skip: !process.env.DATABASE_URL }, async (t) => {
+test('PostgreSQL custody conflicts, problem isolation and material change reapproval', async (t) => {
   const { sql, companyId, otherCompanyId, userId, addUser } = await fixture(t);
   const [asset] = await createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Laptop' });
   await assert.rejects(() => createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Duplicate' }), /unique|duplicate/i);

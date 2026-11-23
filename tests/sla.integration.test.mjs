@@ -4,7 +4,7 @@ import { fixture } from './integration-support.mjs';
 import { createPolicy, getTicketSla, enqueueSlaEvent, processSlaEvent } from '../lib/sla/service.ts';
 import { createTicket, updateTicket, addMessage } from '../lib/tickets/service.ts';
 
-test('PostgreSQL SLA snapshots survive reassignment and events deduplicate', { skip: !process.env.DATABASE_URL }, async (t) => {
+test('PostgreSQL SLA snapshots survive reassignment and events deduplicate', async (t) => {
   const { sql, companyId, otherCompanyId, userId, requesterId } = await fixture(t);
   await createPolicy(companyId, 'it_manager', { name: 'CI policy', timezone: 'Europe/Rome' });
   const ticket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'SLA incident', description: 'Service unavailable', impact: 2, urgency: 2 });

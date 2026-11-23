@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-const databaseUrl = process.env.DATABASE_URL;
-const integration = databaseUrl ? test : test.skip;
+import { requireDatabaseUrl } from './integration-support.mjs';
 
-integration('catalog requests enforce ordered approvals, idempotency, and tenant boundaries', async () => {
+test('catalog requests enforce ordered approvals, idempotency, and tenant boundaries', async () => {
+  const databaseUrl = requireDatabaseUrl();
   const { default: postgres } = await import('postgres');
   const sql = postgres(databaseUrl, { prepare: false });
   try {

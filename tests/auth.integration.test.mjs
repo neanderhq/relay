@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
-const databaseUrl = process.env.DATABASE_URL;
-const integration = databaseUrl ? test : test.skip;
-integration('PostgreSQL identity schema is reachable for two-company fixtures', async () => {
+import { requireDatabaseUrl } from './integration-support.mjs';
+test('PostgreSQL identity schema is reachable for two-company fixtures', async () => {
+  const databaseUrl = requireDatabaseUrl();
   const { default: postgres } = await import('postgres');
   const sql = postgres(databaseUrl, { prepare: false });
   try {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-const databaseUrl = process.env.DATABASE_URL;
-const integration = databaseUrl ? test : test.skip;
-integration('ticket records stay company-scoped and private notes are hidden from requesters', async () => {
+import { requireDatabaseUrl } from './integration-support.mjs';
+test('ticket records stay company-scoped and private notes are hidden from requesters', async () => {
+  const databaseUrl = requireDatabaseUrl();
   const { default: postgres } = await import('postgres');
   const sql = postgres(databaseUrl, { prepare: false });
   try {
