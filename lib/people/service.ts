@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { departments, groups, memberships, peopleAudit, sessions, sites, users } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
@@ -59,11 +59,12 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     await validateReferences(tx, companyId, input);
     const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))))[0];
     if (!row) throw new Error('Person not found');
-    if (input.role && !canManageRole(actorRole, input.role)) throw new Error('Role is not permitted');
+    if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
     const removingAdmin = row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
     if (removingAdmin) {
-      const [{ count }] = await tx.select({ count: sql<number>`count(*)` }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true), eq(users.active, true)));
-      if (Number(count) <= 1) throw new Error('The company must retain an active admin');
+      // Lock every admin membership first so two concurrent demotions cannot both see "another admin remains".
+      const admins = await tx.select({ userId: memberships.userId, userActive: users.active }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true))).orderBy(asc(memberships.userId)).for('update', { of: memberships });
+      if (admins.filter((admin) => admin.userActive).length <= 1) throw new Error('The company must retain an active admin');
     }
     const now = new Date();
     const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }) };

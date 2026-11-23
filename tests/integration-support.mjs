@@ -22,5 +22,11 @@ export async function fixture(t) {
   const [requester] = await sql`insert into users (email, name, password_hash) values (${suffix + '-requester@example.test'}, 'CI requester', 'unused-test-hash') returning id`;
   userIds.push(requester.id);
   await sql`insert into memberships (company_id, user_id, role) values (${company.id}, ${requester.id}, 'requester')`;
-  return { requesterId: requester.id, sql, companyId: company.id, otherCompanyId: other.id, userId: user.id };
+  const addUser = async (role, companyId = company.id, name = `CI ${role}`) => {
+    const [row] = await sql`insert into users (email, name, password_hash) values (${`${suffix}-${randomUUID()}@example.test`}, ${name}, 'unused-test-hash') returning id, email`;
+    userIds.push(row.id);
+    await sql`insert into memberships (company_id, user_id, role) values (${companyId}, ${row.id}, ${role})`;
+    return row;
+  };
+  return { requesterId: requester.id, sql, companyId: company.id, otherCompanyId: other.id, userId: user.id, addUser };
 }

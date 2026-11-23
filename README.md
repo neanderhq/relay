@@ -21,7 +21,8 @@ Open http://localhost:3000. Application source is in `app/`; the display name is
 Put real local environment values in ignored `.env.local`.
 
 Identity and People development uses the local PostgreSQL service above. Run its
-integration tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`.
+integration tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`
+against a migrated database; `pnpm test` runs only the database-free unit tests.
 People administration is available to signed-in company admins and IT managers at
 `/api/people?companyId=...`; updates are non-destructive, preserve audit history,
 and revoke sessions when access is deactivated. Employee CSV imports use the

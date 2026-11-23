@@ -33,3 +33,12 @@ export function enumValue<Value extends string>(value: unknown, values: readonly
   if (result === undefined) throw new Error('Invalid value');
   return result;
 }
+
+export class ConflictError extends Error {}
+export class ForbiddenError extends Error {}
+
+export function errorStatus(error: unknown, fallback = 400) {
+  if (error instanceof ConflictError) return 409;
+  if (error instanceof ForbiddenError) return 403;
+  return fallback;
+}

@@ -1,5 +1,5 @@
 import { relations } from 'drizzle-orm';
-import { boolean, date, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export const role = pgEnum('role', ['admin', 'it_manager', 'technician', 'requester', 'approver']);
 export const ticketType = pgEnum('ticket_type', ['incident', 'service_request']);
@@ -55,9 +55,9 @@ export const tickets = pgTable('tickets', {
   requesterId: uuid('requester_id').notNull().references(() => users.id), assigneeId: uuid('assignee_id').references(() => users.id),
   impact: integer('impact').notNull(), urgency: integer('urgency').notNull(), priority: ticketPriority('priority').notNull(),
   status: ticketStatus('status').default('open').notNull(), majorIncidentId: uuid('major_incident_id'),
-  resolvedAt: timestamp('resolved_at', { withTimezone: true }), closedAt: timestamp('closed_at', { withTimezone: true }),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }), closedAt: timestamp('closed_at', { withTimezone: true }), version: integer('version').default(1).notNull(),
   createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-}, (t) => [uniqueIndex('tickets_company_updated_idx').on(t.companyId, t.updatedAt)]);
+}, (t) => [index('tickets_company_updated_idx').on(t.companyId, t.updatedAt)]);
 
 export const ticketMessages = pgTable('ticket_messages', {
   id: id(), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }),
@@ -77,7 +77,7 @@ export const ticketLinks = pgTable('ticket_links', {
 export const ticketAttachments = pgTable('ticket_attachments', {
   id: id(), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), messageId: uuid('message_id').references(() => ticketMessages.id, { onDelete: 'set null' }), uploadedBy: uuid('uploaded_by').notNull().references(() => users.id),
   filename: text('filename').notNull(), contentType: text('content_type').notNull(), byteSize: integer('byte_size').notNull(), storageKey: text('storage_key').notNull(), visibility: attachmentVisibility('visibility').notNull(), createdAt: createdAt(),
-});
+}, (t) => [uniqueIndex('ticket_attachments_storage_key_idx').on(t.storageKey)]);
 
 export const ticketAudit = pgTable('ticket_audit', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), actorUserId: uuid('actor_user_id').notNull().references(() => users.id), action: text('action').notNull(), details: jsonb('details').$type<Record<string, unknown>>().notNull(), createdAt: createdAt(),
@@ -94,8 +94,8 @@ export const catalogRequests = pgTable('catalog_requests', {
   formId: uuid('form_id').notNull().references(() => catalogForms.id), requesterId: uuid('requester_id').notNull().references(() => users.id),
   itemType: catalogItemType('item_type').notNull(), formVersion: integer('form_version').notNull(), formData: jsonb('form_data').$type<Record<string, unknown>>().notNull(),
   status: catalogRequestStatus('status').default('pending_approval').notNull(), ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }),
-  cancellationReason: text('cancellation_reason'), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
-}, (t) => [uniqueIndex('catalog_requests_company_updated_idx').on(t.companyId, t.updatedAt)]);
+  cancellationReason: text('cancellation_reason'), revision: integer('revision').default(1).notNull(), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [index('catalog_requests_company_updated_idx').on(t.companyId, t.updatedAt)]);
 
 export const catalogApprovals = pgTable('catalog_approvals', {
   id: id(), requestId: uuid('request_id').notNull().references(() => catalogRequests.id, { onDelete: 'cascade' }),

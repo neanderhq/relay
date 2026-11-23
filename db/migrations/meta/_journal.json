@@ -57,6 +57,13 @@
       "when": 1795385000000,
       "tag": "0008_recovery_reporting",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795386000000,
+      "tag": "0009_concurrency_integrity",
+      "breakpoints": true
     }
   ]
 }

@@ -61,17 +61,18 @@ export async function resetPassword(token: string, password: string) {
 }
 
 export async function acceptInvitation(token: string, name: string, password: string) {
-  assertPassword(password);
-  if (!name.trim() || name.length > 200) throw new Error('Name is required');
+  if (!password) throw new Error('Password is required');
   return getDb().transaction(async (tx) => {
     const row = (await tx.select({ invitation: invitations, company: companies }).from(invitations).innerJoin(companies, eq(companies.id, invitations.companyId)).where(and(eq(invitations.tokenHash, tokenDigest(token)), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date()), eq(companies.active, true))))[0];
     if (!row) return null;
     const now = new Date();
-    const passwordHash = await hashPassword(password);
     const existing = (await tx.select().from(users).where(eq(users.email, normalizedEmail(row.invitation.email))))[0];
-    const user = existing ? (await tx.update(users).set({ name: name.trim(), passwordHash, passwordChangedAt: now, active: true }).where(eq(users.id, existing.id)).returning())[0] : (await tx.insert(users).values({ email: normalizedEmail(row.invitation.email), name: name.trim(), passwordHash }).returning())[0];
+    // An invitation grants a membership; it never resets an existing account's credentials, so the holder must prove the current password.
+    if (existing && (!existing.active || !(await verifyPassword(password, existing.passwordHash)))) throw new Error('Sign in with your existing Relay password to accept this invitation');
+    if (!existing) { assertPassword(password); if (!name.trim() || name.length > 200) throw new Error('Name is required'); }
+    const user = existing ?? (await tx.insert(users).values({ email: normalizedEmail(row.invitation.email), name: name.trim(), passwordHash: await hashPassword(password) }).returning())[0];
+    const [claimed] = await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt))).returning(); if (!claimed) return null;
     await tx.insert(memberships).values({ userId: user.id, companyId: row.invitation.companyId, role: row.invitation.role }).onConflictDoUpdate({ target: [memberships.userId, memberships.companyId], set: { role: row.invitation.role, active: true } });
-    await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt)));
     return { token: await createSession(user.id), companyId: row.invitation.companyId };
   });
 }

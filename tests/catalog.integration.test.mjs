@@ -21,12 +21,12 @@ integration('catalog requests enforce ordered approvals, idempotency, and tenant
     const request = await catalog.createCatalogRequest(companyA.id, requester.id, 'requester', 'laptop', { model: 'Standard', startDate: '2026-12-01', reason: 'New starter' });
     assert.equal((await catalog.listCatalogRequests(companyB.id, requester.id, 'requester')).length, 0);
     await assert.rejects(() => catalog.addCatalogTask(companyA.id, owner.id, 'technician', request.id, 'Prepare laptop'), /approved/);
-    await assert.rejects(() => catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved'), /Manager approval/);
-    const managerApproval = await catalog.decideCatalogApproval(companyA.id, manager.id, 'it_manager', request.id, 'manager', 'approved', undefined, 'manager-1');
+    await assert.rejects(() => catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', request.revision), /Manager approval/);
+    const managerApproval = await catalog.decideCatalogApproval(companyA.id, manager.id, 'it_manager', request.id, 'manager', 'approved', request.revision, undefined, 'manager-1');
     assert.equal(managerApproval.decision, 'approved');
-    const ownerApproval = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', undefined, 'owner-1');
+    const ownerApproval = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', request.revision + 1, undefined, 'owner-1');
     assert.equal(ownerApproval.decision, 'approved');
-    const duplicate = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', undefined, 'owner-1');
+    const duplicate = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', request.revision + 1, undefined, 'owner-1');
     assert.equal(duplicate.id, ownerApproval.id);
     const task = await catalog.addCatalogTask(companyA.id, owner.id, 'technician', request.id, 'Prepare laptop', owner.id, 'task-1');
     assert.equal(task.status, 'open');

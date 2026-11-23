@@ -1,7 +1,9 @@
-import { and, asc, eq, inArray, isNull, notExists, or } from 'drizzle-orm';
+import { createHash, randomUUID } from 'node:crypto';
+import { and, asc, eq, isNull, notExists, or } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { archivedTickets, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
+import { archivedTickets, attachmentBlobs, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
+import { ConflictError } from '../validation.ts';
 import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
 
 export type TicketType = 'incident' | 'service_request';
@@ -10,6 +12,15 @@ export type TicketPriority = 'p1' | 'p2' | 'p3' | 'p4';
 export type Visibility = 'public' | 'private';
 export const staffRoles: Role[] = ['admin', 'it_manager', 'technician'];
 const isStaff = (role: Role) => staffRoles.includes(role);
+export const ticketTransitions: Record<TicketStatus, TicketStatus[]> = {
+  open: ['in_progress', 'pending', 'resolved', 'closed'],
+  in_progress: ['pending', 'resolved', 'closed'],
+  pending: ['in_progress', 'resolved', 'closed'],
+  resolved: ['closed', 'reopened'],
+  closed: ['reopened'],
+  reopened: ['in_progress', 'pending', 'resolved', 'closed'],
+};
+export function canTransitionTicket(from: TicketStatus, to: TicketStatus) { return from === to || (ticketTransitions[from] ?? []).includes(to); }
 
 export function derivePriority(impact: number, urgency: number): TicketPriority {
   level(impact);
@@ -36,6 +47,11 @@ async function ticketFor(tx: DatabaseExecutor, companyId: string, ticketId: stri
   return row;
 }
 function canView(ticket: Pick<typeof tickets.$inferSelect, 'requesterId'>, userId: string, role: Role) { return isStaff(role) || ticket.requesterId === userId; }
+async function visibleTicket(tx: DatabaseExecutor, companyId: string, actorUserId: string, actorRole: Role, ticketId: string) {
+  const ticket = await ticketFor(tx, companyId, ticketId); if (!canView(ticket, actorUserId, actorRole)) throw new Error('Ticket not found');
+  if (!isStaff(actorRole)) { const archived = (await tx.select({ id: archivedTickets.id }).from(archivedTickets).where(and(eq(archivedTickets.ticketId, ticketId), isNull(archivedTickets.restoredAt))))[0]; if (archived) throw new Error('Ticket not found'); }
+  return ticket;
+}
 
 export async function createTicket(companyId: string, actorUserId: string, actorRole: Role, input: { type: TicketType; subject: string; description: string; impact: number; urgency: number; assigneeId?: string | null }) {
   if (input.type !== 'incident' && input.type !== 'service_request') throw new Error('Invalid ticket type');
@@ -64,31 +80,34 @@ export async function listTickets(companyId: string, actorUserId: string, actorR
 }
 
 export async function getTicket(companyId: string, actorUserId: string, actorRole: Role, ticketId: string) {
-  const ticket = await ticketFor(getDb(), companyId, ticketId); const archived = (await getDb().select({ id: archivedTickets.id }).from(archivedTickets).where(and(eq(archivedTickets.ticketId, ticketId), isNull(archivedTickets.restoredAt))))[0]; if (archived && !isStaff(actorRole)) throw new Error('Ticket not found'); if (!canView(ticket, actorUserId, actorRole)) throw new Error('Ticket not found');
+  const ticket = await visibleTicket(getDb(), companyId, actorUserId, actorRole, ticketId);
   const [messages, tasks, links, attachments] = await Promise.all([
     getDb().select().from(ticketMessages).where(and(eq(ticketMessages.ticketId, ticketId), isStaff(actorRole) ? undefined : eq(ticketMessages.visibility, 'public'))).orderBy(asc(ticketMessages.createdAt)),
     isStaff(actorRole) ? getDb().select().from(ticketTasks).where(eq(ticketTasks.ticketId, ticketId)).orderBy(asc(ticketTasks.createdAt)) : Promise.resolve([]),
     getDb().select().from(ticketLinks).where(or(eq(ticketLinks.ticketId, ticketId), eq(ticketLinks.linkedTicketId, ticketId))),
-    getDb().select().from(ticketAttachments).where(and(eq(ticketAttachments.ticketId, ticketId), isStaff(actorRole) ? undefined : eq(ticketAttachments.visibility, 'public'))),
+    getDb().select({ attachment: ticketAttachments, messageVisibility: ticketMessages.visibility }).from(ticketAttachments).leftJoin(ticketMessages, eq(ticketMessages.id, ticketAttachments.messageId)).where(eq(ticketAttachments.ticketId, ticketId)).orderBy(asc(ticketAttachments.createdAt)),
   ]);
-  return { ticket, messages, tasks, links, attachments };
+  return { ticket, messages, tasks, links, attachments: attachments.filter((row) => isStaff(actorRole) || (row.attachment.visibility === 'public' && row.messageVisibility !== 'private')).map((row) => row.attachment) };
 }
 
-export async function updateTicket(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, input: { status?: TicketStatus; impact?: number; urgency?: number; assigneeId?: string | null; majorIncidentId?: string | null }) {
-  if (!isStaff(actorRole)) { if (input.status !== 'reopened') throw new Error('Only staff may update tickets'); }
+export async function updateTicket(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, input: { version: number; status?: TicketStatus; impact?: number; urgency?: number; assigneeId?: string | null; majorIncidentId?: string | null }) {
+  if (!Number.isInteger(input.version)) throw new Error('Ticket version is required');
+  if (!isStaff(actorRole) && (input.status !== 'reopened' || input.impact !== undefined || input.urgency !== undefined || input.assigneeId !== undefined || input.majorIncidentId !== undefined)) throw new Error('Only staff may update tickets');
+  if (input.status && !(input.status in ticketTransitions)) throw new Error('Invalid status');
+  if (input.majorIncidentId === ticketId) throw new Error('A ticket cannot be its own major incident');
   return getDb().transaction(async (tx) => {
-    const current = await ticketFor(tx, companyId, ticketId);
-    if (!isStaff(actorRole) && current.requesterId !== actorUserId) throw new Error('Ticket not found');
-    if (input.status && !['open', 'in_progress', 'pending', 'resolved', 'closed', 'reopened'].includes(input.status)) throw new Error('Invalid status');
+    const current = await visibleTicket(tx, companyId, actorUserId, actorRole, ticketId);
+    if (current.version !== input.version) throw new ConflictError('Ticket was changed by someone else; reload before retrying');
+    if (input.status && !canTransitionTicket(current.status, input.status)) throw new Error(`Cannot change ticket status from ${current.status} to ${input.status}`);
     const impact = input.impact ?? current.impact; const urgency = input.urgency ?? current.urgency; level(impact); level(urgency);
     const assigneeId = input.assigneeId === undefined ? current.assigneeId : input.assigneeId;
     if (assigneeId) { const assignee = await companyUser(tx, companyId, assigneeId); if (!isStaff(assignee.membership.role as Role)) throw new Error('Assignee must be a technician or manager'); }
-    if (input.majorIncidentId) await ticketFor(tx, companyId, input.majorIncidentId);
-    if (!isStaff(actorRole) && assigneeId !== current.assigneeId) throw new Error('Only staff may assign tickets');
+    if (input.majorIncidentId) { const major = await ticketFor(tx, companyId, input.majorIncidentId); if (major.majorIncidentId) throw new Error('A linked child ticket cannot be used as a major incident'); }
     const status = input.status ?? current.status; const now = new Date();
     const majorIncidentId = input.majorIncidentId === undefined ? current.majorIncidentId : input.majorIncidentId;
-    const [updated] = await tx.update(tickets).set({ impact, urgency, priority: derivePriority(impact, urgency), status, assigneeId, majorIncidentId, resolvedAt: ['resolved', 'closed'].includes(status) ? current.resolvedAt ?? now : null, closedAt: status === 'closed' ? current.closedAt ?? now : null, updatedAt: now }).where(eq(tickets.id, ticketId)).returning();
-    await recordTicketChange(tx, companyId, updated, current, actorUserId);
+    const [updated] = await tx.update(tickets).set({ impact, urgency, priority: derivePriority(impact, urgency), status, assigneeId, majorIncidentId, resolvedAt: ['resolved', 'closed'].includes(status) ? current.resolvedAt ?? now : null, closedAt: status === 'closed' ? current.closedAt ?? now : null, version: current.version + 1, updatedAt: now }).where(and(eq(tickets.id, ticketId), eq(tickets.companyId, companyId), eq(tickets.version, input.version))).returning();
+    if (!updated) throw new ConflictError('Ticket was changed by someone else; reload before retrying');
+    await recordTicketChange(tx, companyId, updated, current);
     await audit(tx, companyId, ticketId, actorUserId, 'ticket.updated', { status, impact, urgency, assigneeId, majorIncidentId }); return updated;
   });
 }
@@ -116,8 +135,37 @@ export async function linkTickets(companyId: string, actorUserId: string, actorR
   return getDb().transaction(async (tx) => { await ticketFor(tx, companyId, ticketId); await ticketFor(tx, companyId, linkedTicketId); const existing = (await tx.select().from(ticketLinks).where(and(eq(ticketLinks.ticketId, ticketId), eq(ticketLinks.linkedTicketId, linkedTicketId), eq(ticketLinks.relation, relation))))[0]; if (existing) return existing; const [link] = await tx.insert(ticketLinks).values({ ticketId, linkedTicketId, relation, createdBy: actorUserId }).returning(); await audit(tx, companyId, ticketId, actorUserId, 'ticket.linked', { linkedTicketId, relation }); return link; });
 }
 
-export async function addAttachmentMetadata(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, input: { filename: string; contentType: string; byteSize: number; storageKey: string; visibility: 'public' | 'private'; messageId?: string | null }) {
+const MAX_ATTACHMENT_BYTES = 25_000_000;
+const sha256Hex = (content: Buffer) => createHash('sha256').update(content).digest('hex');
+
+export async function addAttachment(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, input: { filename: string; contentType: string; bytes: Uint8Array; visibility: Visibility; messageId?: string | null }) {
+  const filename = input.filename.replace(/[\\/\r\n\0]/g, '_').trim();
+  if (!filename || filename.length > 255) throw new Error('Attachment filename is required');
+  if (!input.bytes.byteLength || input.bytes.byteLength > MAX_ATTACHMENT_BYTES) throw new Error('Attachment must be between 1 byte and 25 MB');
+  if (input.visibility !== 'public' && input.visibility !== 'private') throw new Error('Invalid attachment visibility');
   if (!isStaff(actorRole) && input.visibility !== 'public') throw new Error('Only staff may add private attachments');
-  if (!input.filename.trim() || input.filename.length > 255 || !input.storageKey.trim() || !Number.isInteger(input.byteSize) || input.byteSize < 0 || input.byteSize > 25_000_000) throw new Error('Invalid attachment metadata');
-  return getDb().transaction(async (tx) => { const ticket = await ticketFor(tx, companyId, ticketId); if (!canView(ticket, actorUserId, actorRole)) throw new Error('Ticket not found'); if (input.messageId) { const message = (await tx.select().from(ticketMessages).where(and(eq(ticketMessages.id, input.messageId), eq(ticketMessages.ticketId, ticketId))))[0]; if (!message) throw new Error('Message not found'); } const [attachment] = await tx.insert(ticketAttachments).values({ ticketId, messageId: input.messageId ?? null, uploadedBy: actorUserId, filename: input.filename.trim(), contentType: input.contentType.trim(), byteSize: input.byteSize, storageKey: input.storageKey.trim(), visibility: input.visibility }).returning(); await audit(tx, companyId, ticketId, actorUserId, 'ticket.attachment_added', { attachmentId: attachment.id, visibility: input.visibility }); return attachment; });
+  const contentType = /^[\w.+-]+\/[\w.+-]+$/.test(input.contentType.trim()) ? input.contentType.trim().toLowerCase() : 'application/octet-stream';
+  const content = Buffer.from(input.bytes); const sha256 = sha256Hex(content);
+  return getDb().transaction(async (tx) => {
+    await visibleTicket(tx, companyId, actorUserId, actorRole, ticketId);
+    let visibility = input.visibility;
+    if (input.messageId) {
+      const message = (await tx.select().from(ticketMessages).where(and(eq(ticketMessages.id, input.messageId), eq(ticketMessages.ticketId, ticketId))))[0];
+      if (!message || (!isStaff(actorRole) && message.visibility !== 'public')) throw new Error('Message not found');
+      if (message.visibility === 'private') visibility = 'private';
+    }
+    const [attachment] = await tx.insert(ticketAttachments).values({ ticketId, messageId: input.messageId ?? null, uploadedBy: actorUserId, filename, contentType, byteSize: content.byteLength, storageKey: `tickets/${ticketId}/${randomUUID()}`, visibility }).returning();
+    await tx.insert(attachmentBlobs).values({ attachmentId: attachment.id, content: content.toString('base64'), sha256 });
+    await audit(tx, companyId, ticketId, actorUserId, 'ticket.attachment_added', { attachmentId: attachment.id, visibility, sha256 }); return { ...attachment, sha256 };
+  });
+}
+
+export async function readAttachment(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, attachmentId: string) {
+  await visibleTicket(getDb(), companyId, actorUserId, actorRole, ticketId);
+  const row = (await getDb().select({ attachment: ticketAttachments, messageVisibility: ticketMessages.visibility, blob: attachmentBlobs }).from(ticketAttachments).leftJoin(ticketMessages, eq(ticketMessages.id, ticketAttachments.messageId)).leftJoin(attachmentBlobs, eq(attachmentBlobs.attachmentId, ticketAttachments.id)).where(and(eq(ticketAttachments.id, attachmentId), eq(ticketAttachments.ticketId, ticketId))))[0];
+  if (!row || (!isStaff(actorRole) && (row.attachment.visibility !== 'public' || row.messageVisibility === 'private'))) throw new Error('Attachment not found');
+  if (!row.blob) throw new Error('Attachment content is unavailable');
+  const content = Buffer.from(row.blob.content, 'base64');
+  if (sha256Hex(content) !== row.blob.sha256) throw new Error('Attachment failed its integrity check');
+  return { attachment: row.attachment, content, sha256: row.blob.sha256 };
 }
