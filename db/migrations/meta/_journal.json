@@ -99,6 +99,27 @@
       "when": 1795450400000,
       "tag": "0014_changes_emergency_review",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795450500000,
+      "tag": "0015_optimistic_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1795450600000,
+      "tag": "0016_outbound_reply_threading",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1795450700000,
+      "tag": "0017_company_owner_recovery",
+      "breakpoints": true
     }
   ]
 }

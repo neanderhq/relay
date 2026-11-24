@@ -2,7 +2,7 @@ import { sessionToken } from '../../../../../../lib/auth/http.ts';
 import { getSession } from '../../../../../../lib/auth/service.ts';
 import { readAttachment } from '../../../../../../lib/tickets/service.ts';
 export async function GET(request: Request, { params }: { params: Promise<{ ticketId: string; attachmentId: string }> }) {
-  const companyId = new URL(request.url).searchParams.get('companyId'); const current = companyId ? await getSession(await sessionToken(), companyId) : null; if (!companyId || !current) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  const companyId = new URL(request.url).searchParams.get('companyId'); const current = companyId ? await getSession(await sessionToken(request), companyId) : null; if (!companyId || !current) return Response.json({ error: 'Unauthorized' }, { status: 401 });
   const { ticketId, attachmentId } = await params;
   try {
     const { attachment, content, sha256 } = await readAttachment(companyId, current.user.id, current.membership.role, ticketId, attachmentId);

@@ -1,4 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
+process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-recovery-signing-key-for-unit-tests';
 const recovery = await import('../lib/recovery/service.ts');
 const reports = await import('../lib/reports/recovery.ts');
 test('recovery roles, checksums, and attachment byte limits',()=>{assert.throws(()=>recovery.assertRecoveryRole('requester'),'Only'); const manifest={version:1,kind:'configuration',companyId:'c',recordCount:0,records:[]}; const hash=recovery.checksum(manifest); assert.equal(recovery.verifyBackupManifest(manifest,hash),true); assert.equal(recovery.verifyBackupManifest({...manifest,recordCount:1},hash),false);});

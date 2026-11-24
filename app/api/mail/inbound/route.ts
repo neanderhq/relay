@@ -1,5 +1,21 @@
-import { jsonBody, text } from '../../../../lib/auth/http.ts'; import { inboundAuthStatus, ingestInbound } from '../../../../lib/mail/service.ts';
+import { jsonBody, text } from '../../../../lib/auth/http.ts';
+import { inboundAuthStatus, ingestInbound, resolveInboundCompany } from '../../../../lib/mail/service.ts';
 import { optionalStringRecord } from '../../../../lib/validation.ts';
-export async function POST(req:Request){const denied=inboundAuthStatus(req.headers.get('authorization'),process.env.MAIL_INGEST_TOKEN);if(denied===503)return Response.json({error:'Inbound mail is not configured'},{status:503});if(denied)return Response.json({error:'Unauthorized'},{status:401});const companyId=new URL(req.url).searchParams.get('companyId');const b=await jsonBody(req);if(!companyId||!b)return Response.json({error:'companyId and JSON are required'},{status:400});try{return Response.json(await ingestInbound(companyId,{ messageId: text(b.messageId), sender: text(b.sender), subject: text(b.subject), body: text(b.body), headers: optionalStringRecord(b.headers) }))}catch(e){return Response.json({error:e instanceof Error?e.message:'Unable'},{status:400})}}
+
+export async function POST(req: Request) {
+  const denied = inboundAuthStatus(req.headers.get('authorization'), process.env.MAIL_INGEST_TOKEN);
+  if (denied === 503) return Response.json({ error: 'Inbound mail is not configured' }, { status: 503 });
+  if (denied) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  const body = await jsonBody(req);
+  if (!body) return Response.json({ error: 'JSON is required' }, { status: 400 });
+  try {
+    const companyId = await resolveInboundCompany(text(body.to));
+    const result = await ingestInbound(companyId, {
+      messageId: text(body.messageId), sender: text(body.from), subject: text(body.subject), body: text(body.text),
+      inReplyTo: text(body.inReplyTo), references: text(body.references), headers: optionalStringRecord(body.headers),
+    });
+    return Response.json(result);
+  } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to ingest message' }, { status: 400 }); }
+}
 
 export const dynamic = 'force-dynamic';

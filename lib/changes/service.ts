@@ -44,8 +44,9 @@ export async function approveChange(companyId: string, actorUserId: string, acto
     const [approval] = await tx.insert(changeApprovals).values({ companyId, changeId, approverId: actorUserId, state: decision, version, comment: comment ?? null, decisionAt: new Date(), idempotencyKey }).returning();     await tx.insert(changeAudit).values({ companyId, changeId, actorUserId, action: `change.${decision}`, details: { version } }); return approval;
   });
 }
-export async function updateChange(companyId: string, actorUserId: string, actorRole: Role, changeId: string, body: Record<string, unknown>) { if (!staff.includes(actorRole)) throw new Error('Only IT staff may manage changes'); const input = changePatch(body); return getDb().transaction(async (tx) => {
+export async function updateChange(companyId: string, actorUserId: string, actorRole: Role, changeId: string, body: Record<string, unknown>) { if (!staff.includes(actorRole)) throw new Error('Only IT staff may manage changes'); if (!Number.isInteger(body.version)) throw new Error('Change version is required'); const input = changePatch(body); return getDb().transaction(async (tx) => {
     const current = await changeFor(tx, companyId, changeId);
+    if (current.version !== body.version) throw new ConflictError('Change was changed by someone else; reload before retrying');
     if (input.status && input.status !== current.status && !canTransitionChange(current.status, input.status, current.status === 'pending_approval' ? 'pending' : 'approved')) throw new Error('Invalid change transition');
     if (input.status === 'completed' && current.type === 'emergency' && !current.emergencyReviewedAt && input.emergencyReviewed !== true) throw new Error('Emergency changes require post-implementation review before completion');
     if (['failed','rolled_back'].includes(input.status ?? '') && !(input.outcome ?? current.outcome)?.trim()) throw new Error('A documented outcome is required for failed or rolled-back changes');
@@ -61,7 +62,8 @@ export async function updateChange(companyId: string, actorUserId: string, actor
     if (emergencyReviewed && current.type !== 'emergency') throw new Error('Post-implementation review is only for emergency changes');
     if (emergencyReviewed && !['implementing','failed','rolled_back'].includes(current.status)) throw new Error('Post-implementation review is only allowed after implementation begins');
     if (emergencyReviewed && actorRole !== 'admin' && actorRole !== 'it_manager') throw new Error('Only a manager may record the emergency review');
-    const [updated] = await tx.update(changes).set({ ...fields, emergencyReviewedAt: emergencyReviewed ? new Date() : undefined, ...plans, version: material || resubmit ? current.version + 1 : current.version, status: reapprove ? 'pending_approval' : input.status ?? current.status, updatedAt: new Date() }).where(and(eq(changes.id, changeId), eq(changes.companyId, companyId))).returning();
+    const [updated] = await tx.update(changes).set({ ...fields, emergencyReviewedAt: emergencyReviewed ? new Date() : undefined, ...plans, version: current.version + 1, status: reapprove ? 'pending_approval' : input.status ?? current.status, updatedAt: new Date() }).where(and(eq(changes.id, changeId), eq(changes.companyId, companyId), eq(changes.version, Number(body.version)))).returning();
+    if (!updated) throw new ConflictError('Change was changed by someone else; reload before retrying');
     if (serviceIds) {
       const valid = serviceIds.length ? await tx.select({ id: services.id }).from(services).where(and(eq(services.companyId, companyId), inArray(services.id, serviceIds))) : [];
       if (valid.length !== serviceIds.length) throw new Error('One or more services are outside this company');

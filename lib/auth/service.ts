@@ -1,4 +1,5 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, hashPassword, newOpaqueToken, tokenDigest, verifyPassword } from './crypto.ts';
@@ -49,6 +50,31 @@ export async function requestRecovery(email: string) {
     if(member) await queueMail(tx,member.companyId,'password_reset',`password-reset:${recovery.id}`,{email:user.email,subject:'Reset your Relay password',text:`Reset your password: ${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,recoveryId:recovery.id});
   });
   return token;
+}
+
+export function validRecoverySecret(authorization: string | null, secret: string | undefined) {
+  if (!secret || secret.length < 32) return false;
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(authorization ?? ''), digest(`Bearer ${secret}`));
+}
+
+export async function requestBreakGlassRecovery(companyId: string) {
+  return getDb().transaction(async (tx) => {
+    const [company] = await tx.select({ ownerEmail: companies.ownerEmail }).from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true)));
+    if (!company?.ownerEmail) return false;
+    const [owner] = await tx.select({ userId: users.id, email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id))
+      .where(and(eq(users.email, normalizedEmail(company.ownerEmail)), eq(users.active, true), eq(memberships.companyId, companyId), eq(memberships.role, 'admin')));
+    if (!owner) return false;
+    const now = new Date();
+    await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, owner.userId), isNull(recoveryTokens.usedAt)));
+    const token = newOpaqueToken();
+    const [recovery] = await tx.insert(recoveryTokens).values({ userId: owner.userId, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) }).returning();
+    await tx.update(memberships).set({ active: true }).where(and(eq(memberships.userId, owner.userId), eq(memberships.companyId, companyId), eq(memberships.role, 'admin')));
+    await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, owner.userId), isNull(sessions.revokedAt)));
+    await tx.insert(peopleAudit).values({ companyId, actorUserId: owner.userId, targetUserId: owner.userId, action: 'recovery.break_glass_requested', details: { recoveryTokenId: recovery.id, expiresAt: recovery.expiresAt.toISOString() } });
+    await queueMail(tx, companyId, 'password_reset', `break-glass:${recovery.id}`, { email: owner.email, subject: 'Relay administrator recovery', text: `Reset your administrator password: ${publicOrigin()}/reset?token=${encodeURIComponent(token)}`, recoveryId: recovery.id });
+    return true;
+  });
 }
 
 export async function resetPassword(token: string, password: string) {

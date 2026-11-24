@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { attachmentBlobs, groups, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
+import { attachmentBlobs, companies, deliveryJobs, groups, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { assertCanWork, visibleTicket, staffRoles } from './access.ts';
 export { staffRoles } from './access.ts';
 import { ConflictError } from '../validation.ts';
 import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
+import { queueMail } from '../jobs/queue.ts';
 
 export type TicketType = 'incident' | 'service_request';
 export type TicketStatus = 'open' | 'in_progress' | 'pending' | 'resolved' | 'closed' | 'reopened' | 'cancelled';
@@ -148,7 +149,20 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
     if (!isStaff(actorRole) && ticket.requesterId !== actorUserId) throw new Error('Ticket not found');
     if (idempotencyKey) { const existing = (await tx.select().from(ticketMessages).where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.idempotencyKey, idempotencyKey))))[0]; if (existing) { if (existing.authorUserId !== actorUserId || existing.visibility !== visibility || existing.body !== clean) throw new ConflictError('Reply key already used'); return existing; } }
     const [message] = await tx.insert(ticketMessages).values({ ticketId, authorUserId: actorUserId, body: clean, visibility, idempotencyKey }).returning();
-    if (visibility === 'public' && isStaff(actorRole) && actorUserId !== ticket.requesterId) await recordHumanResponse(tx, companyId, ticketId);
+    if (visibility === 'public' && isStaff(actorRole)) {
+      if (actorUserId !== ticket.requesterId) await recordHumanResponse(tx, companyId, ticketId);
+      const [requester] = await tx.select({ email: users.email }).from(users).where(eq(users.id, ticket.requesterId));
+      if (requester) {
+        const [company] = await tx.select({ slug: companies.slug }).from(companies).where(eq(companies.id, companyId));
+        const inbound = process.env.MAIL_INBOUND_ADDRESS ?? '';
+        const at = inbound.lastIndexOf('@');
+        const replyTo = at > 0 && company ? `${inbound.slice(0, at)}+${company.slug}@${inbound.slice(at + 1)}`.toLowerCase() : undefined;
+        const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || inbound.split('@').at(-1) || 'localhost';
+        const messageId = `<${randomUUID()}@${fromDomain}>`;
+        const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, { email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`, text: clean, messageId, ticketId, companySlug: company?.slug, replyTo });
+        if (queued) await tx.update(deliveryJobs).set({ outboundMessageId: messageId, ticketId }).where(eq(deliveryJobs.id, queued.id));
+      }
+    }
     await audit(tx, companyId, ticketId, actorUserId, visibility === 'private' ? 'ticket.private_note_added' : 'ticket.reply_added', {}); return message;
   });
 }

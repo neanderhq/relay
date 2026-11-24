@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { fixture } from './integration-support.mjs';
+import { ConflictError } from '../lib/validation.ts';
+import { createArticle, editArticle } from '../lib/knowledge/service.ts';
 import { createAsset, importAssets, transferAsset, listAssets, exportAssets, getAsset, updateAsset, createService } from '../lib/assets/service.ts';
 import { tickSla } from '../lib/sla/service.ts';
 import { unseal } from '../lib/jobs/queue.ts';
@@ -9,7 +14,7 @@ import { createProblem, getProblem, linkProblemTicket, listProblems, updateProbl
 import { createChange, approveChange, updateChange, listChanges } from '../lib/changes/service.ts';
 import { createTicket, updateTicket } from '../lib/tickets/service.ts';
 import { createSession } from '../lib/auth/service.ts';
-import { GET as getAssetRoute } from '../app/api/assets/[assetId]/route.ts';
+import { GET as getAssetRoute, PATCH as patchAssetRoute } from '../app/api/assets/[assetId]/route.ts';
 import { GET as getTicketRoute } from '../app/api/tickets/[ticketId]/route.ts';
 
 process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-characters';
@@ -25,6 +30,21 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   const crossCompanyTicket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Tenant boundary', description: 'Must stay in original company', impact: 3, urgency: 3 });
   const crossCompanyTicketResponse = await getTicketRoute(new Request(`http://localhost/api/tickets/${crossCompanyTicket.id}?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }), { params: Promise.resolve({ ticketId: crossCompanyTicket.id }) });
   assert.equal(crossCompanyTicketResponse.status, 404);
+  const crossId = crossCompanyTicket.id;
+  const routeFiles=[]; const walk=(dir)=>{for(const entry of readdirSync(dir,{withFileTypes:true})){const path=`${dir}/${entry.name}`;if(entry.isDirectory())walk(path);else if(entry.name==='route.ts'&&path.includes('['))routeFiles.push(path);}}; walk('app/api');
+  for(const path of routeFiles){
+    const route=await import(pathToFileURL(resolve(path)).href); const keys=[...path.matchAll(/\[([^\]]+)\]/g)].map((match)=>match[1]); const params=Object.fromEntries(keys.map((key)=>[key,crossId])); const endpoint=path.replace(/^app/, '').replace(/route\.ts$/,'').replace(/\[([^\]]+)\]/g,crossId);
+    const payload={version:1,revision:1,status:'in_progress',action:'cancel',decision:'approved',stage:'manager',reason:'Cross-company denial check',title:'Cross-company task',body:'Cross-company denial check',visibility:'public',impact:2,urgency:2,expectedCustodianId:null,toCustodianId:null,taskId:crossId,linkedTicketId:crossId,relation:'related',rating:5,comment:'Cross-company denial check',formData:{},idempotencyKey:`cross-${path}`};
+    for(const method of ['GET','POST','PATCH','DELETE']) if(typeof route[method]==='function'){
+      let body; const headers={cookie:`relay_session=${encodeURIComponent(otherManagerSession)}`};
+      if(method!=='GET'&&method!=='DELETE'){
+        if(path.endsWith('attachments/route.ts')){body=new FormData();body.append('file',new File(['foreign-test'],'foreign.txt',{type:'text/plain'}));body.append('visibility','public');}
+        else {headers['content-type']='application/json';body=JSON.stringify(payload);}
+      }
+      let response;try{response=await route[method](new Request(`http://localhost${endpoint}?companyId=${otherCompanyId}`,{method,headers,body}),{params:Promise.resolve(params)});}catch(error){throw new Error(`${method} ${path} failed before denial: ${error instanceof Error?error.message:String(error)}`);}
+      assert.ok(response.status>=400&&response.status<500,`${method} ${path} must deny the other company's record; received ${response.status}`);
+    }
+  }
   await assert.rejects(() => createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Duplicate' }), /unique|duplicate/i);
   await transferAsset(companyId, userId, 'it_manager', asset.id, userId, null);
   await assert.rejects(() => transferAsset(companyId, userId, 'it_manager', asset.id, null, null), /custody changed/);
@@ -45,11 +65,17 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   assert.deepEqual((await getAsset(companyId, userId, 'it_manager', detailAsset.id)).history.map((row) => row.action), ['assign', 'transfer', 'return']);
   await assert.rejects(() => getAsset(companyId, requesterId, 'requester', detailAsset.id), /Asset not found/);
   const [foreignService] = await createService(otherCompanyId, 'it_manager', { name: 'Foreign service', description: 'Other company' });
-  await assert.rejects(() => updateAsset(companyId, userId, 'it_manager', asset.id, { serviceId: foreignService.id }), /Service not found/);
-  await assert.rejects(() => updateAsset(companyId, userId, 'it_manager', asset.id, { warrantyExpires: '2026-02-31' }), /valid YYYY-MM-DD/);
+  await assert.rejects(() => updateAsset(companyId, userId, 'it_manager', asset.id, { version: asset.version, serviceId: foreignService.id }), /Service not found/);
+  await assert.rejects(() => updateAsset(companyId, userId, 'it_manager', asset.id, { version: asset.version, warrantyExpires: '2026-02-31' }), /valid YYYY-MM-DD/);
   const [ownService] = await createService(companyId, 'it_manager', { name: 'Own service', description: 'Company service' });
-  const updatedAsset = await updateAsset(companyId, userId, 'it_manager', asset.id, { serviceId: ownService.id, warrantyExpires: '2027-03-01' });
+  const races = await Promise.allSettled([updateAsset(companyId, userId, 'it_manager', asset.id, { version: asset.version, serviceId: ownService.id, warrantyExpires: '2027-03-01' }), updateAsset(companyId, userId, 'it_manager', asset.id, { version: asset.version, serviceId: ownService.id, warrantyExpires: '2027-03-01' })]);
+  assert.equal(races.filter((r) => r.status === 'fulfilled').length, 1); assert.ok(races.some((r) => r.status === 'rejected' && r.reason instanceof ConflictError));
+  const updatedAsset = (await getAsset(companyId, userId, 'it_manager', asset.id)).asset;
   assert.equal(updatedAsset.serviceId, ownService.id); assert.equal(updatedAsset.warrantyExpires, '2027-03-01');
+  const assetSession = await createSession(userId);
+  const patchRequest = () => patchAssetRoute(new Request(`http://localhost/api/assets/${asset.id}?companyId=${companyId}`, { method: 'PATCH', headers: { cookie: `relay_session=${encodeURIComponent(assetSession)}`, 'content-type': 'application/json' }, body: JSON.stringify({ version: updatedAsset.version, serviceId: ownService.id }) }), { params: Promise.resolve({ assetId: asset.id }) });
+  const patchRace = await Promise.all([patchRequest(), patchRequest()]);
+  assert.deepEqual(patchRace.map((response) => response.status).sort(), [200, 409]);
   const updatedDetails = (await getAsset(companyId, userId, 'it_manager', asset.id)).history.at(-1);
   assert.equal(updatedDetails.action, 'updated'); assert.equal(updatedDetails.details.serviceId, ownService.id);
   await assert.rejects(() => updateAsset(companyId, requesterId, 'requester', asset.id, { serviceId: ownService.id }), /Only IT staff/);
@@ -118,7 +144,8 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   const link = await linkProblemTicket(companyId, userId, 'it_manager', problem.id, ticket.id);
   assert.equal(link.problemId, problem.id);
   assert.equal((await getProblem(companyId, userId, 'it_manager', problem.id)).tickets.length, 1);
-  await updateProblem(companyId, userId, 'it_manager', problem.id, { rootCause: 'Bad printer driver' });
+  const problemRace = await Promise.allSettled([updateProblem(companyId, userId, 'it_manager', problem.id, { version: problem.version, rootCause: 'Bad printer driver' }), updateProblem(companyId, userId, 'it_manager', problem.id, { version: problem.version, workaround: 'Restart printer' })]);
+  assert.equal(problemRace.filter((r) => r.status === 'fulfilled').length, 1); assert.ok(problemRace.some((r) => r.status === 'rejected' && r.reason instanceof ConflictError));
   assert.equal((await linkProblemTicket(companyId, userId, 'it_manager', problem.id, ticket.id)).ticketId, ticket.id);
   await assert.rejects(() => linkProblemTicket(otherCompanyId, userId, 'it_manager', problem.id, ticket.id), /Problem not found/);
   const outside = await addUser('technician');
@@ -148,15 +175,21 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   assert.equal(Object.hasOwn(requesterView.problem, 'rootCause'), false);
   assert.equal(requesterView.problem.workaround, null);
   assert.equal((await listProblems(otherCompanyId, 'it_manager')).length, 0);
+  const raceChange = await createChange(companyId, userId, 'it_manager', { number: 'CH-RACE', title: 'Concurrent update', description: 'Test concurrency', type: 'normal', risk: 2, implementationPlan: 'Install driver', testPlan: 'Print page', rollbackPlan: 'Restore driver' });
+  const changeRace = await Promise.allSettled([updateChange(companyId, userId, 'it_manager', raceChange.id, { version: raceChange.version, title: 'Concurrent A' }), updateChange(companyId, userId, 'it_manager', raceChange.id, { version: raceChange.version, title: 'Concurrent B' })]);
+  assert.equal(changeRace.filter((r) => r.status === 'fulfilled').length, 1); assert.ok(changeRace.some((r) => r.status === 'rejected' && r.reason instanceof ConflictError));
   const change = await createChange(companyId, userId, 'it_manager', { number: 'CH-CI', title: 'Printer fix', description: 'Replace driver', type: 'normal', risk: 2, implementationPlan: 'Install driver', testPlan: 'Print page', rollbackPlan: 'Restore driver' });
   const approver = await addUser('it_manager');
-  const submitted = await updateChange(companyId, userId, 'it_manager', change.id, { status: 'pending_approval' });
+  const submitted = await updateChange(companyId, userId, 'it_manager', change.id, { version: change.version, status: 'pending_approval' });
   const approval = await approveChange(companyId, approver.id, 'it_manager', change.id, 'approved', submitted.version);
-  const updated = await updateChange(companyId, userId, 'it_manager', change.id, { implementationPlan: 'Install revised driver' });
+  const updated = await updateChange(companyId, userId, 'it_manager', change.id, { version: submitted.version, implementationPlan: 'Install revised driver' });
   assert.equal(updated.status, 'pending_approval');
   assert.equal(updated.version, submitted.version + 1);
   const [stored] = await sql`select state from change_approvals where id = ${approval.id}`;
   assert.equal(stored.state, 'invalidated');
   await assert.rejects(() => approveChange(companyId, approver.id, 'it_manager', change.id, 'approved', submitted.version), /Stale/);
   assert.equal((await listChanges(otherCompanyId, userId, 'it_manager')).length, 0);
+  const [article] = await createArticle(companyId, userId, 'it_manager', { title: 'Versioned article', body: 'Draft', visibility: 'it_only' });
+  const articleRace = await Promise.allSettled([editArticle(companyId, userId, 'it_manager', article.id, { version: article.version, title: 'Article A', body: 'Draft A', visibility: 'it_only' }), editArticle(companyId, userId, 'it_manager', article.id, { version: article.version, title: 'Article B', body: 'Draft B', visibility: 'it_only' })]);
+  assert.equal(articleRace.filter((r) => r.status === 'fulfilled').length, 1); assert.ok(articleRace.some((r) => r.status === 'rejected' && r.reason instanceof ConflictError));
 });

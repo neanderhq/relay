@@ -6,9 +6,7 @@ An active user can request a password reset from the sign-in flow. The reset tok
 expires, is single-use, and changing the password revokes existing sessions. A
 reset request does not reveal whether an email address belongs to an account.
 
-The current repository queues the reset email but does not configure a mail
-provider or background worker. A production operator must confirm queue delivery
-before treating password recovery as available to users.
+Relay queues reset email and `instrumentation.ts` starts the background worker. Delivery still requires a configured provider and successful provider acceptance; local queueing alone is not proof that a real email arrived.
 
 ## Protect and recover company administrator access
 
@@ -17,12 +15,7 @@ should keep at least two active admins with separately controlled sign-in and
 recovery email addresses. The integration test also checks that two simultaneous
 admin demotions cannot remove both admins.
 
-There is no self-service break-glass flow when every admin has lost account
-access. In that situation, the repository owner must use the organization's
-approved identity or database recovery process, verify the company and identity,
-restore an authorized admin, and record the action outside the application. Do
-not edit production rows or secrets without the repository owner's approval and
-the hosting operator's recovery procedure.
+A shared-secret break-glass endpoint can queue a one-time reset for the company owner email recorded in Relay. An active admin records that address once at `/api/recovery/owner`; the setup is audited. When all admins are locked out, an operator holding `RELAY_RECOVERY_SECRET` posts the company ID to `/api/auth/recovery/break-glass`. Relay invalidates prior reset tokens and sessions, restores the recorded owner’s admin membership, queues the expiring reset link, and audits the action. The route does not reveal whether a company or owner address exists. Configure and protect the recovery secret and mail provider before relying on this path. A local integration test covers locked-out admin recovery and single-use token replay.
 
 ## Draft retention
 
@@ -32,7 +25,7 @@ published employee-visible articles. The application has no automatic draft
 expiry or deletion workflow, so companies must follow their approved records
 retention schedule and backup policy.
 
-## Database and attachment recovery
+## Backups and attachment recovery
 
 Company backup manifests and checksums can be created and verified by the
 recovery service, and ticket archive records can be restored. These checks do

@@ -1,29 +1,29 @@
 # Delivery evidence matrix
 
-`Pass` means the cited test or check ran successfully. `Partial` means some
-behavior exists but the complete requirement lacks evidence or infrastructure.
-`Not run`, `Blocked`, and `Fail` are used when their literal meanings apply.
+Statuses use `Pass`, `Fail`, `Partial`, `Not run`, and `Blocked`; `Pass (local)` identifies local-only evidence and does not mean a hosted check ran.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Company-scoped identity and sessions | `tests/auth.integration.test.mjs` — PostgreSQL identity schema; `tests/auth.test.mjs` — expired, revoked, deactivated and password-changed sessions | Pass |
-| Invitation acceptance and password preservation | `tests/part2-workflows.integration.test.mjs` — People workflow; `tests/part1-defects.integration.test.mjs` — D9 invitations keep passwords | Pass |
-| Role restrictions and last-admin protection | `tests/part1-defects.integration.test.mjs` — D9; `tests/auth.integration.test.mjs` asserts last-admin deactivation is rejected | Pass |
-| Password recovery for an active last admin | `tests/auth.integration.test.mjs` exercises a password reset for the sole active admin and verifies the last-admin guard remains enforced | Pass |
-| Break-glass recovery if every admin loses recovery email access | `docs/recovery.md` documents the owner-controlled recovery boundary; no break-glass feature or recovery drill exists | Partial |
-| Drafts survive author deactivation | `tests/people-deactivation.integration.test.mjs` — draft remains after deactivation | Pass |
-| Company-scoped second-company service access | `tests/part1-defects.integration.test.mjs` — foreign asset custodian and staff-email rejection; `tests/assets-problems-changes.integration.test.mjs` — foreign asset/service checks | Pass |
-| Second-company HTTP route denial for ticket and asset detail | `tests/assets-problems-changes.integration.test.mjs` calls both authenticated GET route handlers with a valid second-company session and expects 404 | Pass |
-| Second-company HTTP route denial for every protected API | The route test covers ticket and asset detail only; every other protected route has not been exercised as HTTP | Partial |
-| Ticket creation, updates, privacy, links, files, and pagination | `tests/part2-workflows.integration.test.mjs` — Tickets workflow; `tests/tickets.integration.test.mjs` — company scope and private notes | Pass |
-| Catalog approvals, fulfillment, reassignment, and deactivation history | `tests/part2-workflows.integration.test.mjs` — Catalog workflow | Pass |
-| SLA clocks, race protection, reminders, recipients, and asset alerts | `tests/sla.integration.test.mjs` — PostgreSQL SLA snapshots and tick reminders; `tests/sla.test.mjs` — SLA calendar and seconds | Pass |
-| Asset custody, tenant-safe import/export, detail edits, and alerts | `tests/assets-problems-changes.integration.test.mjs` — PostgreSQL custody, asset update/import/export and alert assertions | Pass |
-| Knowledge visibility, independent review, and retained drafts | `tests/part1-defects.integration.test.mjs` — D8 visibility; `tests/knowledge-mail-reports.test.mjs`; `tests/people-deactivation.integration.test.mjs` | Pass |
-| Mail queue, retry, loop prevention, and provider delivery | `tests/items-7-9.integration.test.mjs` covers local queue/retry behavior; no production mail provider or scheduler is configured | Partial |
-| Reports, exports, audit history, and cancellation handling | `tests/knowledge-mail-reports.test.mjs` and PostgreSQL workflow tests cover local report behavior; hosted reporting load was not tested | Partial |
-| Archive and checksum-verified company restore | `tests/items-7-9.integration.test.mjs` — isolated restore and attachment checksum | Pass |
-| 200-person synthetic seed and pagination timings | `scripts/seed-performance.mjs` creates 200 users, 900 primary-company tickets, and 30 second-company tickets; `docs/performance.md` records asserted page counts and local timings | Partial |
-| Neander-hosted build, database, and browser preview | No managed preview smoke check was run in this work session | Not run |
-| Phone/tablet layout and accessibility review | No device/browser review evidence is available | Not run |
-| Published release, real provider credentials, and restore drill | Not authorized or configured for this work | Blocked |
+| Company-scoped identity, sessions, invitations and last-admin guard | `tests/auth.integration.test.mjs`, `tests/auth.test.mjs`, `tests/part2-workflows.integration.test.mjs` | Pass (local) |
+| Standard password reset | `tests/auth.integration.test.mjs` | Pass (local) |
+| Owner break-glass reset and token replay protection | `tests/items-7-9.integration.test.mjs` covers all company admins locked out, owner email delivery queue, audit record, reset and replay rejection | Pass (local) |
+| Draft retention for new tickets, replies and catalog forms | `tests/drafts.test.mjs` exercises user/ticket keys, failed HTTP statuses, success cleanup and storage errors; UI interaction is not mounted in a browser test | Partial |
+| Second-company denial for every dynamic-ID route export | `tests/assets-problems-changes.integration.test.mjs` discovers each `app/api/**/[id]/route.ts` module and exercises every exported HTTP method with a second-company session and foreign record ID | Pass (local) |
+| Ticket creation, updates, privacy, links, attachments, pagination, saved views and bulk actions | `tests/tickets.integration.test.mjs`, `tests/part2-workflows.integration.test.mjs` | Pass (local) |
+| Catalog forms, approvals and fulfillment | `tests/catalog.integration.test.mjs`, `tests/part2-workflows.integration.test.mjs` | Pass (local) |
+| Employee CSV import validation | `tests/part1-defects.integration.test.mjs`, `tests/people-deactivation.integration.test.mjs` | Pass (local) |
+| Asset custody, imports, exports and edit conflicts | `tests/assets-problems-changes.integration.test.mjs` | Pass (local) |
+| Problems and company ticket links | `tests/assets-problems-changes.integration.test.mjs` | Pass (local) |
+| Change approvals and versioned concurrent updates | `tests/assets-problems-changes.integration.test.mjs`, `tests/part1-defects.integration.test.mjs` | Pass (local) |
+| Knowledge visibility and version conflicts | `tests/part1-defects.integration.test.mjs`, `tests/assets-problems-changes.integration.test.mjs` | Pass (local) |
+| SLA timers, lock races, exact reminder jobs and deduplication | `tests/sla.integration.test.mjs` | Pass (local) |
+| Public reply mail, inbound threading and duplicate message IDs | `tests/part1-defects.integration.test.mjs` uses a fake transport; production email delivery is unverified | Pass (local) |
+| Safe upload metadata and private/public access | Attachment metadata and visibility are tested; malware scanning and durable production storage are not configured | Partial |
+| Revoke sessions after access removal | `tests/people-deactivation.integration.test.mjs`, `tests/auth.integration.test.mjs` | Pass (local) |
+| Signed company backup, foreign reference rejection and shared-user password preservation | `tests/items-7-9.integration.test.mjs` | Pass (local) |
+| Synthetic dataset of about 300 people with assets, catalog requests and history; concurrent-request timings | `scripts/seed-performance.mjs` and `docs/performance.md` record a fresh local run and 20 concurrent requests | Pass (local) |
+| Hosted build, managed preview and desktop HTTP smoke check | No managed preview was exercised by this local work session | Not run |
+| Published URL | No release URL is available | Not run |
+| Real email delivery | No real provider delivery was performed; fake transport only | Not run |
+| Real phone/device layout and accessibility review | No device review evidence is available | Not run |
+| Neander platform-specific behavior | No managed preview or hosted environment was assessed | Not run |

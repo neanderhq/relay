@@ -1,0 +1,21 @@
+import { and, eq, isNull } from 'drizzle-orm';
+import { getDb } from '../../../../db/client.ts';
+import { companies, peopleAudit } from '../../../../db/schema.ts';
+import { jsonBody, sessionToken, text } from '../../../../lib/auth/http.ts';
+import { getSession } from '../../../../lib/auth/service.ts';
+
+export async function POST(request: Request) {
+  const companyId = new URL(request.url).searchParams.get('companyId');
+  const session = companyId && await getSession(await sessionToken(request), companyId);
+  if (!session || session.membership.role !== 'admin') return Response.json({ error: 'Unauthorized' }, { status: 403 });
+  const body = await jsonBody(request);
+  const email = text(body?.ownerEmail).trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: 'A valid owner email is required' }, { status: 400 });
+  const db = getDb();
+  const [company] = await db.update(companies).set({ ownerEmail: email }).where(and(eq(companies.id, companyId!), isNull(companies.ownerEmail))).returning({ id: companies.id });
+  if (!company) return Response.json({ error: 'Owner email is already recorded or company was not found' }, { status: 409 });
+  await db.insert(peopleAudit).values({ companyId: company.id, actorUserId: session.user.id, action: 'recovery.owner_email_recorded', details: { email } });
+  return Response.json({ ok: true });
+}
+
+export const dynamic = 'force-dynamic';

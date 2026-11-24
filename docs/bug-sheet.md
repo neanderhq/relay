@@ -1,16 +1,32 @@
 # Application and platform bug sheet
 
-Known findings from the local review are listed below. A missing provider,
-hosting service, or acceptance artifact is recorded as a limitation rather than
-reported as a confirmed application defect.
+Commit IDs below refer to repository history. `Not assessed` means no managed Neander preview was used; local results do not establish platform behavior.
 
-| Finding | Reproduction | Expected | Actual | Environment / version / device | Screenshot | Fix or workaround | Status | Retest |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Asset edit values could carry over to the next selected asset | Open an asset, change its form values, then select another asset and save | The newly selected asset starts with its own service, site, warranty, and renewal values | Unkeyed default-value form could retain the previous asset's values | Local Next.js app; Node 24.22.3; browser/device not recorded | Not available | Key the form by asset ID and use company service/site choices | Fixed in working tree | Database integration tests passed; visual preview not run |
-| Asset alert payload lacked an asset identifier | Tick SLA for an asset with a warranty due within 30 days and inspect the queued payload | Payload identifies the relevant asset | Payload had email and message fields but no asset ID | Local PostgreSQL; Node 24.22.3 | Not available | Include asset ID and assert decoded payload value | Fixed in working tree | Fresh PostgreSQL integration suite passed |
-| Integration workers shared queue jobs and competed for the global SLA tick lock | Run all integration files concurrently against one migrated database; a worker may pick another fixture's job or lose the global lock | Fixture tests should exercise only their own queue and retry after lock contention | The suite initially showed cross-fixture decrypt/claim errors and a false zero-reminder assertion | Local macOS PostgreSQL; Node 24.22.3; default Node test runner | Not available | Share one test-only encryption key, scope worker tests to their fixture company, and retry lock acquisition in affected assertions | Fixed in working tree | Fresh PostgreSQL suite: 23 passed, 0 failed, 0 skipped |
-| pnpm shim selected Node 26 when entered through `mise exec` | Run `mise exec node@24.22.3 -- timeout 900 node --version` and inspect pnpm's engine warning | Nested commands use pinned Node 24 | The timeout child and packaged pnpm reported Node 26 | Local macOS; mise Node 24.22.3 and pnpm 11.18.0 | Not available | Invoke Node 24 by its installed executable and run `dist/pnpm.mjs` with the Node 24 directory first in `PATH` | Workaround verified; shim behavior unresolved | TypeScript and full integration suite ran under Node 24 |
-| Incomplete authenticated second-company HTTP route coverage | Send requests to protected APIs with a valid second-company session and a different company's record ID | Cross-company requests receive a denial and expose no records | Ticket and asset detail handlers are tested; remaining protected routes lack direct HTTP coverage | Local repository; Node 24.22.3; browser/device not recorded | Not available | Extend the authenticated route test across remaining protected APIs | Open verification gap | Ticket and asset authenticated route assertions passed in the fresh PostgreSQL suite; other protected routes remain untested at HTTP level |
-| Production mail and scheduled delivery boundary | Queue a reset or SLA email in a deployed environment | A configured provider delivers it and retries failures | Provider and scheduler are not configured in this repository | Neander deployment details unavailable | Not available | Configure authorized provider and scheduler, then run delivery/retry checks | Blocked by configuration | Not run |
-| Last-admin account recovery after all admins lose access | Attempt sign-in/password recovery after all admin identities become inaccessible | An authorized owner can safely restore an admin | No self-service break-glass path exists; the last-admin guard prevents accidental removal | Production hosting/identity details unavailable | Not available | Keep two independently controlled admins; use owner-approved hosting recovery when both are inaccessible | Operational gap | Existing last-admin prevention tests pass; break-glass drill not run |
-| Neander platform defects | No managed preview, publish, or hosted database action was performed in this run | Platform behavior can be assessed from a managed preview | No platform defect was observed or verified | Neander-managed environment; version/device unavailable | Not available | Parent chat to run its managed preview smoke check | Not assessed | Not run |
+| Finding | Fix commit / status | Retest evidence |
+| --- | --- | --- |
+| D1 inbound mail validation, deduplication and ticket threading | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`; fake round-trip is extended in the working tree |
+| D2 catalog approvals must be pending, revision-checked and decided by separate approvers | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/catalog.integration.test.mjs` |
+| D3 SLA elapsed-time accounting across holidays and status transitions | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/sla.integration.test.mjs` |
+| D4 change approval separation and reapproval after material edits | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/assets-problems-changes.integration.test.mjs` |
+| D5 asset custody expected-value and race protection | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/assets-problems-changes.integration.test.mjs` |
+| D6 attachment byte integrity and private visibility | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/items-7-9.integration.test.mjs` |
+| D7 staff-only outbound email with record-selected recipient | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`; current provider threading changes are uncommitted |
+| D8 requester visibility of own tickets and published knowledge | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs` |
+| D9 last-admin protection and invitation password preservation | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/auth.integration.test.mjs` |
+| D10 indexes must allow repeated company-scoped rows | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs` |
+| D11 historical description not present in the checked-in test names or issue notes | Not run | Needs the original review wording before a reliable retest can be named |
+| D12 ticket version checks, state transitions and staff-only routing | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs` |
+| Cross-company asset import rejected or safely remapped without foreign references | Fixed in a472390 | `tests/assets-problems-changes.integration.test.mjs` |
+| SLA time loss during routing/status changes and reminder deduplication | Fixed in a472390 | `tests/sla.integration.test.mjs`, `tests/sla.test.mjs` |
+| Sensitive-group assignment must reject staff outside the group | Fixed in 5ea98c9 | `tests/part1-defects.integration.test.mjs` |
+| TypeScript CI failure at 5ea98c9 | Fixed in 745b8d1 | TypeScript check passed in the earlier verification receipt; rerun after current edits |
+| Backup restore overwrote existing shared-user passwords and over-scanned nested JSON | Pending commit | `tests/items-7-9.integration.test.mjs` changes are present but not yet rerun |
+| Owner-controlled break-glass reset and single-use recovery token | Pending commit | `tests/items-7-9.integration.test.mjs` covers the local route and replay |
+| Cross-company detail route denial | Partial | `tests/assets-problems-changes.integration.test.mjs` checks ticket and asset detail; remaining ID routes and exports need direct HTTP tests |
+| Asset edit values carried into another selected asset | Fixed in b970321 | `tests/assets-problems-changes.integration.test.mjs`; browser preview not run |
+| Asset alert omitted the asset identifier | Fixed in b970321 | `tests/assets-problems-changes.integration.test.mjs` |
+| Integration worker fixtures competed for globally queued jobs and the SLA lock | Fixed in b970321 | `tests/items-7-9.integration.test.mjs`, `tests/sla.integration.test.mjs`; full serial integration suite passed |
+| `mise exec` login shell selected Node 26 for nested commands | Partial | The direct Node 24.22.3 plus pnpm wrapper ran verification; plain login-shell `mise exec` still resolved Node 26 |
+| Real provider mail and scheduled production delivery | Partial | Fake provider round-trip passed locally; real email and hosted scheduler are Not run |
+| Owner break-glass reset and single-use recovery token | Pending commit | `tests/items-7-9.integration.test.mjs` passed locally; owner-email setup and reset email require configured secret/provider |
+| Neander platform-specific behavior | Not assessed | No managed preview was run; parent chat should use its managed preview tool for desktop HTTP smoke check |

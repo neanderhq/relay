@@ -16,7 +16,7 @@
     "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
     "db:migrate": "drizzle-kit migrate",
     "db:generate": "drizzle-kit generate",
-    "test:integration": "node --test tests/*.integration.test.mjs",
+    "test:integration": "node --test --test-concurrency=1 tests/*.integration.test.mjs",
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
     "test:production": "node scripts/verify-production.mjs"
   },

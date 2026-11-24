@@ -8,7 +8,7 @@ process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-char
 
 test('PostgreSQL SLA snapshots and tick reminders deduplicate across repeated and concurrent runs', async (t) => {
   const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
-  const tickWithLock = async (at) => { const deadline = Date.now() + 5000; while (Date.now() < deadline) { const result = await tickSla(at); if (result.locked) return result; await new Promise((resolve) => setTimeout(resolve, 10)); } assert.fail('SLA tick remained locked by another integration fixture'); };
+  const tickWithLock = async (at) => { const deadline = Date.now() + 1000; while (Date.now() < deadline) { const result = await tickSla(at); if (result.locked) return result; await new Promise((resolve) => setTimeout(resolve, 10)); } assert.fail('SLA tick remained locked by another integration fixture for 1 second'); };
   const workingHours = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [String(day), [{ start: '00:00', end: '23:59' }]]));
   const targets = Object.fromEntries(['p1', 'p2', 'p3', 'p4'].map((priority) => [priority, { firstResponseSeconds: 1, resolutionSeconds: 864000 }]));
   await createPolicy(companyId, 'it_manager', { name: 'CI policy', timezone: 'Europe/Rome', targets, workingHours });
@@ -39,8 +39,9 @@ test('PostgreSQL SLA snapshots and tick reminders deduplicate across repeated an
   await assert.rejects(() => getTicketSla(companyId, outside.id, 'technician', tickTicket.id), /Ticket not found/);
   const now = new Date(Date.now() + 5 * 60_000);
   const concurrent = await Promise.all([tickSla(now), tickSla(now)]);
+  assert.ok(concurrent.some((result) => result.locked), 'one concurrent SLA tick should acquire the lock');
   let remindersCreated = concurrent.reduce((sum, result) => sum + result.reminders, 0);
-  if (!concurrent.some((result) => result.locked)) remindersCreated += (await tickWithLock(now)).reminders;
+  assert.ok(remindersCreated > 0, 'the lock-owning concurrent tick should create reminders');
   const [{ tickEventCount, uniqueCount }] = await sql`
     select count(*)::int as "tickEventCount", count(distinct event_key)::int as "uniqueCount"
     from sla_events where company_id = ${companyId} and ticket_id = ${tickTicket.id}

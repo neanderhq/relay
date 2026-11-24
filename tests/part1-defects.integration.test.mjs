@@ -8,11 +8,14 @@ import { createHoliday, createPolicy, getTicketSla, listHolidays, listPolicies, 
 import { createCatalogRequest, decideCatalogApproval, cancelCatalogRequest } from '../lib/catalog/service.ts';
 import { approveChange, createChange, listChanges, updateChange } from '../lib/changes/service.ts';
 import { createAsset, listAssets, listServices, transferAsset } from '../lib/assets/service.ts';
-import { inboundAuthStatus, ingestInbound, loopSuppressed, queueStaffEmail } from '../lib/mail/service.ts';
+import { companyAddress, inboundAuthStatus, ingestInbound, loopSuppressed, queueStaffEmail, resolveInboundCompany } from '../lib/mail/service.ts';
 import { listProblems } from '../lib/problems/service.ts';
 import { createArticle, listArticles } from '../lib/knowledge/service.ts';
 import { updatePerson } from '../lib/people/service.ts';
 import { acceptInvitation } from '../lib/auth/service.ts';
+import { runJobs } from '../lib/jobs/worker.ts';
+import { unseal } from '../lib/jobs/queue.ts';
+import { POST as inboundRoute } from '../app/api/mail/inbound/route.ts';
 import { hashPassword, tokenDigest } from '../lib/auth/crypto.ts';
 
 const plan = { risk: 2, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Restore' };
@@ -140,13 +143,56 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     await sql`delete from sla_holidays where policy_id = ${policy.id}`;
   });
 
+  await t.test('D1 mail round trip routes by address, queues public replies only, threads and deduplicates', async () => {
+    process.env.MAIL_INGEST_TOKEN = 'mail-ingest-test-token';
+    process.env.MAIL_INBOUND_ADDRESS = 'relay@example.invalid';
+    await assert.rejects(() => resolveInboundCompany(companyAddress('unknown-mail-company')), /Unknown inbound company address/);
+    const [{ slug }] = await sql`select slug from companies where id=${companyId}`;
+    const to = companyAddress(slug);
+    const [{ email: roundtripEmail }] = await sql`update users set email='roundtrip@example.invalid' where id=${requesterId} returning email`;
+    assert.equal(await resolveInboundCompany(to), companyId);
+    const incomingId = `<${randomUUID()}@mail>`;
+    const inboundResponse = await inboundRoute(new Request('http://localhost/api/mail/inbound', { method: 'POST', headers: { authorization: 'Bearer mail-ingest-test-token', 'content-type': 'application/json' }, body: JSON.stringify({ to, messageId: incomingId, from: roundtripEmail, subject: 'Round trip request', text: 'Please help', inReplyTo: '', references: '' }) }));
+    assert.equal(inboundResponse.status, 200);
+    const inbound = await inboundResponse.json();
+    const ticketId = inbound.ticketId;
+    assert.ok(ticketId);
+    const before = (await sql`select count(*)::int as n from delivery_jobs where company_id=${companyId} and kind='ticket_reply'`)[0].n;
+    const privateNote = await addMessage(companyId, userId, 'it_manager', ticketId, 'Internal only', 'private', 'roundtrip-private');
+    assert.equal(privateNote.visibility, 'private');
+    assert.equal((await sql`select count(*)::int as n from delivery_jobs where company_id=${companyId} and kind='ticket_reply'`)[0].n, before);
+    const publicReply = await addMessage(companyId, userId, 'it_manager', ticketId, 'We are investigating', 'public', 'roundtrip-public');
+    const publicReplay = await addMessage(companyId, userId, 'it_manager', ticketId, 'We are investigating', 'public', 'roundtrip-public');
+    assert.equal(publicReplay.id, publicReply.id);
+    const replyJobs = await sql`select event_key,payload from delivery_jobs where company_id=${companyId} and event_key=${`reply:${publicReply.id}`}`;
+    assert.equal(replyJobs.length, 1);
+    const queuedPayload = unseal(replyJobs[0].payload);
+    assert.equal(queuedPayload.email, roundtripEmail);
+    assert.equal(queuedPayload.text, 'We are investigating');
+    const old = { key: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM, enabled: process.env.EMAIL_DISPATCH_ENABLED };
+    let requestBody;
+    try {
+      process.env.RESEND_API_KEY='fake-key'; process.env.EMAIL_FROM='relay@example.invalid'; process.env.EMAIL_DISPATCH_ENABLED='1';
+      await runJobs(async (_url, init) => { requestBody=JSON.parse(init.body); return Response.json({id:'fake-message-id'}); }, companyId);
+    } finally { for (const [key,value] of Object.entries({RESEND_API_KEY:old.key,EMAIL_FROM:old.from,EMAIL_DISPATCH_ENABLED:old.enabled})) if(value===undefined) delete process.env[key]; else process.env[key]=value; }
+    const outboundId = requestBody.headers['Message-ID'];
+    assert.equal(outboundId, queuedPayload.messageId);
+    assert.deepEqual(requestBody.reply_to, [to]);
+    assert.match(outboundId, /@example\.invalid>$/);
+    const requesterReply = await ingestInbound(companyId, { messageId: `<${randomUUID()}@mail>`, sender: roundtripEmail, subject: 'Re: Round trip request', body: 'More details', inReplyTo: outboundId, references: outboundId });
+    assert.equal(requesterReply.ticketId, ticketId);
+    assert.equal((await ingestInbound(companyId, { messageId: requesterReply.message.messageId, sender: roundtripEmail, subject: 'Re: Round trip request', body: 'More details', inReplyTo: outboundId })).duplicate, true);
+    assert.equal((await sql`select count(*)::int as n from ticket_messages where ticket_id=${ticketId} and body='More details'`)[0].n, 1);
+    await sql`update users set email=${requesterEmail} where id=${requesterId}`;
+  });
+
   await t.test('D4 changes: independent approver, pending-only, versioned reject/resubmit, material edits reapprove', async () => {
     const owner = await addUser('it_manager');
     const approver = await addUser('it_manager');
     const second = await addUser('admin');
     const change = await createChange(companyId, userId, 'it_manager', { number: `CH-${randomUUID()}`, title: 'Patch', description: 'Patch servers', type: 'normal', ownerId: owner.id, ...plan });
     await assert.rejects(() => approveChange(companyId, approver.id, 'it_manager', change.id, 'approved', change.version), /not awaiting approval/);
-    let current = await updateChange(companyId, userId, 'it_manager', change.id, { status: 'pending_approval' });
+    let current = await updateChange(companyId, userId, 'it_manager', change.id, { version: change.version, status: 'pending_approval' });
     assert.equal(current.version, change.version + 1);
     await assert.rejects(() => approveChange(companyId, userId, 'it_manager', change.id, 'approved', current.version), ForbiddenError);
     await assert.rejects(() => approveChange(companyId, owner.id, 'it_manager', change.id, 'approved', current.version), ForbiddenError);
@@ -155,21 +201,21 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     const [rejected] = await sql`select status, version from changes where id = ${change.id}`;
     assert.deepEqual([rejected.status, rejected.version], ['draft', current.version + 1]);
     await assert.rejects(() => approveChange(companyId, approver.id, 'it_manager', change.id, 'approved', rejected.version), /not awaiting approval/);
-    current = await updateChange(companyId, userId, 'it_manager', change.id, { status: 'pending_approval' });
+    current = await updateChange(companyId, userId, 'it_manager', change.id, { version: rejected.version, status: 'pending_approval' });
     assert.equal(current.version, rejected.version + 1);
     const race = await Promise.allSettled([
       approveChange(companyId, approver.id, 'it_manager', change.id, 'approved', current.version),
       approveChange(companyId, second.id, 'admin', change.id, 'approved', current.version),
     ]);
     exactlyOneWins(race, ConflictError);
-    current = await updateChange(companyId, userId, 'it_manager', change.id, { status: 'scheduled' });
-    current = await updateChange(companyId, userId, 'it_manager', change.id, { rollbackPlan: 'Restore snapshot' });
+    current = await updateChange(companyId, userId, 'it_manager', change.id, { version: current.version, status: 'scheduled' });
+    current = await updateChange(companyId, userId, 'it_manager', change.id, { version: current.version, rollbackPlan: 'Restore snapshot' });
     assert.equal(current.status, 'pending_approval');
     const states = await sql`select state from change_approvals where change_id = ${change.id} and state in ('approved', 'pending')`;
     assert.equal(states.length, 0);
     await approveChange(companyId, approver.id, 'it_manager', change.id, 'approved', current.version);
-    for (const status of ['scheduled', 'implementing', 'completed']) current = await updateChange(companyId, userId, 'it_manager', change.id, { status });
-    await assert.rejects(() => updateChange(companyId, userId, 'it_manager', change.id, { testPlan: 'Rewrite history' }), /Closed changes/);
+    for (const status of ['scheduled', 'implementing', 'completed']) current = await updateChange(companyId, userId, 'it_manager', change.id, { version: current.version, status });
+    await assert.rejects(() => updateChange(companyId, userId, 'it_manager', change.id, { version: current.version, testPlan: 'Rewrite history' }), /Closed changes/);
   });
 
   await t.test('D5 asset custody requires the expected custodian, valid status and a single winner', async () => {

@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { deliveryJobs, mailboxMessages, ticketAudit, ticketMessages, tickets, users, memberships } from '../../db/schema.ts';
+import { companies, deliveryJobs, mailboxMessages, ticketAudit, ticketMessages, tickets, users, memberships } from '../../db/schema.ts';
 import { queueMail } from '../jobs/queue.ts';
 import { visibleTicket } from '../tickets/access.ts';
 import { createTicket, staffRoles } from '../tickets/service.ts';
@@ -16,14 +16,16 @@ export function inboundAuthStatus(authorization: string | null, token: string | 
 export function loopSuppressed(headers: Record<string,string> = {}, sender='') { const h = lowerHeaders(headers); const autoSubmitted = h['auto-submitted']; return h['x-relay-loop']==='true' || h['x-relay-generated']==='true' || (autoSubmitted !== undefined && autoSubmitted !== 'no') || ['bulk', 'junk', 'list', 'auto_reply'].includes(h['precedence'] ?? '') || senderAddress(sender).endsWith('@relay.local'); }
 async function activeSender(tx: DatabaseExecutor, companyId: string, email: string) { return (await tx.select({ id: users.id, role: memberships.role }).from(users).innerJoin(memberships, eq(memberships.userId, users.id)).where(and(eq(users.email, email), eq(memberships.companyId, companyId), eq(users.active, true), eq(memberships.active, true))))[0]; }
 export function retryState(attempts:number, max=3) { return attempts >= max ? {state:'failed', nextAttemptAt:null} : {state:'queued', nextAttemptAt:new Date(Date.now()+Math.min(3600000, 2 ** attempts * 60000))}; }
-export async function ingestInbound(companyId:string, input:{messageId:string;sender:string;subject:string;body:string;headers?:Record<string,string>}) {
+export function companyAddress(slug:string, configured=process.env.MAIL_INBOUND_ADDRESS??'') { const at=configured.lastIndexOf('@'); if(at<1) throw new Error('MAIL_INBOUND_ADDRESS must be a valid email address'); return `${configured.slice(0,at)}+${slug}@${configured.slice(at+1)}`.toLowerCase(); }
+export async function resolveInboundCompany(to:string, configured=process.env.MAIL_INBOUND_ADDRESS??'') { const email=senderAddress(to); const at=configured.lastIndexOf('@'); if(at<1) throw new Error('Inbound mail is not configured'); const [local]=email.split('@'); const base=configured.slice(0,at).toLowerCase(); if(!local.startsWith(`${base}+`)||email.split('@')[1]!==configured.slice(at+1).toLowerCase()) throw new Error('Unknown inbound company address'); const slug=local.slice(base.length+1); const [company]=await getDb().select({id:companies.id}).from(companies).where(eq(companies.slug,slug)); if(!company) throw new Error('Unknown inbound company address'); return company.id; }
+export async function ingestInbound(companyId:string, input:{messageId:string;sender:string;subject:string;body:string;inReplyTo?:string;references?:string|string[];headers?:Record<string,string>}) {
   if (!input.messageId || !input.sender || !input.subject || !input.body.trim()) throw new Error('messageId, sender, subject and body are required');
   if (loopSuppressed(input.headers,input.sender)) return {suppressed:true};
-  const email = senderAddress(input.sender); const match = input.subject.match(/\[ticket:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i);
-  if (match) return getDb().transaction(async (tx) => {
+  const email = senderAddress(input.sender); const refs=[input.inReplyTo,...(Array.isArray(input.references)?input.references:[input.references??''])].filter(Boolean).flatMap((value)=>String(value).match(/<[^<>]+>/g)??[String(value)]); let threadTicketId:string|undefined; if(refs.length){const [outbound]=await getDb().select({ticketId:deliveryJobs.ticketId}).from(deliveryJobs).where(and(eq(deliveryJobs.companyId,companyId),eq(deliveryJobs.kind,'ticket_reply'),inArray(deliveryJobs.outboundMessageId,refs))).limit(1);threadTicketId=outbound?.ticketId??undefined;} const match = input.subject.match(/\[ticket:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i); const ticketId=threadTicketId??match?.[1]?.toLowerCase();
+  if (ticketId) return getDb().transaction(async (tx) => {
     const [row] = await tx.insert(mailboxMessages).values({companyId,messageId:input.messageId,sender:email,subject:input.subject,body:input.body}).onConflictDoNothing({ target: [mailboxMessages.companyId, mailboxMessages.messageId] }).returning();
     if (!row) return {duplicate:true,message:(await tx.select().from(mailboxMessages).where(and(eq(mailboxMessages.companyId,companyId),eq(mailboxMessages.messageId,input.messageId))))[0]};
-    const ticket = (await tx.select().from(tickets).where(and(eq(tickets.id, match[1].toLowerCase()), eq(tickets.companyId, companyId))))[0]; if (!ticket) throw new Error('Ticket not found');
+    const ticket = (await tx.select().from(tickets).where(and(eq(tickets.id, ticketId), eq(tickets.companyId, companyId))))[0]; if (!ticket) throw new Error('Ticket not found');
     const sender = await activeSender(tx, companyId, email); const staff = !!sender && staffRoles.includes(sender.role as Role);
     if (!sender || (sender.id !== ticket.requesterId && !staff)) throw new Error('Sender may not reply to this ticket');
     await visibleTicket(tx, companyId, sender.id, sender.role as Role, ticket.id, true);

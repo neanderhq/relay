@@ -3,8 +3,9 @@ import { getDb } from '../../db/client.ts';
 import { deliveryAttempts, deliveryJobs } from '../../db/schema.ts';
 import { unseal } from './queue.ts';
 
-export type MailPayload = { toAddress?: string; email?: string; subject: string; body?: string; text?: string };
+export type MailPayload = { toAddress?: string; email?: string; subject: string; body?: string; text?: string; messageId?: string; ticketId?: string; replyTo?: string };
 export type MailTransport = typeof fetch;
+type ClaimedJob = { id: string; kind: string; payload: string; attempts: number; event_key: string };
 const escapeHtml=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 export function renderEmail(subject:string, text:string) { const safe=escapeHtml(text).replaceAll('\n','<br>'); return { text:`Relay\n\n${subject}\n\n${text}`, html:`<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937"><p style="font-weight:bold">Relay</p><h1>${escapeHtml(subject)}</h1><p>${safe}</p><small>Sent by Relay.</small></body></html>` }; }
 
@@ -22,7 +23,7 @@ export async function providerSend(payload: MailPayload, eventKey: string, trans
     const response = await transport('https://api.resend.com/emails', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
       headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json', 'idempotency-key': eventKey },
-      body: JSON.stringify({ from: `Relay <${process.env.EMAIL_FROM}>`, to: [toAddress], subject: payload.subject, text: rendered.text, html: rendered.html, headers: { 'X-Relay-Loop': 'true' } }),
+      body: JSON.stringify({ from: `Relay <${process.env.EMAIL_FROM}>`, to: [toAddress], ...(payload.replyTo ? { reply_to: [payload.replyTo] } : {}), subject: payload.subject, text: rendered.text, html: rendered.html, headers: { 'X-Relay-Loop': 'true', ...(payload.messageId ? { 'Message-ID': payload.messageId } : {}) } }),
     });
     const result = await response.json().catch(() => ({})) as { id?: string; message?: string };
     return response.ok ? { status: 'sent', detail: 'Accepted by Resend', providerId: result.id } : { status: 'retry' as const, detail: result.message ?? `Resend returned ${response.status}` };
@@ -37,7 +38,7 @@ export async function runJobs(transport: MailTransport = fetch, companyId?: stri
     const [job] = await db.transaction(async (tx) => {
       const companyFilter = companyId ? sql`AND company_id = ${companyId}` : sql``;
       const claimed = await tx.execute(sql`UPDATE delivery_jobs SET status='processing', next_at=now()+interval '10 minutes' WHERE id=(SELECT id FROM delivery_jobs WHERE status IN ('pending','retry') AND next_at<=now() AND attempts<5 ${companyFilter} ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`);
-      return claimed as unknown as typeof deliveryJobs.$inferSelect[];
+      return claimed as unknown as ClaimedJob[];
     });
     if (!job) break;
     processed++;
@@ -48,7 +49,7 @@ export async function runJobs(transport: MailTransport = fetch, companyId?: stri
       }
       const payload = unseal(job.payload) as MailPayload;
       if (!payload || typeof (payload.toAddress??payload.email) !== 'string' || typeof payload.subject !== 'string' || typeof (payload.body??payload.text) !== 'string') throw new Error('Invalid mail job payload');
-      const result = await providerSend(payload, job.eventKey, transport); const attempts = job.attempts + (result.status === 'not_configured' || result.status === 'qa_blocked' ? 0 : 1);
+      const result = await providerSend(payload, job.event_key, transport); const attempts = job.attempts + (result.status === 'not_configured' || result.status === 'qa_blocked' ? 0 : 1);
       const status = result.status === 'retry' ? attempts >= 5 ? 'failed' : 'retry' : result.status;
       await db.transaction(async (tx) => {
         await tx.update(deliveryJobs).set({ status, attempts, lastError: status === 'sent' ? null : result.detail, providerId: 'providerId' in result ? result.providerId ?? null : null, nextAt: status === 'retry' ? new Date(Date.now() + Math.min(3_600_000, 60_000 * 2 ** attempts)) : new Date('9999-12-31T00:00:00Z') }).where(eq(deliveryJobs.id, job.id));

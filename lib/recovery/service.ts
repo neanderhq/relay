@@ -1,13 +1,17 @@
-import { createHash } from 'node:crypto';
-import { randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { TransactionSql } from 'postgres';
 import { and, eq, isNull } from 'drizzle-orm';
 import { getDb, getSql } from '../../db/client.ts';
 import { archivedTickets, attachmentBlobs, backupManifests, tickets } from '../../db/schema.ts';
+import { hashPassword } from '../auth/crypto.ts';
 import type { Role } from '../auth/authorization.ts';
 const staff = ['admin','it_manager'];
 export function assertRecoveryRole(role: Role) { if (!staff.includes(role)) throw new Error('Only administrators or IT managers may perform recovery actions'); }
-export function checksum(value: unknown) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
-export function verifyChecksum(manifest: unknown, expected: string) { return checksum(manifest) === expected; }
+function backupSigningKey() { const key=process.env.RELAY_BACKUP_SIGNING_KEY; if(!key||key.length<32)throw new Error('RELAY_BACKUP_SIGNING_KEY must be at least 32 characters'); return key; }
+export function signBackupManifest(manifest: unknown) { return createHmac('sha256',backupSigningKey()).update(JSON.stringify(manifest)).digest('hex'); }
+export function verifyBackupSignature(manifest: unknown, signature: string) { try { const expected=Buffer.from(signBackupManifest(manifest),'hex'); const received=Buffer.from(signature,'hex'); return received.length===expected.length&&timingSafeEqual(received,expected); } catch { return false; } }
+export const checksum=signBackupManifest;
+export const verifyChecksum=verifyBackupSignature;
 export async function archiveTicket(companyId:string, ticketId:string, actorUserId:string, actorRole:Role, reason:string) { assertRecoveryRole(actorRole); if (!reason?.trim()) throw new Error('Archive reason is required'); return getDb().transaction(async tx => { const ticket=(await tx.select().from(tickets).where(and(eq(tickets.id,ticketId),eq(tickets.companyId,companyId))))[0]; if(!ticket) throw new Error('Ticket not found'); const active=(await tx.select().from(archivedTickets).where(and(eq(archivedTickets.ticketId,ticketId),isNull(archivedTickets.restoredAt))))[0]; if(active) throw new Error('Ticket is already archived'); const [row]=await tx.insert(archivedTickets).values({companyId,ticketId,archivedBy:actorUserId,reason:reason.trim()}).returning(); return row; }); }
 export async function restoreTicket(companyId:string, ticketId:string, actorUserId:string, actorRole:Role) { assertRecoveryRole(actorRole); const [row]=await getDb().update(archivedTickets).set({restoredAt:new Date(),restoredBy:actorUserId}).where(and(eq(archivedTickets.companyId,companyId),eq(archivedTickets.ticketId,ticketId),isNull(archivedTickets.restoredAt))).returning(); if(!row) throw new Error('Active archive record not found'); return row; }
 export async function saveAttachmentBytes(attachmentId:string, content:Buffer) { if(content.length>25_000_000) throw new Error('Attachment exceeds 25 MB'); const sha256=createHash('sha256').update(content).digest('hex'); const [row]=await getDb().insert(attachmentBlobs).values({attachmentId,content:content.toString('base64'),sha256}).onConflictDoUpdate({target:attachmentBlobs.attachmentId,set:{content:content.toString('base64'),sha256}}).returning(); return row; }
@@ -25,6 +29,15 @@ const scopes: Record<string,string> = {
   knowledge_articles:'company_id=$1', mailbox_messages:'company_id=$1', outbound_emails:'company_id=$1', report_exports:'company_id=$1', archived_tickets:'company_id=$1', attachment_blobs:'attachment_id IN (SELECT a.id FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id WHERE t.company_id=$1)', ticket_satisfaction:'company_id=$1', backup_manifests:'company_id=$1', employee_imports:'company_id=$1', delivery_jobs:'company_id=$1', delivery_attempts:'job_id IN (SELECT id FROM delivery_jobs WHERE company_id=$1)', asset_imports:'company_id=$1', ticket_views:'company_id=$1',
 };
 const tableOrder = Object.keys(scopes).filter((t)=>t!=='companies');
+async function foreignKeyColumns(tx: TransactionSql) {
+  return await tx.unsafe(`SELECT source.relname AS table_name, source_col.attname AS column_name, target.relname AS referenced_table
+    FROM pg_constraint fk JOIN pg_class source ON source.oid=fk.conrelid
+    JOIN pg_namespace ns ON ns.oid=source.relnamespace
+    JOIN pg_class target ON target.oid=fk.confrelid
+    JOIN unnest(fk.conkey) WITH ORDINALITY AS key(attnum, position) ON true
+    JOIN pg_attribute source_col ON source_col.attrelid=source.oid AND source_col.attnum=key.attnum
+    WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string;referenced_table:string}>;
+}
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
@@ -34,41 +47,65 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
     const tables:Record<string, BackupRow[]> = {};
     for (const table of ['companies', ...tableOrder]) {
       const rows=await tx.unsafe(`SELECT to_jsonb(r) AS row FROM "${table}" r WHERE ${scopes[table]}`, [companyId]) as Array<{row:BackupRow}>;
-      tables[table]=rows.map((r)=>r.row);
+      tables[table]=rows.map((r)=>{
+        if(table==='users'){const safe={...r.row};delete safe.password_hash;return safe;}
+        if(table==='invitations'){const safe={...r.row};delete safe.token_hash;return safe;}
+        return r.row;
+      });
+    }
+    const foreignKeys=await foreignKeyColumns(tx);
+    const referencedUsers=new Set<string>();
+    for(const fk of foreignKeys.filter((item)=>item.referenced_table==='users')) for(const row of tables[fk.table_name]??[]) if(typeof row[fk.column_name]==='string') referencedUsers.add(row[fk.column_name] as string);
+    const memberUsers=new Set((tables.memberships??[]).map((row)=>row.user_id).filter((id):id is string=>typeof id==='string'));
+    for(const id of referencedUsers) if(!memberUsers.has(id)) {
+      const [user]=await tx.unsafe('SELECT to_jsonb(u) AS row FROM users u WHERE u.id=$1',[id]) as Array<{row:BackupRow}>;
+      if(user) { const safe={...user.row};delete safe.password_hash;tables.users.push(safe); }
     }
     const files=await tx.unsafe(`SELECT a.id,a.filename,b.content,b.sha256,octet_length(decode(b.content,'base64')) AS bytes FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1 ORDER BY a.id`,[companyId]) as Array<{id:string;filename:string;content:string;sha256:string;bytes:number}>;
     for(const file of files) if(createHash('sha256').update(Buffer.from(file.content,'base64')).digest('hex')!==file.sha256) throw new Error('Attachment integrity mismatch before backup');
     const manifest:RecoveryManifest={version:1,sourceCompanyId:companyId,createdAt:new Date().toISOString(),tables,files:files.map((f)=>({id:f.id,filename:f.filename,sha256:f.sha256,bytes:Number(f.bytes),content:f.content}))};
-    const checksumValue=checksum(manifest);
+    const checksumValue=signBackupManifest(manifest);
     await tx.unsafe('INSERT INTO people_audit(company_id,actor_user_id,action,details) VALUES($1,$2,$3,$4)',[companyId,actorUserId,'recovery.backup_created',JSON.stringify({checksum:checksumValue,tables:tableOrder.length})]);
     return {manifest,checksum:checksumValue};
   });
 }
 
-export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum:string}, actorUserId:string, role:Role) {
+export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum:string}, sourceCompanyId:string, actorUserId:string, role:Role) {
   if(role!=='admin')throw new Error('Only administrators may perform backup and restore');
   const {manifest}=backup;
-  if(!manifest||manifest.version!==1||!manifest.tables||!verifyChecksum(manifest,backup.checksum)) throw new Error('Backup checksum is invalid');
+  if(!manifest||manifest.version!==1||!manifest.tables||!verifyBackupSignature(manifest,backup.checksum)) throw new Error('Backup signature is invalid');
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(manifest.sourceCompanyId)||manifest.sourceCompanyId!==sourceCompanyId) throw new Error('Backup belongs to a different company');
+  if(!manifest.tables.companies?.some((row)=>row.id===manifest.sourceCompanyId)) throw new Error('Backup source company is missing');
   for(const file of manifest.files??[]){const bytes=Buffer.from(file.content,'base64');if(bytes.length!==file.bytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256)throw new Error('Attachment byte verification failed');}
   return getSql().begin(async(tx)=>{
     const mapping=new Map<string,string>();
     const companyId=randomUUID();mapping.set(manifest.sourceCompanyId,companyId);
-    for(const old of manifest.tables.users??[]){if(typeof old.email!=='string'||typeof old.id!=='string')continue;const existing=await tx.unsafe('SELECT id FROM users WHERE email=$1',[old.email]) as Array<{id:string}>;mapping.set(old.id,existing[0]?.id??randomUUID());}
+    for(const old of manifest.tables.users??[]){if(typeof old.email!=='string'||typeof old.id!=='string')throw new Error('Backup user identity is invalid');const existing=await tx.unsafe('SELECT id FROM users WHERE email=$1',[old.email]) as Array<{id:string}>;const id=existing[0]?.id??randomUUID();mapping.set(old.id,id);}
     for(const table of ['companies',...tableOrder]) for(const row of manifest.tables[table]??[]) if(typeof row.id==='string'&&!mapping.has(row.id))mapping.set(row.id,randomUUID());
+    const uuidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const foreignKeys=await foreignKeyColumns(tx);
+    for(const [table,rows] of Object.entries(manifest.tables)){
+      if(!scopes[table]&&table!=='companies')throw new Error(`Unsupported backup table ${table}`);
+      if(!Array.isArray(rows))throw new Error(`Invalid backup rows for ${table}`);
+      for(const row of rows) for(const fk of foreignKeys.filter((item)=>item.table_name===table)) { const value=row[fk.column_name]; if(value!==null&&value!==undefined&&(typeof value!=='string'||!uuidPattern.test(value)||!mapping.has(value))) throw new Error(`Backup contains an invalid or foreign UUID reference in ${table}.${fk.column_name}`); }
+    }
     let restoredCompany:BackupRow|undefined;
     for(const table of ['companies',...tableOrder]) for(const original of manifest.tables[table]??[]){
       if(table==='users'&&typeof original.email==='string'){const found=await tx.unsafe('SELECT id FROM users WHERE email=$1',[original.email]);if(found.length)continue;}
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
+      if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();}
+      if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
       if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;}
       if(table==='ticket_attachments')row.storage_key=`recovery/${companyId}/${String(row.id)}`;
       if(table==='delivery_jobs'){row.status='uncertain';row.last_error='Restored queue item requires review before delivery';}
       if(!Object.keys(row).length)continue;
+      for(const fk of foreignKeys.filter((item)=>item.table_name===table)) if(typeof row[fk.column_name]==='string'&&mapping.has(row[fk.column_name] as string)) row[fk.column_name]=mapping.get(row[fk.column_name] as string);
       const result=await tx.unsafe(`INSERT INTO "${table}" SELECT * FROM jsonb_populate_record(NULL::"${table}",$1::jsonb) RETURNING *`,[JSON.stringify(row)]) as BackupRow[];
       if(table==='companies')restoredCompany=result[0];
     }
     const restoredCounts:Record<string,number>={};
     for(const table of ['companies',...tableOrder]){
-      const rows=await tx.unsafe(`SELECT count(*)::int AS count FROM "${table}" WHERE ${scopes[table]}`,[companyId]) as Array<{count:number}>;
+      const rows=table==='users' ? await tx.unsafe('SELECT count(*)::int AS count FROM users WHERE id=ANY($1::uuid[])',[[...mapping.values()]]) as Array<{count:number}> : await tx.unsafe(`SELECT count(*)::int AS count FROM "${table}" WHERE ${scopes[table]}`,[companyId]) as Array<{count:number}>;
       restoredCounts[table]=rows[0]?.count??0;
       if(restoredCounts[table]!==manifest.tables[table]?.length)throw new Error(`Restore row count mismatch for ${table}`);
     }
