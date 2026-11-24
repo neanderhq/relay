@@ -1,5 +1,8 @@
 # Relay offer evidence matrix
 
+> Historical baseline only. Use [delivery-matrix.md](delivery-matrix.md) for
+> current test-backed status and [bug-sheet.md](bug-sheet.md) for findings.
+
 This matrix records the current state against the authoritative offer at
 `/Users/ibrahimghost/Desktop/Consegna-Sourabh/review-22nov/relay-scope.md`.
 Labels mean **Pass** (implemented and checked), **Partial** (some behavior is

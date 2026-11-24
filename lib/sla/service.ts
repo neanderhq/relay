@@ -148,7 +148,7 @@ export async function tickSla(now = new Date()) {
       const owner = asset.serviceId ? (await tx.select({ email: users.email }).from(assets).innerJoin(services, eq(services.id, assets.serviceId)).innerJoin(memberships, and(eq(memberships.companyId, asset.companyId), eq(memberships.userId, services.ownerId), eq(memberships.active, true))).innerJoin(users, and(eq(users.id, memberships.userId), eq(users.active, true))).where(eq(assets.id, asset.id)).limit(1))[0] : undefined;
       const recipient = owner ?? (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, asset.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1))[0];
       if (!recipient) continue;
-      await queueMail(tx, asset.companyId, 'asset_alert', `asset-alert:${asset.id}:${kind}:${date}`, { email: recipient.email, subject: `Asset ${kind} due soon`, text: `${asset.assetTag} ${kind} is due on ${date}.` });
+      await queueMail(tx, asset.companyId, 'asset_alert', `asset-alert:${asset.id}:${kind}:${date}`, { email: recipient.email, subject: `Asset ${kind} due soon`, text: `${asset.assetTag} ${kind} is due on ${date}.`, assetId: asset.id });
     }
     return { locked: true, tickets: candidates.length, reminders };
   });

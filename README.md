@@ -75,6 +75,11 @@ pnpm test:production
 CI runs `policy`, `app` and `production` on pull requests and main pushes. These
 cover types, lint, the health contract, repository policy, production build,
 container entrypoint and browser smoke tests. See [coverage](docs/testing.md).
+See [performance measurements](docs/performance.md) for the guarded synthetic
+pagination seed and local timing limits, and [recovery notes](docs/recovery.md)
+for account, draft-retention, and backup-recovery boundaries. The current
+[delivery matrix](docs/delivery-matrix.md) and [bug sheet](docs/bug-sheet.md)
+record checked requirements and unresolved product or platform evidence.
 Add tests for application behavior as it is implemented.
 
 ## Deployment and contributions

@@ -8,12 +8,23 @@ import { updatePerson } from '../lib/people/service.ts';
 import { createProblem, getProblem, linkProblemTicket, listProblems, updateProblem } from '../lib/problems/service.ts';
 import { createChange, approveChange, updateChange, listChanges } from '../lib/changes/service.ts';
 import { createTicket, updateTicket } from '../lib/tickets/service.ts';
+import { createSession } from '../lib/auth/service.ts';
+import { GET as getAssetRoute } from '../app/api/assets/[assetId]/route.ts';
+import { GET as getTicketRoute } from '../app/api/tickets/[ticketId]/route.ts';
 
 process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-characters';
 
 test('PostgreSQL custody conflicts, problem isolation and material change reapproval', async (t) => {
   const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
+  const tickWithLock = async () => { const deadline = Date.now() + 5000; while (Date.now() < deadline) { const result = await tickSla(); if (result.locked) return result; await new Promise((resolve) => setTimeout(resolve, 10)); } assert.fail('SLA tick remained locked by another integration fixture'); };
+  const otherManager = await addUser('it_manager', otherCompanyId);
+  const otherManagerSession = await createSession(otherManager.id);
   const [asset] = await createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Laptop' });
+  const crossCompanyAssetResponse = await getAssetRoute(new Request(`http://localhost/api/assets/${asset.id}?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }), { params: Promise.resolve({ assetId: asset.id }) });
+  assert.equal(crossCompanyAssetResponse.status, 404);
+  const crossCompanyTicket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Tenant boundary', description: 'Must stay in original company', impact: 3, urgency: 3 });
+  const crossCompanyTicketResponse = await getTicketRoute(new Request(`http://localhost/api/tickets/${crossCompanyTicket.id}?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }), { params: Promise.resolve({ ticketId: crossCompanyTicket.id }) });
+  assert.equal(crossCompanyTicketResponse.status, 404);
   await assert.rejects(() => createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Duplicate' }), /unique|duplicate/i);
   await transferAsset(companyId, userId, 'it_manager', asset.id, userId, null);
   await assert.rejects(() => transferAsset(companyId, userId, 'it_manager', asset.id, null, null), /custody changed/);
@@ -36,6 +47,12 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   const [foreignService] = await createService(otherCompanyId, 'it_manager', { name: 'Foreign service', description: 'Other company' });
   await assert.rejects(() => updateAsset(companyId, userId, 'it_manager', asset.id, { serviceId: foreignService.id }), /Service not found/);
   await assert.rejects(() => updateAsset(companyId, userId, 'it_manager', asset.id, { warrantyExpires: '2026-02-31' }), /valid YYYY-MM-DD/);
+  const [ownService] = await createService(companyId, 'it_manager', { name: 'Own service', description: 'Company service' });
+  const updatedAsset = await updateAsset(companyId, userId, 'it_manager', asset.id, { serviceId: ownService.id, warrantyExpires: '2027-03-01' });
+  assert.equal(updatedAsset.serviceId, ownService.id); assert.equal(updatedAsset.warrantyExpires, '2027-03-01');
+  const updatedDetails = (await getAsset(companyId, userId, 'it_manager', asset.id)).history.at(-1);
+  assert.equal(updatedDetails.action, 'updated'); assert.equal(updatedDetails.details.serviceId, ownService.id);
+  await assert.rejects(() => updateAsset(companyId, requesterId, 'requester', asset.id, { serviceId: ownService.id }), /Only IT staff/);
   const preview = await importAssets(companyId, userId, 'it_manager', { csv: 'assetTag,type,name\r\nCI-002,equipment,"Laptop, spare"', idempotencyKey: 'assets-ci-import' });
   assert.equal(preview.applied, false); assert.equal(preview.rows[0].errors.length, 0);
   await assert.rejects(() => importAssets(companyId, userId, 'it_manager', { csv: 'assetTag,type,name\nCI-002,equipment,Changed', idempotencyKey: 'assets-ci-import' }), /different CSV content/);
@@ -63,6 +80,11 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   const crossCompanyPreview = await importAssets(otherCompanyId, userId, 'it_manager', { csv: exported, idempotencyKey: 'assets-ci-cross-company' });
   const exportedRow = crossCompanyPreview.rows.find((row) => row.values.assetTag === exportSource[0].assetTag);
   assert.equal(exportedRow.errors.length, 0); assert.equal(exportedRow.values.status, 'in_repair'); assert.equal(exportedRow.values.warrantyExpires, '2027-01-31');
+  await importAssets(otherCompanyId, userId, 'it_manager', { csv: exported, idempotencyKey: 'assets-ci-cross-company', apply: true });
+  const importedExport = (await listAssets(otherCompanyId, userId, 'it_manager')).find((row) => row.assetTag === exportSource[0].assetTag);
+  assert.equal(importedExport.status, 'in_repair'); assert.equal(importedExport.warrantyExpires, '2027-01-31');
+  const assignedWithoutCustodian = await importAssets(companyId, userId, 'it_manager', { csv: 'assetTag,type,name,status\nCI-NOCUST,equipment,X,assigned', idempotencyKey: 'assets-ci-no-custodian' });
+  assert.match(assignedWithoutCustodian.rows[0].errors.join(' '), /Assigned assets require a custodian/);
   const foreignCustodian = await importAssets(companyId, userId, 'it_manager', { csv: `assetTag,type,name,status,custodianEmail\nCI-FOREIGN,equipment,Foreign,assigned,${transferTech.email}`, idempotencyKey: 'assets-ci-custodian-source' });
   assert.equal(foreignCustodian.rows[0].errors.length, 0); assert.equal(foreignCustodian.rows[0].values.custodianId, transferTech.id);
   const foreignCustodianInOtherCompany = await importAssets(otherCompanyId, userId, 'it_manager', { csv: `assetTag,type,name,status,custodianEmail\nCI-FOREIGN-B,equipment,Foreign,assigned,${transferTech.email}`, idempotencyKey: 'assets-ci-custodian-other' });
@@ -85,9 +107,9 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   const [alertAsset] = await createAsset(companyId, 'it_manager', { assetTag: 'CI-ALERT', type: 'equipment', name: 'Alert asset', serviceId: ownedService.id, warrantyExpires: tenDays });
   await createAsset(companyId, 'it_manager', { assetTag: 'CI-FUTURE', type: 'equipment', name: 'Future asset', warrantyExpires: sixtyDays });
   const [retiredAsset] = await createAsset(companyId, 'it_manager', { assetTag: 'CI-RETIRED', type: 'equipment', name: 'Retired asset', status: 'retired', warrantyExpires: tenDays });
-  await tickSla(); await tickSla();
+  await tickWithLock(); await tickWithLock();
   const alertJobs = await sql`select kind,event_key,payload from delivery_jobs where company_id=${companyId} and event_key like ${`asset-alert:${alertAsset.id}:%`}`;
-  assert.equal(alertJobs.length, 1); assert.equal(alertJobs[0].kind, 'asset_alert'); assert.equal(unseal(alertJobs[0].payload).email, serviceOwner.email);
+  assert.equal(alertJobs.length, 1); assert.equal(alertJobs[0].kind, 'asset_alert'); assert.equal(unseal(alertJobs[0].payload).email, serviceOwner.email); assert.equal(unseal(alertJobs[0].payload).assetId, alertAsset.id);
   assert.equal((await sql`select count(*)::int as n from delivery_jobs where company_id=${companyId} and event_key like ${`asset-alert:${retiredAsset.id}:%`}`)[0].n, 0);
   const [futureAsset] = await sql`select id from assets where company_id=${companyId} and asset_tag='CI-FUTURE'`;
   assert.equal((await sql`select count(*)::int as n from delivery_jobs where company_id=${companyId} and event_key like ${`asset-alert:${futureAsset.id}:%`}`)[0].n, 0);

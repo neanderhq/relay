@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
 import { requireDatabaseUrl } from './integration-support.mjs';
-process.env.RELAY_QUEUE_SECRET = 'isolated-auth-integration-test-queue-secret-32-characters';
+process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-characters';
 test('PostgreSQL identity schema is reachable for two-company fixtures', async () => {
   const databaseUrl = requireDatabaseUrl();
   const { default: postgres } = await import('postgres');

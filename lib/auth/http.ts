@@ -1,7 +1,14 @@
-import { cookies } from 'next/headers';
-
 export const SESSION_COOKIE = 'relay_session';
-export async function sessionToken() { return (await cookies()).get(SESSION_COOKIE)?.value; }
+export async function sessionToken(request?: Request) {
+  const cookieHeader = request?.headers.get('cookie');
+  if (cookieHeader !== null && cookieHeader !== undefined) {
+    const value = cookieHeader.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
+    if (!value) return undefined;
+    try { return decodeURIComponent(value); } catch { return undefined; }
+  }
+  const { cookies } = await import('next/headers');
+  return (await cookies()).get(SESSION_COOKIE)?.value;
+}
 export function setSessionCookie(response: Response, token: string) {
   response.headers.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=1209600${process.env.NODE_ENV === 'production' ? '; Secure' : ''}`);
 }

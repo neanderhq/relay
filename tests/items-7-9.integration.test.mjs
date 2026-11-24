@@ -39,13 +39,13 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const failed=await updateChange(companyId,userId,'admin',failedChange.id,{status:'failed',outcome:'Validation failed; restored previous release'});
   assert.equal(failed.status,'failed');assert.match(failed.outcome,/restored previous release/);
 
-  process.env.RELAY_QUEUE_SECRET='items-7-9-test-queue-secret-32-characters';
+  process.env.RELAY_QUEUE_SECRET='isolated-integration-test-queue-secret-32-characters';
   const old={key:process.env.RESEND_API_KEY,from:process.env.EMAIL_FROM,enabled:process.env.EMAIL_DISPATCH_ENABLED};
   try {
     process.env.RESEND_API_KEY='fake-key';process.env.EMAIL_FROM='relay@example.invalid';process.env.EMAIL_DISPATCH_ENABLED='1';
     await getDb().transaction(async(tx)=>queueMail(tx,companyId,'ticket_reply','jobs-once-test',{email:'safe@example.invalid',subject:'Test reply',text:'No private content'}));
     let delivered=0;const fake=async()=>{delivered++;return Response.json({id:'local-fake'});};
-    await Promise.all([runJobs(fake),runJobs(fake)]);
+    await Promise.all([runJobs(fake,companyId),runJobs(fake,companyId)]);
     assert.equal(delivered,1);
     assert.equal((await sql`select count(*)::int as n from delivery_attempts a join delivery_jobs j on j.id=a.job_id where j.event_key='jobs-once-test' and a.status='sent'`)[0].n,1);
   } finally { for(const [key,value] of Object.entries({RESEND_API_KEY:old.key,EMAIL_FROM:old.from,EMAIL_DISPATCH_ENABLED:old.enabled}))if(value===undefined)delete process.env[key];else process.env[key]=value; }

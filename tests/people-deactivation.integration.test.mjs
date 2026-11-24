@@ -4,6 +4,7 @@ import { fixture } from './integration-support.mjs';
 import { createSession, getSession } from '../lib/auth/service.ts';
 import { tokenDigest } from '../lib/auth/crypto.ts';
 import { updatePerson } from '../lib/people/service.ts';
+import { createArticle, listArticles } from '../lib/knowledge/service.ts';
 
 test('company deactivation preserves another company membership and its session', async (t) => {
   const { sql, companyId, otherCompanyId, userId, addUser } = await fixture(t);
@@ -23,6 +24,7 @@ test('company deactivation preserves another company membership and its session'
   assert.equal(sharedSession.revoked_at, null);
 
   const localOnly = await addUser('technician');
+  const [draft] = await createArticle(companyId, localOnly.id, 'technician', { title: 'Retained technician draft', body: 'Keep this draft after access is removed.', visibility: 'it_only' });
   const localToken = await createSession(localOnly.id);
   await updatePerson(companyId, userId, 'it_manager', localOnly.id, { active: false });
   assert.equal(await getSession(localToken, companyId), null);
@@ -30,4 +32,6 @@ test('company deactivation preserves another company membership and its session'
   const [localSession] = await sql`select revoked_at from sessions where user_id=${localOnly.id}`;
   assert.equal(localUser.active, false);
   assert.ok(localSession.revoked_at);
+  const retained = (await listArticles(companyId, 'it_manager', 'draft')).find((article) => article.id === draft.id);
+  assert.equal(retained.body, 'Keep this draft after access is removed.');
 });

@@ -29,13 +29,14 @@ export async function providerSend(payload: MailPayload, eventKey: string, trans
   } catch (error) { return { status: 'retry' as const, detail: error instanceof Error ? error.message : 'Provider request failed' }; }
 }
 
-export async function runJobs(transport: MailTransport = fetch) {
+export async function runJobs(transport: MailTransport = fetch, companyId?: string) {
   const db = getDb(); let delivered = 0; let processed = 0;
   // A claim is committed before the network call; a stale processing job is never resent automatically.
-  await db.update(deliveryJobs).set({ status: 'uncertain', lastError: 'Worker interrupted; reconcile with provider before any resend' }).where(and(eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} < now()`));
+  await db.update(deliveryJobs).set({ status: 'uncertain', lastError: 'Worker interrupted; reconcile with provider before any resend' }).where(and(eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} < now()`, companyId ? eq(deliveryJobs.companyId, companyId) : undefined));
   for (;;) {
     const [job] = await db.transaction(async (tx) => {
-      const claimed = await tx.execute(sql`UPDATE delivery_jobs SET status='processing', next_at=now()+interval '10 minutes' WHERE id=(SELECT id FROM delivery_jobs WHERE status IN ('pending','retry') AND next_at<=now() AND attempts<5 ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`);
+      const companyFilter = companyId ? sql`AND company_id = ${companyId}` : sql``;
+      const claimed = await tx.execute(sql`UPDATE delivery_jobs SET status='processing', next_at=now()+interval '10 minutes' WHERE id=(SELECT id FROM delivery_jobs WHERE status IN ('pending','retry') AND next_at<=now() AND attempts<5 ${companyFilter} ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`);
       return claimed as unknown as typeof deliveryJobs.$inferSelect[];
     });
     if (!job) break;
