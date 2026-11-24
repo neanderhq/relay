@@ -8,7 +8,7 @@ test('asset validation and CSV import reject unsafe or duplicate-shaped input', 
   assert.throws(() => validateAssetInput({ assetTag: '=BAD', type: 'equipment', name: 'Laptop' }), /unsafe/);
   assert.deepEqual(parseAssetCsv('assetTag,type,name\nLT-2,equipment,Desk'), [{ assetTag: 'LT-2', type: 'equipment', name: 'Desk' }]);
   assert.deepEqual(parseAssetCsv('assetTag,type,name\r\nLT-2,equipment,"Desk, floor 2"\r\nLT-3,equipment,"Desk\nwith shelf"'), [{ assetTag: 'LT-2', type: 'equipment', name: 'Desk, floor 2' }, { assetTag: 'LT-3', type: 'equipment', name: 'Desk\nwith shelf' }]);
-  assert.throws(() => parseAssetCsv('assetTag,type,name\nLT-2,equipment,=CMD'), /invalid/);
+  assert.throws(() => parseAssetCsv('assetTag,type,name\nLT-2,equipment,=CMD'), /formula-like/);
 });
 
 test('asset export uses BOM, CRLF, quoting and formula guards', async () => {
