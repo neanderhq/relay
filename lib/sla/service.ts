@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { assets, deliveryJobs, memberships, routingRules, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
+import { assets, memberships, routingRules, services, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { ForbiddenError } from '../validation.ts';
 import type { TicketPriority, TicketStatus } from '../tickets/service.ts';
@@ -143,9 +143,13 @@ export async function tickSla(now = new Date()) {
     }
     const inventory = await tx.select().from(assets);
     for (const asset of inventory) for (const [kind, value] of [['warranty', asset.warrantyExpires], ['renewal', asset.renewalDate]] as const) {
-      if (!value || new Date(`${String(value).slice(0, 10)}T00:00:00Z`) > now) continue;
-      const date = String(value).slice(0, 10);
-      await tx.insert(deliveryJobs).values({ companyId: asset.companyId, kind: `asset.${kind}`, eventKey: `asset:${asset.id}:${kind}:${date}`, payload: JSON.stringify({ assetId: asset.id, assetTag: asset.assetTag, kind, date }) }).onConflictDoNothing({ target: [deliveryJobs.companyId, deliveryJobs.eventKey] });
+      if (!value || ['retired', 'lost'].includes(asset.status)) continue;
+      const date = String(value).slice(0, 10); const due = new Date(`${date}T00:00:00Z`);
+      if (due.getTime() - now.getTime() > 30 * 86400000) continue;
+      const owner = asset.serviceId ? (await tx.select({ email: users.email }).from(assets).innerJoin(services, eq(services.id, assets.serviceId)).innerJoin(memberships, and(eq(memberships.companyId, asset.companyId), eq(memberships.userId, services.ownerId), eq(memberships.active, true))).innerJoin(users, and(eq(users.id, memberships.userId), eq(users.active, true))).where(eq(assets.id, asset.id)).limit(1))[0] : undefined;
+      const recipient = owner ?? (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, asset.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1))[0];
+      if (!recipient) continue;
+      await queueMail(tx, asset.companyId, 'asset_alert', `asset:${asset.id}:${kind}:${date}`, { email: recipient.email, subject: `Asset ${kind} due soon`, text: `${asset.assetTag} ${kind} is due on ${date}.` });
     }
     return { locked: true, tickets: candidates.length, reminders };
   });

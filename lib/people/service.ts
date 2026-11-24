@@ -1,10 +1,11 @@
-import { and, asc, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne, notInArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { assetHistory, assets, catalogRequests, departments, groups, memberships, peopleAudit, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
 import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
 import { reassignInactiveApprovalsInTransaction } from '../catalog/service.ts';
+import { assertCanWork } from '../tickets/access.ts';
 
 export type DirectoryResource = 'departments' | 'sites' | 'groups';
 const resourceTables = { departments, sites, groups } as const;
@@ -77,9 +78,10 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
       const replacementId = input.reassignTo ?? actorUserId;
       const [replacement] = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, replacementId), eq(memberships.active, true), eq(users.active, true)));
       if (!replacement || replacementId === targetUserId || !['admin', 'it_manager', 'technician'].includes(replacement.member.role)) throw new Error('Choose another active staff member for reassignment');
-      const assigned = await tx.select().from(tickets).where(and(eq(tickets.companyId, companyId), eq(tickets.assigneeId, targetUserId), ne(tickets.status, 'resolved'), ne(tickets.status, 'closed'), ne(tickets.status, 'cancelled'))).orderBy(asc(tickets.id)).for('update');
+      const assigned = await tx.select().from(tickets).where(and(eq(tickets.companyId, companyId), eq(tickets.assigneeId, targetUserId), notInArray(tickets.status, ['resolved', 'closed', 'cancelled']))).orderBy(asc(tickets.id)).for('update');
       for (const ticket of assigned) {
-        const [updated] = await tx.update(tickets).set({ assigneeId: replacementId, version: ticket.version + 1, updatedAt: now }).where(eq(tickets.id, ticket.id)).returning();
+        let assigneeId: string | null = replacementId; try { await assertCanWork(tx, companyId, replacementId, ticket.groupId); } catch { assigneeId = null; }
+        const [updated] = await tx.update(tickets).set({ assigneeId, version: ticket.version + 1, updatedAt: now }).where(eq(tickets.id, ticket.id)).returning();
         await recordTicketChange(tx, companyId, updated, ticket);
         await tx.insert(ticketAudit).values({ companyId, ticketId: ticket.id, actorUserId, action: 'ticket.deactivation_reassigned', details: { from: targetUserId, to: replacementId } });
       }
