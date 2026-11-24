@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { memberships, routingRules, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
+import { assets, deliveryJobs, memberships, routingRules, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { ForbiddenError } from '../validation.ts';
 import type { TicketPriority, TicketStatus } from '../tickets/service.ts';
@@ -32,8 +32,37 @@ export function businessSecondsBetween(start: Date, end: Date, options: { timezo
   return Math.floor(seconds);
 }
 
+// Work in exact local-date windows and convert each boundary independently. This
+// preserves the actual 23/25-hour DST day while counting only configured minutes.
+function localDateAdd(value: string, days: number) { const [y, m, d] = value.split('-').map(Number); const date = new Date(Date.UTC(y, m - 1, d + days)); return date.toISOString().slice(0, 10); }
+function localDateAt(instant: Date, timezone: string) { return localParts(instant, timezone).date; }
+function localBoundaryToUtc(date: string, minute: number, timezone: string) {
+  const [year, month, day] = date.split('-').map(Number); const target = Date.UTC(year, month - 1, day, Math.floor(minute / 60), minute % 60);
+  let candidate = target;
+  for (let i = 0; i < 4; i++) {
+    const parts = localParts(new Date(candidate), timezone); const [py, pm, pd] = parts.date.split('-').map(Number);
+    const represented = Date.UTC(py, pm - 1, pd, Math.floor(parts.minute / 60), parts.minute % 60);
+    const delta = target - represented; if (!delta) break; candidate += delta;
+  }
+  return new Date(candidate);
+}
+export function businessMinutesBetween(from: Date, to: Date, policy: { timezone: string; workingHours: WorkingHours; holidays?: string[] }) {
+  if (to <= from) return 0;
+  let date = localDateAt(from, policy.timezone); const last = localDateAt(to, policy.timezone); let milliseconds = 0;
+  while (date <= last) {
+    const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+    if (!(policy.holidays ?? []).includes(date)) for (const window of policy.workingHours[String(weekday)] ?? []) {
+      const [sh, sm] = window.start.split(':').map(Number); const [eh, em] = window.end.split(':').map(Number);
+      const start = localBoundaryToUtc(date, sh * 60 + sm, policy.timezone); const end = localBoundaryToUtc(date, eh * 60 + em, policy.timezone);
+      milliseconds += Math.max(0, Math.min(to.getTime(), end.getTime()) - Math.max(from.getTime(), start.getTime()));
+    }
+    if (date === last) break; date = localDateAdd(date, 1);
+  }
+  return Math.floor(milliseconds / 60_000);
+}
+
 export function calculateSlaProgress(input: { openedAt: Date; now: Date; lastCalculatedAt: Date; status: TicketStatus; firstResponseAt?: Date | null; firstResponseElapsedSeconds: number; resolutionElapsedSeconds: number; timezone: string; workingHours: WorkingHours; holidays?: string[]; allowedPauseStatuses: string[] }) {
-  const paused = input.allowedPauseStatuses.includes(input.status); const increment = businessSecondsBetween(input.lastCalculatedAt, input.now, { timezone: input.timezone, workingHours: input.workingHours, holidays: input.holidays, paused });
+  const paused = input.allowedPauseStatuses.includes(input.status) || stoppedStatuses.includes(input.status); const increment = businessSecondsBetween(input.lastCalculatedAt, input.now, { timezone: input.timezone, workingHours: input.workingHours, holidays: input.holidays, paused });
   return { firstResponseElapsedSeconds: input.firstResponseAt ? input.firstResponseElapsedSeconds : input.firstResponseElapsedSeconds + increment, resolutionElapsedSeconds: input.resolutionElapsedSeconds + increment, paused, increment };
 }
 
@@ -57,7 +86,9 @@ async function accrue(tx: DatabaseExecutor, companyId: string, snapshot: typeof 
   const workingHours = policy.workingHours as WorkingHours; const pauseStatuses = policy.allowedPauseStatuses ?? [];
   const progress = calculateSlaProgress({ openedAt, now, lastCalculatedAt: snapshot.lastCalculatedAt, status, firstResponseAt: snapshot.firstResponseAt, firstResponseElapsedSeconds: snapshot.firstResponseElapsedSeconds, resolutionElapsedSeconds: snapshot.resolutionElapsedSeconds, timezone: policy.timezone, workingHours, holidays, allowedPauseStatuses: [...pauseStatuses, ...stoppedStatuses] });
   const pausedSeconds = pauseStatuses.includes(status) ? businessSecondsBetween(snapshot.lastCalculatedAt, now, { timezone: policy.timezone, workingHours, holidays }) : 0;
-  return { policy, patch: { firstResponseElapsedSeconds: progress.firstResponseElapsedSeconds, resolutionElapsedSeconds: progress.resolutionElapsedSeconds, accumulatedPausedSeconds: snapshot.accumulatedPausedSeconds + pausedSeconds, responseBreached: snapshot.responseBreached || progress.firstResponseElapsedSeconds > snapshot.firstResponseTargetSeconds, resolutionBreached: snapshot.resolutionBreached || progress.resolutionElapsedSeconds > snapshot.resolutionTargetSeconds, lastCalculatedAt: now, updatedAt: now } };
+  const responseBreached = snapshot.responseBreached || progress.firstResponseElapsedSeconds >= snapshot.firstResponseTargetSeconds;
+  const resolutionBreached = snapshot.resolutionBreached || progress.resolutionElapsedSeconds >= snapshot.resolutionTargetSeconds;
+  return { policy, patch: { firstResponseElapsedSeconds: progress.firstResponseElapsedSeconds, resolutionElapsedSeconds: progress.resolutionElapsedSeconds, accumulatedPausedSeconds: snapshot.accumulatedPausedSeconds + pausedSeconds, paused: pauseStatuses.includes(status), responseBreached, resolutionBreached, responseBreachedAt: snapshot.responseBreachedAt ?? (responseBreached ? now : null), resolutionBreachedAt: snapshot.resolutionBreachedAt ?? (resolutionBreached ? now : null), lastCalculatedAt: now, updatedAt: now } };
 }
 
 export async function recordTicketChange(tx: DatabaseExecutor, companyId: string, ticket: typeof tickets.$inferSelect, previous: typeof tickets.$inferSelect | null) {
@@ -66,7 +97,8 @@ export async function recordTicketChange(tx: DatabaseExecutor, companyId: string
   const accrued = await accrue(tx, companyId, snapshot, ticket.createdAt, previous?.status ?? ticket.status, new Date()); if (!accrued) return snapshot;
   const target = (accrued.policy.targets as SlaTargets)[ticket.priority as TicketPriority] ?? defaultTargets[ticket.priority as TicketPriority];
   const patch: Partial<typeof ticketSlaSnapshots.$inferInsert> = { ...accrued.patch, priority: ticket.priority, firstResponseTargetSeconds: target.firstResponseSeconds, resolutionTargetSeconds: target.resolutionSeconds };
-  if (previous && previous.status !== 'reopened' && ticket.status === 'reopened') patch.reopenCount = snapshot.reopenCount + 1;
+  if (previous && ['resolved', 'closed'].includes(previous.status) && ticket.status === 'reopened') { patch.reopenCount = snapshot.reopenCount + 1; patch.cycle = snapshot.cycle + 1; patch.resolvedAt = null; }
+  else if (['resolved', 'closed'].includes(ticket.status) && !snapshot.resolvedAt) patch.resolvedAt = new Date();
   const [updated] = await tx.update(ticketSlaSnapshots).set(patch).where(eq(ticketSlaSnapshots.id, snapshot.id)).returning(); return updated;
 }
 
@@ -75,6 +107,35 @@ export async function recordHumanResponse(tx: DatabaseExecutor, companyId: strin
   if (!snapshot || snapshot.firstResponseAt) return snapshot;
   const ticket = await ticketFor(tx, companyId, ticketId); const accrued = await accrue(tx, companyId, snapshot, ticket.createdAt, ticket.status, at);
   const [updated] = await tx.update(ticketSlaSnapshots).set({ ...(accrued?.patch ?? {}), firstResponseAt: at, updatedAt: at }).where(and(eq(ticketSlaSnapshots.id, snapshot.id), isNull(ticketSlaSnapshots.firstResponseAt))).returning(); return updated ?? snapshot;
+}
+
+export async function tickSla(now = new Date()) {
+  return getDb().transaction(async (tx) => {
+    const lock = await tx.execute(sql`select pg_try_advisory_xact_lock(hashtext('relay-sla-tick')) as locked`);
+    if (!(lock as unknown as Array<{ locked: boolean }>)[0]?.locked) return { locked: false, tickets: 0, reminders: 0 };
+    const rows = await tx.select({ ticket: tickets, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).orderBy(asc(tickets.createdAt)); let reminders = 0;
+    for (const row of rows) {
+      const snapshot = await lockedSnapshot(tx, row.ticket.companyId, row.ticket.id); if (!snapshot) continue;
+      const accrued = await accrue(tx, row.ticket.companyId, snapshot, row.ticket.createdAt, row.ticket.status, now); if (!accrued) continue;
+      const [updated] = await tx.update(ticketSlaSnapshots).set({ ...accrued.patch, resolvedAt: ['resolved','closed','cancelled'].includes(row.ticket.status) ? snapshot.resolvedAt ?? now : row.ticket.status === 'reopened' ? null : snapshot.resolvedAt }).where(eq(ticketSlaSnapshots.id, snapshot.id)).returning();
+      const clocks = [
+        { name: 'response', elapsed: updated.firstResponseElapsedSeconds, target: updated.firstResponseTargetSeconds, stopped: Boolean(updated.firstResponseAt) },
+        { name: 'resolution', elapsed: updated.resolutionElapsedSeconds, target: updated.resolutionTargetSeconds, stopped: Boolean(updated.resolvedAt) },
+      ];
+      for (const clock of clocks) if (clock.target > 0) for (const threshold of [75, 100]) if (clock.elapsed * 100 >= clock.target * threshold) {
+        const eventKey = `sla:${row.ticket.id}:${clock.name}:${threshold}:${updated.cycle}`;
+        const inserted = await tx.insert(slaEvents).values({ companyId: row.ticket.companyId, ticketId: row.ticket.id, snapshotId: updated.id, eventType: `sla.${clock.name}.${threshold}`, dueAt: now, eventKey, details: { threshold, cycle: updated.cycle, elapsedSeconds: clock.elapsed, targetSeconds: clock.target } }).onConflictDoNothing({ target: [slaEvents.companyId, slaEvents.eventKey] }).returning();
+        reminders += inserted.length;
+      }
+    }
+    const inventory = await tx.select().from(assets);
+    for (const asset of inventory) for (const [kind, value] of [['warranty', asset.warrantyExpires], ['renewal', asset.renewalDate]] as const) {
+      if (!value || new Date(`${String(value).slice(0, 10)}T00:00:00Z`) > now) continue;
+      const date = String(value).slice(0, 10);
+      await tx.insert(deliveryJobs).values({ companyId: asset.companyId, kind: `asset.${kind}`, eventKey: `asset:${asset.id}:${kind}:${date}`, payload: JSON.stringify({ assetId: asset.id, assetTag: asset.assetTag, kind, date }) }).onConflictDoNothing({ target: [deliveryJobs.companyId, deliveryJobs.eventKey] });
+    }
+    return { locked: true, tickets: rows.length, reminders };
+  });
 }
 
 function validatePolicyInput(input: { timezone: string; targets: SlaTargets; workingHours: WorkingHours }) {

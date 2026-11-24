@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { businessSecondsBetween, calculateSlaProgress, defaultWorkingHours, isWorkingMinute } from '../lib/sla/service.ts';
+import { businessMinutesBetween, businessSecondsBetween, calculateSlaProgress, defaultWorkingHours, isWorkingMinute } from '../lib/sla/service.ts';
 
 test('business time excludes weekends and configured holidays', () => {
   const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };
@@ -21,4 +21,10 @@ test('response clock stops after a human response while resolution keeps elapsed
   const progress = calculateSlaProgress({ openedAt: new Date('2026-11-23T09:00:00Z'), now: new Date('2026-11-23T11:00:00Z'), lastCalculatedAt: new Date('2026-11-23T09:00:00Z'), status: 'open', firstResponseAt: new Date('2026-11-23T10:00:00Z'), firstResponseElapsedSeconds: 3600, resolutionElapsedSeconds: 0, timezone: 'UTC', workingHours: hours, allowedPauseStatuses: ['pending'] });
   assert.equal(progress.firstResponseElapsedSeconds, 3600);
   assert.equal(progress.resolutionElapsedSeconds, 7200);
+});
+
+test('business minute windows use local dates across DST and skip configured holidays', () => {
+  const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };
+  assert.equal(businessMinutesBetween(new Date('2026-10-23T15:00:00Z'), new Date('2026-10-26T16:00:00Z'), { timezone: 'Europe/Rome', workingHours: hours }), 480);
+  assert.equal(businessMinutesBetween(new Date('2026-10-23T15:00:00Z'), new Date('2026-10-26T16:00:00Z'), { timezone: 'Europe/Rome', workingHours: hours, holidays: ['2026-10-26'] }), 0);
 });

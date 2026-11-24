@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './integration-support.mjs';
-import { createAsset, transferAsset, listAssets } from '../lib/assets/service.ts';
-import { createProblem, linkProblemTicket, listProblems } from '../lib/problems/service.ts';
+import { createAsset, importAssets, transferAsset, listAssets } from '../lib/assets/service.ts';
+import { createProblem, getProblem, linkProblemTicket, listProblems } from '../lib/problems/service.ts';
 import { createChange, approveChange, updateChange, listChanges } from '../lib/changes/service.ts';
 import { createTicket } from '../lib/tickets/service.ts';
 
@@ -15,12 +15,18 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   await transferAsset(companyId, userId, 'it_manager', asset.id, null, userId);
   const history = await sql`select * from asset_history where asset_id = ${asset.id}`;
   assert.equal(history.length, 2);
-  assert.deepEqual(new Set(history.map((row) => row.action)), new Set(['asset.assigned', 'asset.returned']));
+  assert.deepEqual(new Set(history.map((row) => row.action)), new Set(['assign', 'return']));
+  const preview = await importAssets(companyId, userId, 'it_manager', { csv: 'assetTag,type,name\r\nCI-002,equipment,"Laptop, spare"', idempotencyKey: 'assets-ci-import' });
+  assert.equal(preview.applied, false); assert.equal(preview.rows[0].errors.length, 0);
+  const applied = await importAssets(companyId, userId, 'it_manager', { csv: 'assetTag,type,name\r\nCI-002,equipment,"Laptop, spare"', idempotencyKey: 'assets-ci-import', apply: true });
+  assert.equal(applied.applied, true);
+  assert.equal((await importAssets(companyId, userId, 'it_manager', { csv: 'assetTag,type,name\r\nCI-002,equipment,"Laptop, spare"', idempotencyKey: 'assets-ci-import', apply: true })).applied, true);
   assert.equal((await listAssets(otherCompanyId, userId, 'it_manager')).length, 0);
   const ticket = await createTicket(companyId, userId, 'it_manager', { type: 'incident', subject: 'Offline printer', description: 'Cannot print', impact: 2, urgency: 2 });
   const problem = await createProblem(companyId, userId, 'it_manager', { number: 'PR-CI', title: 'Printer fault', description: 'Recurring issue' });
   const link = await linkProblemTicket(companyId, userId, 'it_manager', problem.id, ticket.id);
   assert.equal(link.problemId, problem.id);
+  assert.equal((await getProblem(companyId, userId, 'it_manager', problem.id)).tickets.length, 1);
   assert.equal((await linkProblemTicket(companyId, userId, 'it_manager', problem.id, ticket.id)).ticketId, ticket.id);
   await assert.rejects(() => linkProblemTicket(otherCompanyId, userId, 'it_manager', problem.id, ticket.id), /Problem not found/);
   assert.equal((await listProblems(otherCompanyId, 'it_manager')).length, 0);
