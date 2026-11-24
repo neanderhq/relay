@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { assetHistory, assetImports, assets, deliveryJobs, memberships, services, sites, users } from '../../db/schema.ts';
+import { assetHistory, assetImports, assets, memberships, services, sites, users } from '../../db/schema.ts';
 import { ConflictError, enumValue, ForbiddenError, optionalRecord, optionalString } from '../validation.ts';
 import type { Role } from '../auth/authorization.ts';
 
@@ -66,16 +66,5 @@ export async function importAssets(companyId: string, actorUserId: string, actor
       const [applied] = await tx.update(assetImports).set({ appliedAt: new Date() }).where(eq(assetImports.id, batch.id)).returning(); batch = applied;
     }
     return { importId: batch.id, applied: Boolean(batch.appliedAt), rows: batch.rows };
-  });
-}
-export async function enqueueAssetAlerts(companyId: string, now = new Date()) {
-  return getDb().transaction(async (tx) => {
-    const due = await tx.select().from(assets).where(and(eq(assets.companyId, companyId)));
-    let queued = 0;
-    for (const asset of due) for (const [kind, value] of [['warranty', asset.warrantyExpires], ['renewal', asset.renewalDate]] as const) {
-      if (!value) continue; const date = String(value).slice(0, 10); const dueDate = new Date(`${date}T00:00:00Z`); if (dueDate > now) continue;
-      const inserted = await tx.insert(deliveryJobs).values({ companyId, kind: `asset.${kind}`, eventKey: `asset:${asset.id}:${kind}:${date}`, payload: JSON.stringify({ assetId: asset.id, assetTag: asset.assetTag, kind, date }) }).onConflictDoNothing({ target: [deliveryJobs.companyId, deliveryJobs.eventKey] }).returning(); queued += inserted.length;
-    }
-    return queued;
   });
 }

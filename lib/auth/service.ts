@@ -3,6 +3,7 @@ import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, hashPassword, newOpaqueToken, tokenDigest, verifyPassword } from './crypto.ts';
 import { safeUser, type Role } from './authorization.ts';
+import { publicOrigin, queueMail } from '../jobs/queue.ts';
 
 const SESSION_DAYS = 14;
 const TOKEN_HOURS = 2;
@@ -42,7 +43,11 @@ export async function requestRecovery(email: string) {
   const user = (await getDb().select().from(users).where(eq(users.email, normalizedEmail(email))))[0];
   if (!user || !user.active) return null;
   const token = newOpaqueToken();
-  await getDb().insert(recoveryTokens).values({ userId: user.id, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) });
+  await getDb().transaction(async (tx) => {
+    const [recovery] = await tx.insert(recoveryTokens).values({ userId: user.id, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) }).returning();
+    const member = (await tx.select().from(memberships).where(and(eq(memberships.userId,user.id),eq(memberships.active,true))).limit(1))[0];
+    if(member) await queueMail(tx,member.companyId,'password_reset',`password-reset:${recovery.id}`,{email:user.email,subject:'Reset your Relay password',text:`Reset your password: ${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,recoveryId:recovery.id});
+  });
   return token;
 }
 

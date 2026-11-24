@@ -4,6 +4,7 @@ import { assets, deliveryJobs, memberships, routingRules, slaEvents, slaHolidays
 import type { Role } from '../auth/authorization.ts';
 import { ForbiddenError } from '../validation.ts';
 import type { TicketPriority, TicketStatus } from '../tickets/service.ts';
+import { queueMail } from '../jobs/queue.ts';
 
 export type TimeWindow = { start: string; end: string };
 export type WorkingHours = Record<string, TimeWindow[]>;
@@ -126,6 +127,7 @@ export async function tickSla(now = new Date()) {
         const eventKey = `sla:${row.ticket.id}:${clock.name}:${threshold}:${updated.cycle}`;
         const inserted = await tx.insert(slaEvents).values({ companyId: row.ticket.companyId, ticketId: row.ticket.id, snapshotId: updated.id, eventType: `sla.${clock.name}.${threshold}`, dueAt: now, eventKey, details: { threshold, cycle: updated.cycle, elapsedSeconds: clock.elapsed, targetSeconds: clock.target } }).onConflictDoNothing({ target: [slaEvents.companyId, slaEvents.eventKey] }).returning();
         reminders += inserted.length;
+        if(inserted.length){const recipient=(await tx.select({email:users.email}).from(users).where(eq(users.id,row.ticket.requesterId)))[0];if(recipient)await queueMail(tx,row.ticket.companyId,'sla_reminder',eventKey,{email:recipient.email,subject:`Relay ${clock.name} SLA reminder`,text:`Ticket ${row.ticket.id} has reached the ${threshold}% ${clock.name} service target.`});}
       }
     }
     const inventory = await tx.select().from(assets);
