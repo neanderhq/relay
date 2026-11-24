@@ -6,7 +6,8 @@ export async function POST(request: Request) {
   if (!validRecoverySecret(request.headers.get('authorization'), process.env.RELAY_RECOVERY_SECRET)) return Response.json({ error: 'Unauthorized' }, { status: 401 });
   const body = await jsonBody(request);
   if (!body || !text(body.companyId)) return Response.json({ error: 'companyId is required' }, { status: 400 });
-  await requestBreakGlassRecovery(text(body.companyId));
+  const requested = await requestBreakGlassRecovery(text(body.companyId));
+  if (!requested) return Response.json({ error: 'No recoverable owner email is configured for this company' }, { status: 404 });
   return Response.json({ ok: true }, { status: 202 });
 }
 

@@ -13,6 +13,8 @@ try {
   await waitReady(origin);
   const response=await fetch(origin+'/api/health');assert.deepEqual(await response.json(),{status:'ok'});
   assert.equal((await fetch(origin+'/invitations/accept?token=x')).status,200);
+  assert.equal((await fetch(origin+'/forgot-password')).status,200);
+  assert.equal((await fetch(origin+'/reset?token=smoke')).status,200);
   assert.equal((await fetch(origin+'/api/missing')).status,404);
   browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];
   page.on('pageerror',e=>errors.push(e.message));

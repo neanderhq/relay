@@ -24,6 +24,7 @@ export default async function Home() {
       <div className="identity" aria-label="Current authentication state"><span className={`statusDot ${current ? 'signedIn' : ''}`} />{current ? <><strong>{current.publicUser.name}</strong><span>{current.publicUser.role.replace('_', ' ')} · signed in</span></> : <><strong>Guest preview</strong><span>Sign in to access company data</span></>}</div>
     </header>
     <section className="moduleGrid" aria-label="Relay modules">{modules.map(([name, description, ready]) => <article className={`moduleCard ${ready ? 'ready' : 'planned'}`} key={name}><div className="moduleTop"><h2>{name}</h2><span>{ready ? 'Available' : 'Planned'}</span></div><p>{description}</p>{name === 'Tickets' && <Link href="/tickets">Open ticket workspace →</Link>}{name === 'Catalog' && <Link href="/catalog">Open service catalog →</Link>}{name === 'SLAs' && <Link href="/settings/sla">Configure SLA policies →</Link>}{name === 'Assets' && <Link href="/assets">Open asset register →</Link>}{name === 'Problems' && <Link href="/problems">Open problem register →</Link>}{name === 'Changes' && <Link href="/changes">Open change register →</Link>}{name === 'People' && <Link href="/people">Manage people →</Link>}</article>)}</section>
+    {current?.membership.role === 'admin' && <p><Link href="/settings/recovery">Manage administrator recovery email →</Link></p>}
     <footer><span>Relay</span><span>Private workspace · company-scoped access</span></footer>
   </main>;
 }

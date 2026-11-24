@@ -1,4 +1,4 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { getDb } from '../../../../db/client.ts';
 import { companies, peopleAudit } from '../../../../db/schema.ts';
 import { jsonBody, sessionToken, text } from '../../../../lib/auth/http.ts';
@@ -12,10 +12,19 @@ export async function POST(request: Request) {
   const email = text(body?.ownerEmail).trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: 'A valid owner email is required' }, { status: 400 });
   const db = getDb();
-  const [company] = await db.update(companies).set({ ownerEmail: email }).where(and(eq(companies.id, companyId!), isNull(companies.ownerEmail))).returning({ id: companies.id });
-  if (!company) return Response.json({ error: 'Owner email is already recorded or company was not found' }, { status: 409 });
-  await db.insert(peopleAudit).values({ companyId: company.id, actorUserId: session.user.id, action: 'recovery.owner_email_recorded', details: { email } });
+  const [company] = await db.update(companies).set({ ownerEmail: email }).where(eq(companies.id, companyId!)).returning({ id: companies.id });
+  if (!company) return Response.json({ error: 'Company was not found' }, { status: 404 });
+  await db.insert(peopleAudit).values({ companyId: company.id, actorUserId: session.user.id, action: 'recovery.owner_email_updated', details: { email } });
   return Response.json({ ok: true });
+}
+
+export async function GET(request: Request) {
+  const companyId = new URL(request.url).searchParams.get('companyId');
+  const session = companyId && await getSession(await sessionToken(request), companyId);
+  if (!session || session.membership.role !== 'admin') return Response.json({ error: 'Unauthorized' }, { status: 403 });
+  const [company] = await getDb().select({ ownerEmail: companies.ownerEmail }).from(companies).where(eq(companies.id, companyId!));
+  if (!company) return Response.json({ error: 'Company was not found' }, { status: 404 });
+  return Response.json({ ownerEmail: company.ownerEmail });
 }
 
 export const dynamic = 'force-dynamic';

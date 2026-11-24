@@ -3,7 +3,7 @@ import { getSession } from '../../../lib/auth/service.ts';
 import { createTicket, type TicketType } from '../../../lib/tickets/service.ts';
 
 import { queryTickets } from '../../../lib/tickets/queries.ts';
-async function context(request: Request) { const companyId = new URL(request.url).searchParams.get('companyId'); if (!companyId) return null; const current = await getSession(await sessionToken(), companyId); return current ? { companyId, current } : null; }
+async function context(request: Request) { const companyId = new URL(request.url).searchParams.get('companyId'); if (!companyId) return null; const current = await getSession(await sessionToken(request), companyId); return current ? { companyId, current } : null; }
 export async function GET(request: Request) {
   const c = await context(request); if (!c) return Response.json({ error: 'Unauthorized' }, { status: 401 });
   const p = new URL(request.url).searchParams;

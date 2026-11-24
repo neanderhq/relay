@@ -16,6 +16,7 @@ import { createProblem } from '../lib/problems/service.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
 import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
 import { POST as recordOwnerRoute } from '../app/api/recovery/owner/route.ts';
+import { GET as getOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { getDb } from '../db/client.ts';
 
 test('items 7–9 emergency change, independent knowledge review, durable mail, and isolated restore', async (t) => {
@@ -49,16 +50,27 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   assert.equal(failed.status,'failed');assert.match(failed.outcome,/restored previous release/);
   process.env.RELAY_RECOVERY_SECRET='isolated-break-glass-secret-for-integration-tests';
   process.env.RELAY_PUBLIC_URL='https://relay.example.invalid';
+  const missingOwner=await breakGlassRoute(new Request('http://localhost/api/auth/recovery/break-glass',{method:'POST',headers:{authorization:`Bearer ${process.env.RELAY_RECOVERY_SECRET}`,'content-type':'application/json'},body:JSON.stringify({companyId})}));
+  assert.equal(missingOwner.status,404);assert.equal((await missingOwner.json()).error,'No recoverable owner email is configured for this company');
   const ownerSession=await createSession(userId);
   const ownerEmail=(await sql`select email from users where id=${userId}`)[0].email;
+  const configuredOwner=await recordOwnerRoute(new Request(`http://localhost/api/recovery/owner?companyId=${companyId}`,{method:'POST',headers:{cookie:`relay_session=${encodeURIComponent(ownerSession)}`,'content-type':'application/json'},body:JSON.stringify({ownerEmail:'temporary-owner@example.test'})}));
+  assert.equal(configuredOwner.status,200);
   const recordedOwner=await recordOwnerRoute(new Request(`http://localhost/api/recovery/owner?companyId=${companyId}`,{method:'POST',headers:{cookie:`relay_session=${encodeURIComponent(ownerSession)}`,'content-type':'application/json'},body:JSON.stringify({ownerEmail})}));
   assert.equal(recordedOwner.status,200);
-  await sql`update memberships set active=false where company_id=${companyId} and role='admin'`;
+  const ownerSettings=await getOwnerRoute(new Request(`http://localhost/api/recovery/owner?companyId=${companyId}`,{headers:{cookie:`relay_session=${encodeURIComponent(ownerSession)}`}}));
+  assert.equal((await ownerSettings.json()).ownerEmail,ownerEmail);
+  assert.equal((await sql`select count(*)::int as n from people_audit where company_id=${companyId} and action='recovery.owner_email_updated'`)[0].n,2);
+  await sql`update users set active=false where id=${userId}`;
+  await sql`update memberships set active=false, role='requester' where company_id=${companyId} and user_id=${userId}`;
   const breakGlass=await breakGlassRoute(new Request('http://localhost/api/auth/recovery/break-glass',{method:'POST',headers:{authorization:`Bearer ${process.env.RELAY_RECOVERY_SECRET}`,'content-type':'application/json'},body:JSON.stringify({companyId})}));
   assert.equal(breakGlass.status,202);
+  assert.deepEqual((await sql`select active from users where id=${userId}`)[0].active,false);
+  assert.deepEqual((await sql`select active,role from memberships where company_id=${companyId} and user_id=${userId}`)[0],{active:false,role:'requester'});
   const [recoveryJob]=await sql`select payload from delivery_jobs where company_id=${companyId} and event_key like 'break-glass:%' order by created_at desc limit 1`;
   const resetToken=new URL(unseal(recoveryJob.payload).text.match(/https:\/\/[^\s]+/)[0]).searchParams.get('token');
   assert.equal(await resetPassword(resetToken,'NewSafePass123!'),true);
+  assert.deepEqual((await sql`select users.active as user_active,memberships.active as membership_active,memberships.role from users join memberships on memberships.user_id=users.id where users.id=${userId} and memberships.company_id=${companyId}`)[0],{user_active:true,membership_active:true,role:'admin'});
   assert.equal(await resetPassword(resetToken,'AnotherSafePass123!'),false);
   assert.equal((await sql`select count(*)::int as n from people_audit where company_id=${companyId} and action='recovery.break_glass_requested'`)[0].n,1);
 

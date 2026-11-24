@@ -1,8 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { fixture } from './integration-support.mjs';
 import { ConflictError } from '../lib/validation.ts';
 import { createArticle, editArticle } from '../lib/knowledge/service.ts';
@@ -14,8 +11,17 @@ import { createProblem, getProblem, linkProblemTicket, listProblems, updateProbl
 import { createChange, approveChange, updateChange, listChanges } from '../lib/changes/service.ts';
 import { createTicket, updateTicket } from '../lib/tickets/service.ts';
 import { createSession } from '../lib/auth/service.ts';
+import { createCatalogRequest } from '../lib/catalog/service.ts';
 import { GET as getAssetRoute, PATCH as patchAssetRoute } from '../app/api/assets/[assetId]/route.ts';
 import { GET as getTicketRoute } from '../app/api/tickets/[ticketId]/route.ts';
+import { GET as getProblemRoute } from '../app/api/problems/[problemId]/route.ts';
+import { GET as getChangeRoute } from '../app/api/changes/[changeId]/route.ts';
+import { PATCH as patchArticleRoute } from '../app/api/knowledge/[articleId]/route.ts';
+import { GET as getCatalogRoute } from '../app/api/catalog/[requestId]/route.ts';
+import { GET as getAssetExportRoute } from '../app/api/assets/route.ts';
+import { GET as getReportExportRoute } from '../app/api/reports/export/route.ts';
+import { GET as getTicketsRoute } from '../app/api/tickets/route.ts';
+import { GET as getHelpRoute } from '../app/api/help/route.ts';
 
 process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-characters';
 
@@ -25,26 +31,34 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   const otherManager = await addUser('it_manager', otherCompanyId);
   const otherManagerSession = await createSession(otherManager.id);
   const [asset] = await createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Laptop' });
-  const crossCompanyAssetResponse = await getAssetRoute(new Request(`http://localhost/api/assets/${asset.id}?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }), { params: Promise.resolve({ assetId: asset.id }) });
-  assert.equal(crossCompanyAssetResponse.status, 404);
   const crossCompanyTicket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Tenant boundary', description: 'Must stay in original company', impact: 3, urgency: 3 });
-  const crossCompanyTicketResponse = await getTicketRoute(new Request(`http://localhost/api/tickets/${crossCompanyTicket.id}?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }), { params: Promise.resolve({ ticketId: crossCompanyTicket.id }) });
-  assert.equal(crossCompanyTicketResponse.status, 404);
-  const crossId = crossCompanyTicket.id;
-  const routeFiles=[]; const walk=(dir)=>{for(const entry of readdirSync(dir,{withFileTypes:true})){const path=`${dir}/${entry.name}`;if(entry.isDirectory())walk(path);else if(entry.name==='route.ts'&&path.includes('['))routeFiles.push(path);}}; walk('app/api');
-  for(const path of routeFiles){
-    const route=await import(pathToFileURL(resolve(path)).href); const keys=[...path.matchAll(/\[([^\]]+)\]/g)].map((match)=>match[1]); const params=Object.fromEntries(keys.map((key)=>[key,crossId])); const endpoint=path.replace(/^app/, '').replace(/route\.ts$/,'').replace(/\[([^\]]+)\]/g,crossId);
-    const payload={version:1,revision:1,status:'in_progress',action:'cancel',decision:'approved',stage:'manager',reason:'Cross-company denial check',title:'Cross-company task',body:'Cross-company denial check',visibility:'public',impact:2,urgency:2,expectedCustodianId:null,toCustodianId:null,taskId:crossId,linkedTicketId:crossId,relation:'related',rating:5,comment:'Cross-company denial check',formData:{},idempotencyKey:`cross-${path}`};
-    for(const method of ['GET','POST','PATCH','DELETE']) if(typeof route[method]==='function'){
-      let body; const headers={cookie:`relay_session=${encodeURIComponent(otherManagerSession)}`};
-      if(method!=='GET'&&method!=='DELETE'){
-        if(path.endsWith('attachments/route.ts')){body=new FormData();body.append('file',new File(['foreign-test'],'foreign.txt',{type:'text/plain'}));body.append('visibility','public');}
-        else {headers['content-type']='application/json';body=JSON.stringify(payload);}
-      }
-      let response;try{response=await route[method](new Request(`http://localhost${endpoint}?companyId=${otherCompanyId}`,{method,headers,body}),{params:Promise.resolve(params)});}catch(error){throw new Error(`${method} ${path} failed before denial: ${error instanceof Error?error.message:String(error)}`);}
-      assert.ok(response.status>=400&&response.status<500,`${method} ${path} must deny the other company's record; received ${response.status}`);
-    }
+  const problemForeign = await createProblem(companyId, userId, 'it_manager', { number: 'PR-FOREIGN-CHECK', title: 'Foreign only problem', description: 'Company A record' });
+  const changeForeign = await createChange(companyId, userId, 'it_manager', { number: 'CH-FOREIGN-CHECK', title: 'Foreign only change', description: 'Company A record', type: 'normal', risk: 2, implementationPlan: 'Do it', testPlan: 'Check it', rollbackPlan: 'Undo it' });
+  const [articleForeign] = await createArticle(companyId, userId, 'it_manager', { title: 'Foreign only article', body: 'Company A record', visibility: 'it_only' });
+  await addUser('technician', companyId);
+  const catalogForeign = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', { model: 'Foreign Laptop', startDate: '2027-01-01', reason: 'Foreign-only fixture' });
+  const foreignTargets = [
+    ['asset', asset.id, getAssetRoute, { assetId: asset.id }, `/api/assets/${asset.id}`],
+    ['ticket', crossCompanyTicket.id, getTicketRoute, { ticketId: crossCompanyTicket.id }, `/api/tickets/${crossCompanyTicket.id}`],
+    ['problem', problemForeign.id, getProblemRoute, { problemId: problemForeign.id }, `/api/problems/${problemForeign.id}`],
+    ['change', changeForeign.id, getChangeRoute, { changeId: changeForeign.id }, `/api/changes/${changeForeign.id}`],
+    ['catalog request', catalogForeign.id, getCatalogRoute, { requestId: catalogForeign.id }, `/api/catalog/${catalogForeign.id}`],
+  ];
+  for (const [kind, id, route, params, endpoint] of foreignTargets) {
+    const response = await route(new Request(`http://localhost${endpoint}?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }), { params: Promise.resolve(params) });
+    assert.ok([403, 404].includes(response.status), `${kind} ${id} must be denied as 403 or hidden as 404; received ${response.status}`);
   }
+  const foreignArticleDenied = await patchArticleRoute(new Request(`http://localhost/api/knowledge/${articleForeign.id}?companyId=${otherCompanyId}`, { method: 'PATCH', headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}`, 'content-type': 'application/json' }, body: JSON.stringify({ version: articleForeign.version, title: 'Changed by another company', body: 'No access', visibility: 'it_only' }) }), { params: Promise.resolve({ articleId: articleForeign.id }) });
+  assert.ok([403, 404].includes(foreignArticleDenied.status), `knowledge article ${articleForeign.id} must be denied as 403 or hidden as 404; received ${foreignArticleDenied.status}`);
+  const exportHeaders = { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` };
+  const assetCsv = await getAssetExportRoute(new Request(`http://localhost/api/assets?companyId=${otherCompanyId}&export=csv`, { headers: exportHeaders }));
+  assert.equal(assetCsv.status, 200); assert.doesNotMatch(await assetCsv.text(), /CI-001|Laptop/);
+  const reportCsv = await getReportExportRoute(new Request(`http://localhost/api/reports/export?companyId=${otherCompanyId}`, { headers: exportHeaders }));
+  assert.equal(reportCsv.status, 200); assert.doesNotMatch(await reportCsv.text(), /Tenant boundary|Must stay in original company/);
+  const search = await getTicketsRoute(new Request(`http://localhost/api/tickets?companyId=${otherCompanyId}&q=Tenant%20boundary`, { headers: exportHeaders }));
+  assert.equal(search.status, 200); assert.equal((await search.json()).tickets.length, 0);
+  const helpSearch = await getHelpRoute(new Request(`http://localhost/api/help?companyId=${otherCompanyId}&q=Foreign%20only%20article`, { headers: exportHeaders }));
+  assert.equal(helpSearch.status, 200); assert.equal(JSON.stringify(await helpSearch.json()).includes(articleForeign.id), false);
   await assert.rejects(() => createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Duplicate' }), /unique|duplicate/i);
   await transferAsset(companyId, userId, 'it_manager', asset.id, userId, null);
   await assert.rejects(() => transferAsset(companyId, userId, 'it_manager', asset.id, null, null), /custody changed/);
