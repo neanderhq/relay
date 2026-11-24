@@ -27,11 +27,20 @@ export function isWorkingMinute(at: Date, timezone: string, workingHours: Workin
   return (workingHours[String(local.weekday)] ?? []).some((w) => { const [sh, sm] = w.start.split(':').map(Number); const [eh, em] = w.end.split(':').map(Number); return local.minute >= sh * 60 + sm && local.minute < eh * 60 + em; });
 }
 
-export function businessSecondsBetween(start: Date, end: Date, options: { timezone: string; workingHours: WorkingHours; holidays?: string[]; paused?: boolean } ) {
-  if (options.paused || end <= start) return 0;
-  const step = 60_000; let cursor = new Date(start); let seconds = 0;
-  while (cursor < end) { const next = new Date(Math.min(cursor.getTime() + step, end.getTime())); if (isWorkingMinute(cursor, options.timezone, options.workingHours, options.holidays)) seconds += (next.getTime() - cursor.getTime()) / 1000; cursor = next; }
-  return Math.floor(seconds);
+export function businessSecondsBetween(start: Date, end: Date, options: { timezone: string; workingHours: WorkingHours; holidays?: string[]; paused?: boolean }) { return businessWorkingSeconds(start, end, options); }
+export function businessWorkingSeconds(from: Date, to: Date, policy: { timezone: string; workingHours: WorkingHours; holidays?: string[]; paused?: boolean }) {
+  if (policy.paused || to <= from) return 0;
+  let date = localDateAt(from, policy.timezone); const last = localDateAt(to, policy.timezone); let milliseconds = 0;
+  while (date <= last) {
+    const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+    if (!(policy.holidays ?? []).includes(date)) for (const window of policy.workingHours[String(weekday)] ?? []) {
+      const [sh, sm] = window.start.split(':').map(Number); const [eh, em] = window.end.split(':').map(Number);
+      const start = localBoundaryToUtc(date, sh * 60 + sm, policy.timezone); const end = localBoundaryToUtc(date, eh * 60 + em, policy.timezone);
+      milliseconds += Math.max(0, Math.min(to.getTime(), end.getTime()) - Math.max(from.getTime(), start.getTime()));
+    }
+    if (date === last) break; date = localDateAdd(date, 1);
+  }
+  return Math.floor(milliseconds / 1000);
 }
 
 // Work in exact local-date windows and convert each boundary independently. This
@@ -49,22 +58,11 @@ function localBoundaryToUtc(date: string, minute: number, timezone: string) {
   return new Date(candidate);
 }
 export function businessMinutesBetween(from: Date, to: Date, policy: { timezone: string; workingHours: WorkingHours; holidays?: string[] }) {
-  if (to <= from) return 0;
-  let date = localDateAt(from, policy.timezone); const last = localDateAt(to, policy.timezone); let milliseconds = 0;
-  while (date <= last) {
-    const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
-    if (!(policy.holidays ?? []).includes(date)) for (const window of policy.workingHours[String(weekday)] ?? []) {
-      const [sh, sm] = window.start.split(':').map(Number); const [eh, em] = window.end.split(':').map(Number);
-      const start = localBoundaryToUtc(date, sh * 60 + sm, policy.timezone); const end = localBoundaryToUtc(date, eh * 60 + em, policy.timezone);
-      milliseconds += Math.max(0, Math.min(to.getTime(), end.getTime()) - Math.max(from.getTime(), start.getTime()));
-    }
-    if (date === last) break; date = localDateAdd(date, 1);
-  }
-  return Math.floor(milliseconds / 60_000);
+  return Math.floor(businessWorkingSeconds(from, to, policy) / 60);
 }
 
 export function calculateSlaProgress(input: { openedAt: Date; now: Date; lastCalculatedAt: Date; status: TicketStatus; firstResponseAt?: Date | null; firstResponseElapsedSeconds: number; resolutionElapsedSeconds: number; timezone: string; workingHours: WorkingHours; holidays?: string[]; allowedPauseStatuses: string[] }) {
-  const paused = input.allowedPauseStatuses.includes(input.status) || stoppedStatuses.includes(input.status); const increment = businessMinutesBetween(input.lastCalculatedAt, input.now, { timezone: input.timezone, workingHours: input.workingHours, holidays: input.holidays }) * (paused ? 0 : 60);
+  const paused = input.allowedPauseStatuses.includes(input.status) || stoppedStatuses.includes(input.status); const increment = businessWorkingSeconds(input.lastCalculatedAt, input.now, { timezone: input.timezone, workingHours: input.workingHours, holidays: input.holidays }) * (paused ? 0 : 1);
   return { firstResponseElapsedSeconds: input.firstResponseAt ? input.firstResponseElapsedSeconds : input.firstResponseElapsedSeconds + increment, resolutionElapsedSeconds: input.resolutionElapsedSeconds + increment, paused, increment };
 }
 
@@ -87,7 +85,7 @@ async function accrue(tx: DatabaseExecutor, companyId: string, snapshot: typeof 
   const holidays = (await tx.select({ holidayDate: slaHolidays.holidayDate }).from(slaHolidays).where(and(eq(slaHolidays.companyId, companyId), eq(slaHolidays.policyId, policy.id)))).map((row) => String(row.holidayDate));
   const workingHours = policy.workingHours as WorkingHours; const pauseStatuses = policy.allowedPauseStatuses ?? [];
   const progress = calculateSlaProgress({ openedAt, now, lastCalculatedAt: snapshot.lastCalculatedAt, status, firstResponseAt: snapshot.firstResponseAt, firstResponseElapsedSeconds: snapshot.firstResponseElapsedSeconds, resolutionElapsedSeconds: snapshot.resolutionElapsedSeconds, timezone: policy.timezone, workingHours, holidays, allowedPauseStatuses: [...pauseStatuses, ...stoppedStatuses] });
-  const pausedSeconds = pauseStatuses.includes(status) ? businessMinutesBetween(snapshot.lastCalculatedAt, now, { timezone: policy.timezone, workingHours, holidays }) * 60 : 0;
+  const pausedSeconds = pauseStatuses.includes(status) ? businessWorkingSeconds(snapshot.lastCalculatedAt, now, { timezone: policy.timezone, workingHours, holidays }) : 0;
   const responseBreached = snapshot.responseBreached || progress.firstResponseElapsedSeconds >= snapshot.firstResponseTargetSeconds;
   const resolutionBreached = snapshot.resolutionBreached || progress.resolutionElapsedSeconds >= snapshot.resolutionTargetSeconds;
   return { policy, patch: { firstResponseElapsedSeconds: progress.firstResponseElapsedSeconds, resolutionElapsedSeconds: progress.resolutionElapsedSeconds, accumulatedPausedSeconds: snapshot.accumulatedPausedSeconds + pausedSeconds, paused: pauseStatuses.includes(status), responseBreached, resolutionBreached, responseBreachedAt: snapshot.responseBreachedAt ?? (responseBreached ? now : null), resolutionBreachedAt: snapshot.resolutionBreachedAt ?? (resolutionBreached ? now : null), lastCalculatedAt: now, updatedAt: now } };
@@ -134,7 +132,8 @@ export async function tickSla(now = new Date()) {
           let recipients: string[] = [];
           if (threshold === 100) recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1)).map((row) => row.email);
           else if (ticket.assigneeId) recipients = (await tx.select({ email: users.email }).from(users).where(eq(users.id, ticket.assigneeId))).map((row) => row.email);
-          else recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), eq(memberships.groupId, ticket.groupId ?? '00000000-0000-0000-0000-000000000000'), inArray(memberships.role, staffRoles))).orderBy(asc(users.id))).map((row) => row.email);
+          else if (ticket.groupId) recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), eq(memberships.groupId, ticket.groupId), inArray(memberships.role, staffRoles))).orderBy(asc(users.id))).map((row) => row.email);
+          else recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1)).map((row) => row.email);
           const kind = threshold === 100 ? 'sla_escalation' : 'sla_reminder';
           for (const email of recipients) await queueMail(tx, ticket.companyId, kind, recipients.length > 1 ? `${eventKey}:${email}` : eventKey, { email, subject: `Relay ${clock.name} SLA ${threshold === 100 ? 'escalation' : 'reminder'}`, text: `Ticket ${ticket.id} has reached the ${threshold}% ${clock.name} service target.`, ticketId: ticket.id });
           await tx.update(slaEvents).set({ status: 'processed', processedAt: now }).where(and(eq(slaEvents.id, inserted[0].id), eq(slaEvents.status, 'pending')));
@@ -149,7 +148,7 @@ export async function tickSla(now = new Date()) {
       const owner = asset.serviceId ? (await tx.select({ email: users.email }).from(assets).innerJoin(services, eq(services.id, assets.serviceId)).innerJoin(memberships, and(eq(memberships.companyId, asset.companyId), eq(memberships.userId, services.ownerId), eq(memberships.active, true))).innerJoin(users, and(eq(users.id, memberships.userId), eq(users.active, true))).where(eq(assets.id, asset.id)).limit(1))[0] : undefined;
       const recipient = owner ?? (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, asset.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1))[0];
       if (!recipient) continue;
-      await queueMail(tx, asset.companyId, 'asset_alert', `asset:${asset.id}:${kind}:${date}`, { email: recipient.email, subject: `Asset ${kind} due soon`, text: `${asset.assetTag} ${kind} is due on ${date}.` });
+      await queueMail(tx, asset.companyId, 'asset_alert', `asset-alert:${asset.id}:${kind}:${date}`, { email: recipient.email, subject: `Asset ${kind} due soon`, text: `${asset.assetTag} ${kind} is due on ${date}.` });
     }
     return { locked: true, tickets: candidates.length, reminders };
   });

@@ -5,11 +5,13 @@ import type { Role } from '../auth/authorization.ts';
 export const staffRoles: Role[] = ['admin', 'it_manager', 'technician'];
 export async function assertCanWork(tx: DatabaseExecutor, companyId: string, userId: string, groupId: string | null) {
   if (!groupId) return;
-  const [group] = await tx.select().from(groups).where(and(eq(groups.id, groupId), eq(groups.companyId, companyId), eq(groups.active, true)));
+  const [member] = await tx.select({ role: memberships.role, groupId: memberships.groupId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true)));
+  if (!member) throw new Error('User is not active in this company');
+  if (member.role !== 'technician') return;
+  const [group] = await tx.select().from(groups).where(and(eq(groups.id, groupId), eq(groups.companyId, companyId)));
   if (!group) throw new Error('Group not found');
   if (!group.sensitive) return;
-  const [member] = await tx.select({ userId: memberships.userId, role: memberships.role, groupId: memberships.groupId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true)));
-  if (!member || member.role === 'technician' && member.groupId !== groupId) throw new Error('User cannot work in this sensitive group');
+  if (member.groupId !== groupId) throw new Error('User cannot work in this sensitive group');
 }
 export function ticketAccess(companyId: string, userId: string, role: Role, tx: DatabaseExecutor = getDb()): SQL {
   const member = exists(tx.select({ id: memberships.userId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true))));

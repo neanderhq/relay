@@ -36,7 +36,7 @@ test('Part 2 items 1–4 workflows use isolated PostgreSQL records', async (t) =
     f.trackUser(person.id);
     const jobs = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='invitation'`;
     assert.equal(jobs.length, 1); assert.ok(jobs[0].payload.startsWith('v1.'));
-    const payload = unseal(jobs[0].payload); const link = payload.text.split(' ').at(-1); const token = new URL(link).searchParams.get('token');
+    const payload = unseal(jobs[0].payload); const link = payload.text.split(' ').at(-1); const invitationUrl = new URL(link); assert.equal(invitationUrl.pathname, '/invitations/accept'); const token = invitationUrl.searchParams.get('token');
     const accepted = await acceptInvitation(token, 'Ana', 'GoodPassword123!');
     assert.ok(accepted.token); assert.equal((await getSession(accepted.token, companyId)).user.id, person.id);
     assert.equal(await acceptInvitation(token, 'Ana', 'GoodPassword123!'), null);
@@ -148,7 +148,7 @@ test('Part 2 items 1–4 workflows use isolated PostgreSQL records', async (t) =
     const [managerApproval] = await sql`select approver_id from catalog_approvals where request_id=${deactivateApprovalRequest.id} and stage='manager'`;
     const [newApprover] = await sql`select email from users where id=${managerApproval.approver_id}`;
     const approvalJobs = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='approval' and event_key like ${`approval:${deactivateApprovalRequest.id}:%`}`;
-    assert.ok(approvalJobs.some((job) => unseal(job.payload).email === newApprover.email));
+    assert.ok(approvalJobs.some((job) => { const payload = unseal(job.payload); return payload.approverId === managerApproval.approver_id && payload.email === newApprover.email; }));
     assert.equal((await sql`select custodian_id from assets where id=${asset.id}`)[0].custodian_id, fallback.id);
     assert.equal((await sql`select count(*)::int as n from asset_history where asset_id=${asset.id}`)[0].n, 1);
     await sql`update users set active=true where id=${userId}`; await sql`update memberships set active=true where company_id=${companyId} and user_id=${userId}`;

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { canManageRole } from '../lib/people/service.ts';
 import { parseEmployeeCsv } from '../lib/people/csv.ts';
+import { csvCell } from '../lib/csv.ts';
 
 test('people role policy allows admins and limits IT managers', () => {
   assert.equal(canManageRole('admin', 'admin'), true);
@@ -33,4 +34,18 @@ test('invitation acceptance page is available at the emailed path and uses the a
   assert.match(page, /\/api\/auth\/invitations\/accept/);
   assert.match(page, /name, password/);
   assert.match(page, /router\.replace\('\/'\)/);
+  assert.equal(new URL('https://relay.example/invitations/accept?token=x').pathname, '/invitations/accept');
+});
+
+test('catalog approval reassignment is manager-only and excludes the actor', async () => {
+  const page = await readFile(new URL('../app/catalog/[requestId]/page.tsx', import.meta.url), 'utf8');
+  assert.match(page, /\['admin','it_manager'\]\.includes\(role\).*Reassign/s);
+  assert.match(page, /p\.id !== actor/);
+});
+
+test('CSV formula guards cover tab and carriage-return prefixes', () => {
+  assert.equal(csvCell('\t=1'), `"'\t=1"`);
+  assert.equal(csvCell('\r=1'), `"'\r=1"`);
+  assert.throws(() => parseEmployeeCsv('email,name,role,department,site,group\na@example.test,"\t=1",requester,,,'), /formula-like/);
+  assert.throws(() => parseEmployeeCsv('email,name,role,department,site,group\na@example.test,"\r=1",requester,,,'), /formula-like/);
 });

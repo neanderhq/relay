@@ -23,6 +23,16 @@ test('response clock stops after a human response while resolution keeps elapsed
   assert.equal(progress.resolutionElapsedSeconds, 7200);
 });
 
+test('SLA progress preserves seconds through consecutive sub-minute accruals', () => {
+  const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };
+  const start = new Date('2026-11-23T10:00:00Z');
+  const progress = calculateSlaProgress({ openedAt: start, now: new Date('2026-11-23T10:00:30Z'), lastCalculatedAt: start, status: 'open', firstResponseElapsedSeconds: 0, resolutionElapsedSeconds: 0, timezone: 'Europe/Rome', workingHours: hours, allowedPauseStatuses: ['pending'] });
+  assert.equal(progress.increment, 30);
+  const first = calculateSlaProgress({ openedAt: start, now: new Date('2026-11-23T10:00:40Z'), lastCalculatedAt: start, status: 'open', firstResponseElapsedSeconds: 0, resolutionElapsedSeconds: 0, timezone: 'Europe/Rome', workingHours: hours, allowedPauseStatuses: ['pending'] });
+  const second = calculateSlaProgress({ openedAt: start, now: new Date('2026-11-23T10:01:20Z'), lastCalculatedAt: new Date('2026-11-23T10:00:40Z'), status: 'open', firstResponseElapsedSeconds: first.firstResponseElapsedSeconds, resolutionElapsedSeconds: first.resolutionElapsedSeconds, timezone: 'Europe/Rome', workingHours: hours, allowedPauseStatuses: ['pending'] });
+  assert.equal(first.increment, 40); assert.equal(second.increment, 40); assert.equal(second.resolutionElapsedSeconds, 80);
+});
+
 test('business minute windows use local dates across DST and skip configured holidays', () => {
   const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };
   assert.equal(businessMinutesBetween(new Date('2026-10-23T15:00:00Z'), new Date('2026-10-26T16:00:00Z'), { timezone: 'Europe/Rome', workingHours: hours }), 480);

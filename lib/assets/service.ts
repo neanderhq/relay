@@ -24,12 +24,12 @@ function parseRows(csv: string): { values: AssetCsvRow; errors: string[] }[] {
   const rows = parseCsv(csv.replace(/^\uFEFF/, ''));
   if (!rows.length) throw new Error('CSV is empty');
   const headers = rows.shift()!.map((value) => value.trim());
-  const allowed = ['assetTag', 'type', 'name', 'serialNumber', 'status', 'custodianId', 'custodianEmail', 'siteId', 'site', 'serviceId', 'service', 'warrantyExpires', 'renewalDate'];
+  const allowed = ['assetTag', 'type', 'name', 'serialNumber', 'status', 'custodianEmail', 'site', 'service', 'warrantyExpires', 'renewalDate'];
   if (headers.slice(0, 3).join(',') !== 'assetTag,type,name' || headers.some((header) => !allowed.includes(header)) || new Set(headers).size !== headers.length) throw new Error('CSV headers must start with assetTag,type,name and contain supported columns only');
   return rows.filter((values) => values.some((value) => value.trim())).map((raw) => {
     const values = Object.fromEntries(headers.map((header, index) => [header, (raw[index] ?? '').trim()])) as AssetCsvRow;
     const errors: string[] = [];
-    if (raw.some((value) => /^\s*[=+\-@\t\r]/.test(value))) errors.push('Contains a formula-like value');
+    if (raw.some((value) => /^(?:[\t\r]|\s*[=+\-@])/.test(value))) errors.push('Contains a formula-like value');
     if (raw.length !== headers.length) errors.push('Wrong number of columns');
     return { values, errors };
   });
@@ -69,31 +69,34 @@ export async function importAssets(companyId: string, actorUserId: string, actor
       const tags = new Set<string>(); const rows = [];
       for (const [index, item] of parsed.entries()) { const values = item.values; const errors = [...item.errors];
         try { validateAssetInput(values); } catch (error) { errors.push(error instanceof Error ? error.message : 'Invalid asset'); }
-        for (const [name, value] of [['Warranty expiry', values.warrantyExpires], ['Renewal date', values.renewalDate]]) if (value && !validDate(value)) errors.push(`${name} must be a valid YYYY-MM-DD date`);
-        if (values.custodianId) { try { await companyUser(tx, companyId, values.custodianId); } catch { errors.push('Custodian not found'); } }
-        if (values.custodianEmail && !(await tx.select({ userId: memberships.userId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(users.email, values.custodianEmail), eq(memberships.active, true), eq(users.active, true)))).length) errors.push('Custodian not found');
-        if (values.siteId && !(await tx.select({ id: sites.id }).from(sites).where(and(eq(sites.companyId, companyId), eq(sites.id, values.siteId)))).length || values.site && !(await tx.select({ id: sites.id }).from(sites).where(and(eq(sites.companyId, companyId), eq(sites.name, values.site)))).length) errors.push('Site not found');
-        if (values.serviceId && !(await tx.select({ id: services.id }).from(services).where(and(eq(services.companyId, companyId), eq(services.id, values.serviceId)))).length || values.service && !(await tx.select({ id: services.id }).from(services).where(and(eq(services.companyId, companyId), eq(services.name, values.service)))).length) errors.push('Service not found');
+        for (const value of [values.warrantyExpires, values.renewalDate]) if (value && !validDate(value)) errors.push('Invalid date');
+        let custodianId = '';
+        if (values.custodianEmail) {
+          const [member] = await tx.select({ userId: memberships.userId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(users.email, values.custodianEmail), eq(memberships.active, true), eq(users.active, true)));
+          if (!member) errors.push('Custodian not found'); else custodianId = member.userId;
+        }
+        let siteId = ''; if (values.site) { const [site] = await tx.select({ id: sites.id }).from(sites).where(and(eq(sites.companyId, companyId), eq(sites.name, values.site))); if (!site) errors.push('Site not found'); else siteId = site.id; }
+        let serviceId = ''; if (values.service) { const [service] = await tx.select({ id: services.id }).from(services).where(and(eq(services.companyId, companyId), eq(services.name, values.service))); if (!service) errors.push('Service not found'); else serviceId = service.id; }
+        if (values.status === 'assigned' && !custodianId) errors.push('Assigned assets require a custodian');
+        if (custodianId && values.status !== 'assigned') errors.push('Custodian requires assigned status');
+        values.custodianId = custodianId; values.siteId = siteId; values.serviceId = serviceId;
         const tag = values.assetTag.trim(); const duplicate = tags.has(tag) || Boolean((await tx.select({ id: assets.id }).from(assets).where(and(eq(assets.companyId, companyId), eq(assets.assetTag, tag))))[0]); if (tags.has(tag)) errors.push('Duplicate asset tag in file'); else if (duplicate) errors.push('Asset tag already exists'); tags.add(tag);
         rows.push({ row: index + 2, values, errors, duplicate });
       }
       const [created] = await tx.insert(assetImports).values({ companyId, actorUserId, idempotencyKey: input.idempotencyKey, sha256, rows }).onConflictDoNothing({ target: [assetImports.companyId, assetImports.idempotencyKey] }).returning();
       batch = created ?? (await tx.select().from(assetImports).where(and(eq(assetImports.companyId, companyId), eq(assetImports.idempotencyKey, input.idempotencyKey))).for('update'))[0]!;
     }
+    if (batch.sha256 !== sha256) throw new ConflictError('Import key was already used for different CSV content');
     if (input.apply && !batch.appliedAt) {
       if (batch.rows.some((item) => item.errors.length)) throw new Error('Fix import row errors before applying');
       for (const item of batch.rows) {
         const exists = (await tx.select({ id: assets.id }).from(assets).where(and(eq(assets.companyId, companyId), eq(assets.assetTag, item.values.assetTag))).for('update'))[0];
         if (exists) throw new ConflictError(`Asset tag ${item.values.assetTag} already exists`);
         const values = item.values;
-        let custodianId = values.custodianId || null;
-        if (values.custodianEmail) { const [member] = await tx.select({ userId: memberships.userId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(users.email, values.custodianEmail), eq(memberships.active, true), eq(users.active, true))); custodianId = member?.userId ?? null; if (!member) throw new Error('Custodian not found'); }
-        const [site] = values.site ? await tx.select({ id: sites.id }).from(sites).where(and(eq(sites.companyId, companyId), eq(sites.name, values.site))) : [];
-        const [service] = values.service ? await tx.select({ id: services.id }).from(services).where(and(eq(services.companyId, companyId), eq(services.name, values.service))) : [];
-        if (values.site && !site || values.service && !service) throw new Error('Site or service not found');
-        const siteId = values.siteId || site?.id || null; const serviceId = values.serviceId || service?.id || null;
+        const custodianId = values.custodianId || null; const siteId = values.siteId || null; const serviceId = values.serviceId || null;
         if (custodianId) await companyUser(tx, companyId, custodianId);
-        for (const [name, value] of [['Warranty expiry', values.warrantyExpires], ['Renewal date', values.renewalDate]]) if (value && !validDate(value)) throw new Error(`${name} must be a valid YYYY-MM-DD date`);
+        if (siteId && !(await tx.select({ id: sites.id }).from(sites).where(and(eq(sites.companyId, companyId), eq(sites.id, siteId)))).length) throw new Error('Site not found');
+        if (serviceId && !(await tx.select({ id: services.id }).from(services).where(and(eq(services.companyId, companyId), eq(services.id, serviceId)))).length) throw new Error('Service not found');
         const clean = validateAssetInput(values);
         const [created] = await tx.insert(assets).values({ companyId, ...clean, custodianId, siteId, serviceId, warrantyExpires: values.warrantyExpires || null, renewalDate: values.renewalDate || null, metadata: {} }).returning();
         await tx.insert(assetHistory).values({ companyId, assetId: created.id, actorUserId, action: 'import', fromCustodianId: null, toCustodianId: created.custodianId, details: { importId: batch.id } });

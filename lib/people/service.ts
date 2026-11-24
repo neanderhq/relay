@@ -80,10 +80,10 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
       if (!replacement || replacementId === targetUserId || !['admin', 'it_manager', 'technician'].includes(replacement.member.role)) throw new Error('Choose another active staff member for reassignment');
       const assigned = await tx.select().from(tickets).where(and(eq(tickets.companyId, companyId), eq(tickets.assigneeId, targetUserId), notInArray(tickets.status, ['resolved', 'closed', 'cancelled']))).orderBy(asc(tickets.id)).for('update');
       for (const ticket of assigned) {
-        let assigneeId: string | null = replacementId; try { await assertCanWork(tx, companyId, replacementId, ticket.groupId); } catch { assigneeId = null; }
+        const ok = await assertCanWork(tx, companyId, replacementId, ticket.groupId).then(() => true, () => false); const assigneeId = ok ? replacementId : null;
         const [updated] = await tx.update(tickets).set({ assigneeId, version: ticket.version + 1, updatedAt: now }).where(eq(tickets.id, ticket.id)).returning();
         await recordTicketChange(tx, companyId, updated, ticket);
-        await tx.insert(ticketAudit).values({ companyId, ticketId: ticket.id, actorUserId, action: 'ticket.deactivation_reassigned', details: { from: targetUserId, to: replacementId } });
+        await tx.insert(ticketAudit).values({ companyId, ticketId: ticket.id, actorUserId, action: 'ticket.deactivation_reassigned', details: { from: targetUserId, to: assigneeId } });
       }
       const custody = await tx.select().from(assets).where(and(eq(assets.companyId, companyId), eq(assets.custodianId, targetUserId))).for('update');
       for (const asset of custody) {

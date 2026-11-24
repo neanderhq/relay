@@ -59,13 +59,15 @@ test('PostgreSQL SLA snapshots and tick reminders deduplicate across repeated an
   await tickSla(now);
   assert.equal((await sql`select count(*)::int as n from sla_events where ticket_id=${resolved.id} and event_type like 'sla.response.%'`)[0].n, 0);
   const reopened = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Reopened response', description: 'Response clock is one per ticket', impact: 2, urgency: 2 });
-  await sql`update ticket_sla_snapshots set first_response_elapsed_seconds=90,first_response_target_seconds=100,first_response_at=${now.toISOString()},cycle=2,last_calculated_at=${now.toISOString()} where ticket_id=${reopened.id}`;
+  await sql`update ticket_sla_snapshots set first_response_elapsed_seconds=90,first_response_target_seconds=100,first_response_at=null,cycle=2,last_calculated_at=${now.toISOString()} where ticket_id=${reopened.id}`;
   await sql`insert into sla_events(company_id,ticket_id,snapshot_id,event_type,due_at,event_key,details) select ${companyId},${reopened.id},id,'sla.response.75',${now.toISOString()},${`sla:${reopened.id}:response:75:1`},'{}'::jsonb from ticket_sla_snapshots where ticket_id=${reopened.id}`;
   await tickSla(now);
   assert.equal((await sql`select count(*)::int as n from sla_events where ticket_id=${reopened.id} and event_key like '%response:%:2'`)[0].n, 0);
+  assert.equal((await sql`select count(*)::int as n from sla_events where ticket_id=${reopened.id} and event_key=${`sla:${reopened.id}:response:75:1`}`)[0].n, 1);
 
   const deliveryTicket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'SLA delivery', description: 'Queue reminders', impact: 2, urgency: 2 });
-  await updateTicket(companyId, userId, 'it_manager', deliveryTicket.id, { version: deliveryTicket.version, assigneeId: userId });
+  const deliveryTech = await addUser('technician');
+  await updateTicket(companyId, userId, 'it_manager', deliveryTicket.id, { version: deliveryTicket.version, assigneeId: deliveryTech.id });
   const deliveryNow = new Date(Date.now() + 6 * 60_000);
   await tickSla(deliveryNow);
   await tickSla(deliveryNow);
@@ -74,16 +76,32 @@ test('PostgreSQL SLA snapshots and tick reminders deduplicate across repeated an
   assert.equal(jobs.length, eventCount);
   assert.ok(jobs.length > 0);
   assert.equal(new Set(jobs.map((job) => job.event_key)).size, jobs.length);
-  const [{ email: expectedEmail }] = await sql`select email from users where id=${userId}`;
-  assert.ok(jobs.every((job) => unseal(job.payload).email === expectedEmail));
+  const [{ email: managerEmail }] = await sql`select email from users where id=${userId}`;
+  assert.equal(unseal(jobs.find((job) => job.event_key === `sla:${deliveryTicket.id}:response:75:1`).payload).email, deliveryTech.email);
+  assert.equal(unseal(jobs.find((job) => job.event_key === `sla:${deliveryTicket.id}:response:100:1`).payload).email, managerEmail);
+
+  const unassigned = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Unassigned SLA delivery', description: 'Manager fallback', impact: 2, urgency: 2 });
+  await sql`update ticket_sla_snapshots set first_response_elapsed_seconds=90,first_response_target_seconds=100,last_calculated_at=${deliveryNow.toISOString()} where ticket_id=${unassigned.id}`;
+  await tickSla(new Date(deliveryNow.getTime() + 20_000));
+  const [fallbackJob] = await sql`select payload from delivery_jobs where company_id=${companyId} and event_key=${`sla:${unassigned.id}:response:75:1`}`;
+  assert.equal(unseal(fallbackJob.payload).email, managerEmail);
 
   const racing = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'SLA lock race', description: 'Reopen under lock', impact: 2, urgency: 2 });
+  const secondOpen = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'SLA skip locked', description: 'Keep its snapshot unchanged', impact: 2, urgency: 2 });
+  const resolvedAt = new Date();
+  await sql`update tickets set status='resolved',resolved_at=${resolvedAt.toISOString()} where id=${racing.id}`;
+  await sql`update ticket_sla_snapshots set resolved_at=${resolvedAt.toISOString()} where ticket_id=${racing.id}`;
+  const [secondSnapshotBefore] = await sql`select last_calculated_at from ticket_sla_snapshots where ticket_id=${secondOpen.id}`;
   let unlock; let locked;
   const gate = new Promise((resolve) => { unlock = resolve; });
   const didLock = new Promise((resolve) => { locked = resolve; });
-  const transaction = sql.begin(async (tx) => { await tx`select id from tickets where id=${racing.id} for update`; await tx`select id from ticket_sla_snapshots where ticket_id=${racing.id} for update`; await tx`update tickets set status='reopened',resolved_at=null where id=${racing.id}`; await tx`update ticket_sla_snapshots set cycle=2,resolved_at=null where ticket_id=${racing.id}`; locked(); await gate; });
+  const transaction = sql.begin(async (tx) => { await tx`select id from tickets where id=${racing.id} for update`; await tx`select id from ticket_sla_snapshots where ticket_id=${racing.id} for update`; await tx`select id from tickets where id=${secondOpen.id} for update`; await tx`update tickets set status='reopened',resolved_at=null where id=${racing.id}`; await tx`update ticket_sla_snapshots set cycle=2,resolved_at=null where ticket_id=${racing.id}`; locked(); await gate; });
   await didLock;
-  const racingTick = tickSla(new Date(Date.now() + 60_000));
-  unlock(); await transaction; await racingTick;
+  let timer; let tickResult; let tickFailure;
+  try { tickResult = await Promise.race([tickSla(new Date(Date.now() + 60_000)), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('tick blocked')), 5000); })]); assert.equal(tickResult.locked, true); }
+  catch (error) { tickFailure = error; }
+  finally { clearTimeout(timer); unlock(); }
+  await transaction; if (tickFailure) throw tickFailure;
   assert.equal((await getTicketSla(companyId, userId, 'it_manager', racing.id)).snapshot.resolvedAt, null);
+  assert.equal(new Date((await sql`select last_calculated_at from ticket_sla_snapshots where ticket_id=${secondOpen.id}`)[0].last_calculated_at).getTime(), new Date(secondSnapshotBefore.last_calculated_at).getTime());
 });
