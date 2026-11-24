@@ -8,8 +8,8 @@ ALTER TABLE ticket_sla_snapshots
 UPDATE ticket_sla_snapshots SET
   response_breached_at = CASE WHEN response_breached THEN updated_at ELSE NULL END,
   resolution_breached_at = CASE WHEN resolution_breached THEN updated_at ELSE NULL END,
-  resolved_at = CASE WHEN (SELECT status FROM tickets WHERE tickets.id = ticket_sla_snapshots.ticket_id) IN ('resolved','closed','cancelled') THEN updated_at ELSE NULL END,
-  paused = CASE WHEN (SELECT status FROM tickets WHERE tickets.id = ticket_sla_snapshots.ticket_id) IN ('pending','resolved','closed','cancelled') THEN true ELSE false END,
+  resolved_at = CASE WHEN (SELECT status FROM tickets WHERE tickets.id = ticket_sla_snapshots.ticket_id) IN ('resolved','closed') THEN updated_at ELSE NULL END,
+  paused = CASE WHEN (SELECT status FROM tickets WHERE tickets.id = ticket_sla_snapshots.ticket_id) IN ('pending','resolved','closed') THEN true ELSE false END,
   cycle = reopen_count + 1;
 
 CREATE TABLE asset_imports (
