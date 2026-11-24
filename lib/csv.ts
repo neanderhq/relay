@@ -8,5 +8,5 @@ export function parseCsv(input:string):string[][] {
  if(closed)throw new Error("Unexpected text after quoted field");field+=c;}
  if(quoted)throw new Error("Unclosed quoted field");if(field||row.length||closed){row.push(field);rows.push(row);}if(rows.length>1001)throw new Error("Import at most 1000 employees");return rows;
 }
-export const csvCell=(v:unknown)=>'"'+String(v??"").replace(/^[=+@\-\t\r]/,"'$&").replaceAll('"','""')+'"';
+export const csvCell=(v:unknown)=>'"'+String(v??"").replace(/^(\s*[=+@\-])/,"'$1").replaceAll('"','""')+'"';
 export const csvRow=(values:unknown[])=>values.map(csvCell).join(',');

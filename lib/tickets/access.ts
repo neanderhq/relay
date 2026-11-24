@@ -3,6 +3,14 @@ import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { archivedTickets, groups, memberships, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 export const staffRoles: Role[] = ['admin', 'it_manager', 'technician'];
+export async function assertCanWork(tx: DatabaseExecutor, companyId: string, userId: string, groupId: string | null) {
+  if (!groupId) return;
+  const [group] = await tx.select().from(groups).where(and(eq(groups.id, groupId), eq(groups.companyId, companyId), eq(groups.active, true)));
+  if (!group) throw new Error('Group not found');
+  if (!group.sensitive) return;
+  const [member] = await tx.select({ userId: memberships.userId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.groupId, groupId), eq(memberships.active, true), eq(users.active, true)));
+  if (!member) throw new Error('User cannot work in this sensitive group');
+}
 export function ticketAccess(companyId: string, userId: string, role: Role, tx: DatabaseExecutor = getDb()): SQL {
   const member = exists(tx.select({ id: memberships.userId }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true))));
   const notArchived = notExists(tx.select({ id: archivedTickets.id }).from(archivedTickets).where(and(eq(archivedTickets.ticketId, tickets.id), isNull(archivedTickets.restoredAt))));

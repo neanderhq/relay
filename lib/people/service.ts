@@ -1,10 +1,10 @@
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { assetHistory, assets, catalogApprovals, catalogAudit, catalogRequests, departments, groups, memberships, peopleAudit, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
+import { assetHistory, assets, catalogRequests, departments, groups, memberships, peopleAudit, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
 import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
-import { parseEmployeeCsv } from './csv.ts';
+import { reassignInactiveApprovalsInTransaction } from '../catalog/service.ts';
 
 export type DirectoryResource = 'departments' | 'sites' | 'groups';
 const resourceTables = { departments, sites, groups } as const;
@@ -72,11 +72,12 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
       if (!manager || input.managerId === targetUserId) throw new Error('Manager must be another active company member');
     }
     const now = new Date();
+    let deactivateAccount = false;
     if (input.active === false) {
       const replacementId = input.reassignTo ?? actorUserId;
       const [replacement] = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, replacementId), eq(memberships.active, true), eq(users.active, true)));
       if (!replacement || replacementId === targetUserId || !['admin', 'it_manager', 'technician'].includes(replacement.member.role)) throw new Error('Choose another active staff member for reassignment');
-      const assigned = await tx.select().from(tickets).where(and(eq(tickets.companyId, companyId), eq(tickets.assigneeId, targetUserId))).orderBy(asc(tickets.id)).for('update');
+      const assigned = await tx.select().from(tickets).where(and(eq(tickets.companyId, companyId), eq(tickets.assigneeId, targetUserId), ne(tickets.status, 'resolved'), ne(tickets.status, 'closed'), ne(tickets.status, 'cancelled'))).orderBy(asc(tickets.id)).for('update');
       for (const ticket of assigned) {
         const [updated] = await tx.update(tickets).set({ assigneeId: replacementId, version: ticket.version + 1, updatedAt: now }).where(eq(tickets.id, ticket.id)).returning();
         await recordTicketChange(tx, companyId, updated, ticket);
@@ -87,24 +88,18 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
         await tx.update(assets).set({ custodianId: replacementId, updatedAt: now }).where(eq(assets.id, asset.id));
         await tx.insert(assetHistory).values({ companyId, assetId: asset.id, actorUserId, action: 'deactivation_transfer', fromCustodianId: targetUserId, toCustodianId: replacementId, details: {} });
       }
-      const requests = await tx.select().from(catalogRequests).where(eq(catalogRequests.companyId, companyId)).orderBy(asc(catalogRequests.id)).for('update');
+      const requests = await tx.select().from(catalogRequests).where(and(eq(catalogRequests.companyId, companyId), eq(catalogRequests.status, 'pending_approval'))).orderBy(asc(catalogRequests.id)).for('update');
       for (const request of requests) {
-        if (request.status !== 'pending_approval') continue;
-        const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, request.id));
-        for (const step of steps.filter((s) => s.approverId === targetUserId && s.decision === 'pending')) {
-          const candidates = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true))).orderBy(asc(memberships.userId));
-          const candidate = candidates.find(({ member }) => ['admin', 'it_manager', 'technician', 'approver'].includes(member.role) && member.userId !== targetUserId && member.userId !== request.requesterId && !steps.some((s) => s.id !== step.id && (s.approverId === member.userId || s.decisionBy === member.userId)));
-          if (!candidate) throw new Error('No independent active approver available; assign one before deactivation');
-          await tx.update(catalogApprovals).set({ approverId: candidate.member.userId }).where(eq(catalogApprovals.id, step.id));
-          await tx.insert(catalogAudit).values({ companyId, requestId: request.id, actorUserId, action: 'catalog.inactive_approver_reassigned', details: { stage: step.stage, from: targetUserId, to: candidate.member.userId } });
-        }
+        await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, targetUserId);
       }
+      const [otherActiveMembership] = await tx.select({ userId: memberships.userId }).from(memberships).where(and(eq(memberships.userId, targetUserId), ne(memberships.companyId, companyId), eq(memberships.active, true))).limit(1);
+      deactivateAccount = !otherActiveMembership;
     }
-    const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }) };
+    const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === true ? { active: true } : {}), ...(input.active === false && deactivateAccount ? { active: false } : {}) };
     if (Object.keys(userChanges).length) await tx.update(users).set(userChanges).where(eq(users.id, targetUserId));
     const membershipChanges = { ...(input.managerId === undefined ? {} : { managerId: input.managerId }), ...(input.role === undefined ? {} : { role: input.role }), ...(input.active === undefined ? {} : { active: input.active }), ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }), ...(input.siteId === undefined ? {} : { siteId: input.siteId }), ...(input.groupId === undefined ? {} : { groupId: input.groupId }) };
     if (Object.keys(membershipChanges).length) await tx.update(memberships).set(membershipChanges).where(and(eq(memberships.userId, targetUserId), eq(memberships.companyId, companyId)));
-    if (input.active === false) await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
+    if (input.active === false && deactivateAccount) await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
     await audit(tx, companyId, actorUserId, 'person.updated', { changes: input }, targetUserId);
     return { id: row.user.id, email: row.user.email, name: row.user.name, ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }), role: input.role ?? row.membership.role, active: input.active ?? (row.user.active && row.membership.active), departmentId: input.departmentId === undefined ? row.membership.departmentId : input.departmentId, siteId: input.siteId === undefined ? row.membership.siteId : input.siteId, groupId: input.groupId === undefined ? row.membership.groupId : input.groupId };
   });
@@ -118,6 +113,3 @@ export async function createResource(companyId: string, actorUserId: string, res
   return created;
 }
 
-export function validateEmployeeCsv(csv: string) {
-  return parseEmployeeCsv(csv);
-}

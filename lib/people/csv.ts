@@ -10,7 +10,7 @@ export function previewEmployeeCsv(input: string) {
   const seen = new Set<string>();
   return records.map((raw, index) => {
     const values = raw.map((value) => value.trim()); const [email, name, role] = values; const errors: string[] = [];
-    if (raw.some((value) => /^[\t\r]/.test(value) || /^[=+\-@]/.test(value.trimStart()))) errors.push('Contains a formula-like value');
+    if (raw.some((value) => /^\s*[=+\-@]/.test(value))) errors.push('Contains a formula-like value');
     if (values.length !== headers.length) errors.push('Wrong number of columns');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email ?? '') || (email?.length ?? 0) > 254) errors.push('Invalid email');
     if (seen.has(email?.toLowerCase())) errors.push(`duplicate email: ${email}`);

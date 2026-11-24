@@ -3,7 +3,7 @@ import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { catalogApprovals, catalogAudit, catalogForms, catalogRequests, catalogTasks, memberships, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { queueMail } from '../jobs/queue.ts';
-import { ConflictError } from '../validation.ts';
+import { ConflictError, ForbiddenError } from '../validation.ts';
 
 export type CatalogItemType = 'laptop' | 'software' | 'starter' | 'leaver';
 export type ApprovalStage = 'manager' | 'service_owner';
@@ -67,10 +67,11 @@ export function validateCatalogFormData(form: { schema?: { fields?: Array<{ name
   return Object.fromEntries(Object.entries(data).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]));
 }
 
-async function chooseApprover(tx: DatabaseExecutor, companyId: string, roles: Role[], exclude: string, used: string[] = [], preferred?: string | null) {
+async function chooseApprover(tx: DatabaseExecutor, companyId: string, roles: Role[], exclude: string, used: string[] = [], preferred?: string | null, preferredAnyRole = false) {
   const rows = await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true))).orderBy(asc(users.id));
   const eligible = (candidate: typeof rows[number]) => roles.includes(candidate.membership.role) && candidate.user.id !== exclude && !used.includes(candidate.user.id);
-  const row = rows.find((candidate) => candidate.user.id === preferred && eligible(candidate)) ?? rows.find((candidate) => eligible(candidate) && ['admin', 'it_manager'].includes(candidate.membership.role)) ?? rows.find(eligible);
+  const preferredEligible = (candidate: typeof rows[number]) => candidate.user.id === preferred && candidate.user.id !== exclude && !used.includes(candidate.user.id) && (preferredAnyRole || roles.includes(candidate.membership.role));
+  const row = rows.find(preferredEligible) ?? rows.find((candidate) => eligible(candidate) && ['admin', 'it_manager'].includes(candidate.membership.role)) ?? rows.find(eligible);
   if (!row) throw new Error('No active approver is available for this company');
   return row.user.id as string;
 }
@@ -89,7 +90,7 @@ export async function createCatalogRequest(companyId: string, actorUserId: strin
     if (!form) throw new Error('Catalog form is unavailable');
     const data = validateCatalogFormData(form, formData);
     const requester = await activeUser(tx, companyId, actorUserId);
-    const managerId = await chooseApprover(tx, companyId, approverRoles, actorUserId, [], requester.membership.managerId);
+    const managerId = await chooseApprover(tx, companyId, approverRoles, actorUserId, [], requester.membership.managerId, true);
     const ownerId = await chooseApprover(tx, companyId, approverRoles, actorUserId, [managerId], form.serviceOwnerId);
     const [request] = await tx.insert(catalogRequests).values({ companyId, formId: form.id, requesterId: actorUserId, itemType, formVersion: form.version, formData: data }).returning();
     await tx.insert(catalogApprovals).values([{ requestId: request.id, companyId, stage: 'manager', approverId: managerId }, { requestId: request.id, companyId, stage: 'service_owner', approverId: ownerId }]);
@@ -145,9 +146,10 @@ export async function decideCatalogApproval(companyId: string, actorUserId: stri
 }
 
 export async function reassignCatalogApproval(companyId: string, actorUserId: string, actorRole: Role, requestId: string, stage: ApprovalStage, approverId: string) {
-  if (!isStaff(actorRole)) throw new Error('Only staff may reassign approvals');
+  if (!['admin', 'it_manager'].includes(actorRole)) throw new ForbiddenError('Only managers may reassign approvals');
   return getDb().transaction(async (tx) => {
     const request = await companyRequest(tx, companyId, requestId, true); if (request.status !== 'pending_approval') throw new ConflictError('Request is not awaiting approval'); await activeUser(tx, companyId, actorUserId); const candidate = await activeUser(tx, companyId, approverId);
+    if (approverId === actorUserId) throw new ForbiddenError('Managers cannot reassign approvals to themselves');
     if (!approverRoles.includes(candidate.membership.role as Role) || approverId === request.requesterId) throw new Error('Invalid active approver');
     const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId));
     if (steps.some((s) => s.stage !== stage && (s.approverId === approverId || s.decisionBy === approverId))) throw new Error('Choose an independent approver');
@@ -225,12 +227,29 @@ export async function reassignInactiveApprovals(companyId: string, actorUserId: 
     for (const step of steps.filter((s) => s.decision === 'pending')) {
       const [active] = await tx.select().from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, step.approverId), eq(memberships.active, true), eq(users.active, true)));
       if (active) continue;
-      const approverId = await chooseApprover(tx, companyId, approverRoles, request.requesterId, steps.filter((s) => s.id !== step.id).flatMap((s) => [s.approverId, s.decisionBy].filter((id): id is string => !!id)));
-      await tx.update(catalogApprovals).set({ approverId }).where(eq(catalogApprovals.id, step.id)); step.approverId = approverId; changed++;
-      await audit(tx, companyId, requestId, actorUserId, 'catalog.inactive_approver_reassigned', { stage: step.stage, approverId });
-      await queueApproval(tx, { ...request, revision: request.revision + 1 }, approverId, step.stage);
+      changed += await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, step.approverId, step.id);
     }
-    if (changed) await tx.update(catalogRequests).set({ revision: request.revision + 1, updatedAt: new Date() }).where(eq(catalogRequests.id, requestId));
     return { changed };
   });
+}
+
+export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecutor, request: typeof catalogRequests.$inferSelect, actorUserId: string, excludeUserId: string, onlyStepId?: string) {
+  if (request.status !== 'pending_approval') return 0;
+  const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, request.id));
+  let changed = 0;
+  const reassigned: typeof steps = [];
+  for (const step of steps.filter((item) => item.decision === 'pending' && item.approverId === excludeUserId && (!onlyStepId || item.id === onlyStepId))) {
+    const used = steps.filter((item) => item.id !== step.id).flatMap((item) => [item.approverId, item.decisionBy].filter((id): id is string => !!id));
+    const approverId = await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, [...used, excludeUserId]);
+    await tx.update(catalogApprovals).set({ approverId }).where(eq(catalogApprovals.id, step.id));
+    step.approverId = approverId;
+    reassigned.push(step);
+    await audit(tx, request.companyId, request.id, actorUserId, 'catalog.inactive_approver_reassigned', { stage: step.stage, from: excludeUserId, approverId });
+    changed++;
+  }
+  if (changed) {
+    const [updated] = await tx.update(catalogRequests).set({ revision: request.revision + 1, updatedAt: new Date() }).where(eq(catalogRequests.id, request.id)).returning();
+    for (const step of reassigned) await queueApproval(tx, updated ?? { ...request, revision: request.revision + 1 }, step.approverId, step.stage);
+  }
+  return changed;
 }

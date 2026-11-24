@@ -1,10 +1,11 @@
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { assets, deliveryJobs, memberships, routingRules, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { ForbiddenError } from '../validation.ts';
 import type { TicketPriority, TicketStatus } from '../tickets/service.ts';
 import { queueMail } from '../jobs/queue.ts';
+import { assertCanWork, ticketAccess, visibleTicket } from '../tickets/access.ts';
 
 export type TimeWindow = { start: string; end: string };
 export type WorkingHours = Record<string, TimeWindow[]>;
@@ -63,7 +64,7 @@ export function businessMinutesBetween(from: Date, to: Date, policy: { timezone:
 }
 
 export function calculateSlaProgress(input: { openedAt: Date; now: Date; lastCalculatedAt: Date; status: TicketStatus; firstResponseAt?: Date | null; firstResponseElapsedSeconds: number; resolutionElapsedSeconds: number; timezone: string; workingHours: WorkingHours; holidays?: string[]; allowedPauseStatuses: string[] }) {
-  const paused = input.allowedPauseStatuses.includes(input.status) || stoppedStatuses.includes(input.status); const increment = businessSecondsBetween(input.lastCalculatedAt, input.now, { timezone: input.timezone, workingHours: input.workingHours, holidays: input.holidays, paused });
+  const paused = input.allowedPauseStatuses.includes(input.status) || stoppedStatuses.includes(input.status); const increment = businessMinutesBetween(input.lastCalculatedAt, input.now, { timezone: input.timezone, workingHours: input.workingHours, holidays: input.holidays }) * (paused ? 0 : 60);
   return { firstResponseElapsedSeconds: input.firstResponseAt ? input.firstResponseElapsedSeconds : input.firstResponseElapsedSeconds + increment, resolutionElapsedSeconds: input.resolutionElapsedSeconds + increment, paused, increment };
 }
 
@@ -86,7 +87,7 @@ async function accrue(tx: DatabaseExecutor, companyId: string, snapshot: typeof 
   const holidays = (await tx.select({ holidayDate: slaHolidays.holidayDate }).from(slaHolidays).where(and(eq(slaHolidays.companyId, companyId), eq(slaHolidays.policyId, policy.id)))).map((row) => String(row.holidayDate));
   const workingHours = policy.workingHours as WorkingHours; const pauseStatuses = policy.allowedPauseStatuses ?? [];
   const progress = calculateSlaProgress({ openedAt, now, lastCalculatedAt: snapshot.lastCalculatedAt, status, firstResponseAt: snapshot.firstResponseAt, firstResponseElapsedSeconds: snapshot.firstResponseElapsedSeconds, resolutionElapsedSeconds: snapshot.resolutionElapsedSeconds, timezone: policy.timezone, workingHours, holidays, allowedPauseStatuses: [...pauseStatuses, ...stoppedStatuses] });
-  const pausedSeconds = pauseStatuses.includes(status) ? businessSecondsBetween(snapshot.lastCalculatedAt, now, { timezone: policy.timezone, workingHours, holidays }) : 0;
+  const pausedSeconds = pauseStatuses.includes(status) ? businessMinutesBetween(snapshot.lastCalculatedAt, now, { timezone: policy.timezone, workingHours, holidays }) * 60 : 0;
   const responseBreached = snapshot.responseBreached || progress.firstResponseElapsedSeconds >= snapshot.firstResponseTargetSeconds;
   const resolutionBreached = snapshot.resolutionBreached || progress.resolutionElapsedSeconds >= snapshot.resolutionTargetSeconds;
   return { policy, patch: { firstResponseElapsedSeconds: progress.firstResponseElapsedSeconds, resolutionElapsedSeconds: progress.resolutionElapsedSeconds, accumulatedPausedSeconds: snapshot.accumulatedPausedSeconds + pausedSeconds, paused: pauseStatuses.includes(status), responseBreached, resolutionBreached, responseBreachedAt: snapshot.responseBreachedAt ?? (responseBreached ? now : null), resolutionBreachedAt: snapshot.resolutionBreachedAt ?? (resolutionBreached ? now : null), lastCalculatedAt: now, updatedAt: now } };
@@ -99,7 +100,7 @@ export async function recordTicketChange(tx: DatabaseExecutor, companyId: string
   const target = (accrued.policy.targets as SlaTargets)[ticket.priority as TicketPriority] ?? defaultTargets[ticket.priority as TicketPriority];
   const patch: Partial<typeof ticketSlaSnapshots.$inferInsert> = { ...accrued.patch, priority: ticket.priority, firstResponseTargetSeconds: target.firstResponseSeconds, resolutionTargetSeconds: target.resolutionSeconds };
   if (previous && ['resolved', 'closed'].includes(previous.status) && ticket.status === 'reopened') { patch.reopenCount = snapshot.reopenCount + 1; patch.cycle = snapshot.cycle + 1; patch.resolvedAt = null; }
-  else if (['resolved', 'closed'].includes(ticket.status) && !snapshot.resolvedAt) patch.resolvedAt = new Date();
+  else if (['resolved', 'closed', 'cancelled'].includes(ticket.status) && !snapshot.resolvedAt) patch.resolvedAt = new Date();
   const [updated] = await tx.update(ticketSlaSnapshots).set(patch).where(eq(ticketSlaSnapshots.id, snapshot.id)).returning(); return updated;
 }
 
@@ -114,20 +115,30 @@ export async function tickSla(now = new Date()) {
   return getDb().transaction(async (tx) => {
     const lock = await tx.execute(sql`select pg_try_advisory_xact_lock(hashtext('relay-sla-tick')) as locked`);
     if (!(lock as unknown as Array<{ locked: boolean }>)[0]?.locked) return { locked: false, tickets: 0, reminders: 0 };
-    const rows = await tx.select({ ticket: tickets, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).orderBy(asc(tickets.createdAt)); let reminders = 0;
-    for (const row of rows) {
-      const snapshot = await lockedSnapshot(tx, row.ticket.companyId, row.ticket.id); if (!snapshot) continue;
-      const accrued = await accrue(tx, row.ticket.companyId, snapshot, row.ticket.createdAt, row.ticket.status, now); if (!accrued) continue;
-      const [updated] = await tx.update(ticketSlaSnapshots).set({ ...accrued.patch, resolvedAt: ['resolved','closed','cancelled'].includes(row.ticket.status) ? snapshot.resolvedAt ?? now : row.ticket.status === 'reopened' ? null : snapshot.resolvedAt }).where(eq(ticketSlaSnapshots.id, snapshot.id)).returning();
+    const candidates = await tx.select({ id: tickets.id, companyId: tickets.companyId }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(notInArray(tickets.status, ['resolved', 'closed', 'cancelled'])).orderBy(asc(tickets.createdAt)); let reminders = 0;
+    for (const candidate of candidates) {
+      const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, candidate.id)).for('update', { skipLocked: true }); if (!ticket) continue;
+      const snapshot = await lockedSnapshot(tx, ticket.companyId, ticket.id); if (!snapshot) continue;
+      const accrued = await accrue(tx, ticket.companyId, snapshot, ticket.createdAt, ticket.status, now); if (!accrued) continue;
+      const [updated] = await tx.update(ticketSlaSnapshots).set({ ...accrued.patch, resolvedAt: ['resolved','closed','cancelled'].includes(ticket.status) ? snapshot.resolvedAt ?? now : ticket.status === 'reopened' ? null : snapshot.resolvedAt }).where(eq(ticketSlaSnapshots.id, snapshot.id)).returning();
       const clocks = [
         { name: 'response', elapsed: updated.firstResponseElapsedSeconds, target: updated.firstResponseTargetSeconds, stopped: Boolean(updated.firstResponseAt) },
         { name: 'resolution', elapsed: updated.resolutionElapsedSeconds, target: updated.resolutionTargetSeconds, stopped: Boolean(updated.resolvedAt) },
       ];
-      for (const clock of clocks) if (clock.target > 0) for (const threshold of [75, 100]) if (clock.elapsed * 100 >= clock.target * threshold) {
-        const eventKey = `sla:${row.ticket.id}:${clock.name}:${threshold}:${updated.cycle}`;
-        const inserted = await tx.insert(slaEvents).values({ companyId: row.ticket.companyId, ticketId: row.ticket.id, snapshotId: updated.id, eventType: `sla.${clock.name}.${threshold}`, dueAt: now, eventKey, details: { threshold, cycle: updated.cycle, elapsedSeconds: clock.elapsed, targetSeconds: clock.target } }).onConflictDoNothing({ target: [slaEvents.companyId, slaEvents.eventKey] }).returning();
+      for (const clock of clocks) if (!clock.stopped && clock.target > 0) for (const threshold of [75, 100]) if (clock.elapsed * 100 >= clock.target * threshold) {
+        const cycle = clock.name === 'response' ? 1 : updated.cycle;
+        const eventKey = `sla:${ticket.id}:${clock.name}:${threshold}:${cycle}`;
+        const inserted = await tx.insert(slaEvents).values({ companyId: ticket.companyId, ticketId: ticket.id, snapshotId: updated.id, eventType: `sla.${clock.name}.${threshold}`, dueAt: now, eventKey, details: { threshold, cycle, elapsedSeconds: clock.elapsed, targetSeconds: clock.target } }).onConflictDoNothing({ target: [slaEvents.companyId, slaEvents.eventKey] }).returning();
         reminders += inserted.length;
-        if(inserted.length){const recipient=(await tx.select({email:users.email}).from(users).where(eq(users.id,row.ticket.requesterId)))[0];if(recipient)await queueMail(tx,row.ticket.companyId,'sla_reminder',eventKey,{email:recipient.email,subject:`Relay ${clock.name} SLA reminder`,text:`Ticket ${row.ticket.id} has reached the ${threshold}% ${clock.name} service target.`});}
+        if (inserted.length) {
+          let recipients: string[] = [];
+          if (threshold === 100) recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1)).map((row) => row.email);
+          else if (ticket.assigneeId) recipients = (await tx.select({ email: users.email }).from(users).where(eq(users.id, ticket.assigneeId))).map((row) => row.email);
+          else recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), eq(memberships.groupId, ticket.groupId ?? '00000000-0000-0000-0000-000000000000'), inArray(memberships.role, staffRoles))).orderBy(asc(users.id))).map((row) => row.email);
+          const kind = threshold === 100 ? 'sla_escalation' : 'sla_reminder';
+          for (const email of recipients) await queueMail(tx, ticket.companyId, kind, recipients.length > 1 ? `${eventKey}:${email}` : eventKey, { email, subject: `Relay ${clock.name} SLA ${threshold === 100 ? 'escalation' : 'reminder'}`, text: `Ticket ${ticket.id} has reached the ${threshold}% ${clock.name} service target.`, ticketId: ticket.id });
+          await tx.update(slaEvents).set({ status: 'processed', processedAt: now }).where(and(eq(slaEvents.id, inserted[0].id), eq(slaEvents.status, 'pending')));
+        }
       }
     }
     const inventory = await tx.select().from(assets);
@@ -136,7 +147,7 @@ export async function tickSla(now = new Date()) {
       const date = String(value).slice(0, 10);
       await tx.insert(deliveryJobs).values({ companyId: asset.companyId, kind: `asset.${kind}`, eventKey: `asset:${asset.id}:${kind}:${date}`, payload: JSON.stringify({ assetId: asset.id, assetTag: asset.assetTag, kind, date }) }).onConflictDoNothing({ target: [deliveryJobs.companyId, deliveryJobs.eventKey] });
     }
-    return { locked: true, tickets: rows.length, reminders };
+    return { locked: true, tickets: candidates.length, reminders };
   });
 }
 
@@ -154,15 +165,15 @@ export async function createPolicy(companyId: string, actorRole: Role, input: { 
 export async function listPolicies(companyId: string, actorRole: Role) { if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may view SLA policies'); return getDb().select().from(slaPolicies).where(eq(slaPolicies.companyId, companyId)).orderBy(asc(slaPolicies.createdAt)); }
 export async function createHoliday(companyId: string, actorRole: Role, input: { policyId: string; holidayDate: string; name: string }) { if (!['admin', 'it_manager'].includes(actorRole)) throw new Error('Only administrators may manage holidays'); if (!/^\d{4}-\d{2}-\d{2}$/.test(input.holidayDate) || !input.name.trim()) throw new Error('Holiday date and name are required'); const policy = (await getDb().select({ id: slaPolicies.id }).from(slaPolicies).where(and(eq(slaPolicies.id, input.policyId), eq(slaPolicies.companyId, companyId))))[0]; if (!policy) throw new Error('SLA policy not found'); return getDb().insert(slaHolidays).values({ companyId, policyId: input.policyId, holidayDate: input.holidayDate, name: input.name.trim() }).returning(); }
 export async function listHolidays(companyId: string, actorRole: Role, policyId: string) { if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may view SLA holidays'); return getDb().select().from(slaHolidays).where(and(eq(slaHolidays.companyId, companyId), eq(slaHolidays.policyId, policyId))).orderBy(asc(slaHolidays.holidayDate)); }
-export async function listSlaQueue(companyId: string) { return getDb().select({ ticket: tickets, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(eq(tickets.companyId, companyId)).orderBy(asc(ticketSlaSnapshots.resolutionBreached), asc(tickets.createdAt)); }
+export async function listSlaQueue(companyId: string, userId: string, role: Role) { return getDb().select({ ticket: { id: tickets.id, subject: tickets.subject, status: tickets.status, priority: tickets.priority, assigneeId: tickets.assigneeId }, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(ticketAccess(companyId, userId, role)).orderBy(asc(ticketSlaSnapshots.resolutionBreached), asc(tickets.createdAt)); }
 
 export async function listRoutingRules(companyId: string, actorRole: Role) { if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may view routing rules'); return getDb().select().from(routingRules).where(eq(routingRules.companyId, companyId)).orderBy(asc(routingRules.sortOrder)); }
-export async function routeTicket(tx: DatabaseExecutor, companyId: string, ticket: Pick<typeof tickets.$inferSelect, 'priority' | 'assigneeId'>) {
+export async function routeTicket(tx: DatabaseExecutor, companyId: string, ticket: Pick<typeof tickets.$inferSelect, 'priority' | 'assigneeId' | 'groupId'>) {
   const rules = await tx.select().from(routingRules).where(and(eq(routingRules.companyId, companyId), eq(routingRules.active, true))).orderBy(asc(routingRules.sortOrder));
   const rule = rules.find((r) => !r.priority || r.priority === ticket.priority); if (!rule) return ticket.assigneeId;
   const assignable = and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, staffRoles));
-  if (rule.targetAssigneeId) { const member = (await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.userId, rule.targetAssigneeId))))[0]; if (member) return rule.targetAssigneeId; }
-  if (rule.targetGroupId) { const member = (await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.groupId, rule.targetGroupId))).orderBy(asc(memberships.userId)).limit(1))[0]; if (member) return member.membership.userId; }
+  if (rule.targetAssigneeId) { const member = (await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.userId, rule.targetAssigneeId))))[0]; if (member) { try { await assertCanWork(tx, companyId, rule.targetAssigneeId, ticket.groupId); return rule.targetAssigneeId; } catch { /* Skip candidates outside the sensitive queue. */ } } }
+  if (rule.targetGroupId) { const candidates = await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.groupId, rule.targetGroupId))).orderBy(asc(memberships.userId)); for (const { membership } of candidates) { try { await assertCanWork(tx, companyId, membership.userId, ticket.groupId); return membership.userId; } catch { /* Skip candidates outside the sensitive queue. */ } } }
   return ticket.assigneeId;
 }
 
@@ -171,5 +182,5 @@ export async function enqueueSlaEvent(companyId: string, ticketId: string, snaps
 }
 export async function processSlaEvent(companyId: string, eventId: string) { const [event] = await getDb().update(slaEvents).set({ status: 'processed', processedAt: new Date() }).where(and(eq(slaEvents.id, eventId), eq(slaEvents.companyId, companyId), eq(slaEvents.status, 'pending'))).returning(); return event ?? null; }
 
-export async function getTicketSla(companyId: string, actorUserId: string, actorRole: Role, ticketId: string) { const ticket = await ticketFor(getDb(), companyId, ticketId); if (!staffRoles.includes(actorRole) && ticket.requesterId !== actorUserId) throw new Error('Ticket not found'); return (await getDb().select({ snapshot: ticketSlaSnapshots, policy: slaPolicies }).from(ticketSlaSnapshots).innerJoin(slaPolicies, eq(slaPolicies.id, ticketSlaSnapshots.policyId)).where(and(eq(ticketSlaSnapshots.companyId, companyId), eq(ticketSlaSnapshots.ticketId, ticketId))))[0] ?? null; }
+export async function getTicketSla(companyId: string, actorUserId: string, actorRole: Role, ticketId: string) { await visibleTicket(getDb(), companyId, actorUserId, actorRole, ticketId); return (await getDb().select({ snapshot: ticketSlaSnapshots, policy: slaPolicies }).from(ticketSlaSnapshots).innerJoin(slaPolicies, eq(slaPolicies.id, ticketSlaSnapshots.policyId)).where(and(eq(ticketSlaSnapshots.companyId, companyId), eq(ticketSlaSnapshots.ticketId, ticketId))))[0] ?? null; }
 

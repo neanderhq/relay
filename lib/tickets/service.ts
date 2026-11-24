@@ -3,7 +3,7 @@ import { and, asc, eq, or, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { attachmentBlobs, groups, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
-import { visibleTicket, staffRoles } from './access.ts';
+import { assertCanWork, visibleTicket, staffRoles } from './access.ts';
 export { staffRoles } from './access.ts';
 import { ConflictError } from '../validation.ts';
 import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
@@ -77,6 +77,7 @@ export async function createTicket(companyId: string, actorUserId: string, actor
     const priority = derivePriority(input.impact, input.urgency);
     const draft = { groupId: input.groupId ?? null, companyId, type: input.type, subject, description, requesterId: actorUserId, assigneeId, impact: input.impact, urgency: input.urgency, priority };
     assigneeId = await routeTicket(tx, companyId, draft);
+    if (assigneeId) await assertCanWork(tx, companyId, assigneeId, draft.groupId);
     const [ticket] = await tx.insert(tickets).values({ ...draft, assigneeId }).returning();
     await ensureTicketSla(tx, companyId, ticket);
     await audit(tx, companyId, ticket.id, actorUserId, 'ticket.created', { type: input.type, priority: ticket.priority });
@@ -123,6 +124,7 @@ export async function updateTicket(companyId: string, actorUserId: string, actor
     const impact = input.impact ?? current.impact; const urgency = input.urgency ?? current.urgency; level(impact); level(urgency);
     const assigneeId = input.assigneeId === undefined ? current.assigneeId : input.assigneeId;
     if (assigneeId) { const assignee = await companyUser(tx, companyId, assigneeId); if (!isStaff(assignee.membership.role as Role)) throw new Error('Assignee must be a technician or manager'); }
+    if (assigneeId) await assertCanWork(tx, companyId, assigneeId, input.groupId === undefined ? current.groupId : input.groupId);
     if (input.majorIncidentId) { const major = await visibleTicket(tx, companyId, actorUserId, actorRole, input.majorIncidentId);
       if (current.type !== 'incident' || major.type !== 'incident') throw new Error('Major incidents may group only incidents');
       const children = await tx.select({ id: tickets.id }).from(tickets).where(eq(tickets.majorIncidentId, ticketId)).limit(1); if (children.length) throw new Error('A major incident with children cannot become a child'); if (major.majorIncidentId) throw new Error('A linked child ticket cannot be used as a major incident'); }

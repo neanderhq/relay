@@ -25,3 +25,12 @@ test('workspace exposes all offer navigation areas and honest planned states', a
   assert.match(page, /coming next/);
   assert.match(page, /Current authentication state/);
 });
+
+test('invitation acceptance page is available at the emailed path and uses the accept flow', async () => {
+  const page = await readFile(new URL('../app/invitations/accept/page.tsx', import.meta.url), 'utf8');
+  assert.match(page, /useSearchParams/);
+  assert.match(page, /<Suspense/);
+  assert.match(page, /\/api\/auth\/invitations\/accept/);
+  assert.match(page, /name, password/);
+  assert.match(page, /router\.replace\('\/'\)/);
+});

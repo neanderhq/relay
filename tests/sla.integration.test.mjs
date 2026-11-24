@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fixture } from './integration-support.mjs';
-import { createPolicy, getTicketSla, enqueueSlaEvent, processSlaEvent, tickSla } from '../lib/sla/service.ts';
+import { createPolicy, getTicketSla, listSlaQueue, enqueueSlaEvent, processSlaEvent, tickSla } from '../lib/sla/service.ts';
 import { createTicket, updateTicket, addMessage } from '../lib/tickets/service.ts';
+import { unseal } from '../lib/jobs/queue.ts';
 process.env.RELAY_QUEUE_SECRET = 'isolated-sla-integration-test-queue-secret-32-characters';
 
 test('PostgreSQL SLA snapshots and tick reminders deduplicate across repeated and concurrent runs', async (t) => {
-  const { sql, companyId, otherCompanyId, userId, requesterId } = await fixture(t);
+  const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
   const workingHours = Object.fromEntries(Array.from({ length: 7 }, (_, day) => [String(day), [{ start: '00:00', end: '23:59' }]]));
   const targets = Object.fromEntries(['p1', 'p2', 'p3', 'p4'].map((priority) => [priority, { firstResponseSeconds: 1, resolutionSeconds: 864000 }]));
   await createPolicy(companyId, 'it_manager', { name: 'CI policy', timezone: 'Europe/Rome', targets, workingHours });
@@ -30,6 +31,11 @@ test('PostgreSQL SLA snapshots and tick reminders deduplicate across repeated an
   assert.equal(count, 1);
 
   const tickTicket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Tick dedupe', description: 'Verify reminder dedupe', impact: 2, urgency: 2 });
+  const outside = await addUser('technician');
+  const [sensitiveGroup] = await sql`insert into groups(company_id,name,sensitive) values(${companyId},'SLA sensitive',true) returning id`;
+  await sql`update tickets set group_id=${sensitiveGroup.id} where id=${tickTicket.id}`;
+  assert.equal((await listSlaQueue(companyId, outside.id, 'technician')).some((row) => row.ticket.id === tickTicket.id), false);
+  await assert.rejects(() => getTicketSla(companyId, outside.id, 'technician', tickTicket.id), /Ticket not found/);
   const now = new Date(Date.now() + 5 * 60_000);
   const concurrent = await Promise.all([tickSla(now), tickSla(now)]);
   const remindersCreated = concurrent.reduce((sum, result) => sum + result.reminders, 0);
@@ -42,4 +48,42 @@ test('PostgreSQL SLA snapshots and tick reminders deduplicate across repeated an
   assert.equal(uniqueCount, tickEventCount);
   const repeated = await tickSla(now);
   assert.equal(repeated.reminders, 0);
+
+  const stoppedResponse = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Stopped response clock', description: 'Already answered', impact: 2, urgency: 2 });
+  await sql`update ticket_sla_snapshots set first_response_elapsed_seconds=90,first_response_target_seconds=100,first_response_at=${now.toISOString()},last_calculated_at=${now.toISOString()} where ticket_id=${stoppedResponse.id}`;
+  await tickSla(now);
+  assert.equal((await sql`select count(*)::int as n from sla_events where ticket_id=${stoppedResponse.id} and event_type like 'sla.response.%'`)[0].n, 0);
+  const resolved = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Resolved clock', description: 'Resolved', impact: 2, urgency: 2 });
+  await sql`update tickets set status='resolved' where id=${resolved.id}`;
+  await sql`update ticket_sla_snapshots set first_response_elapsed_seconds=90,first_response_target_seconds=100,last_calculated_at=${now.toISOString()} where ticket_id=${resolved.id}`;
+  await tickSla(now);
+  assert.equal((await sql`select count(*)::int as n from sla_events where ticket_id=${resolved.id} and event_type like 'sla.response.%'`)[0].n, 0);
+  const reopened = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Reopened response', description: 'Response clock is one per ticket', impact: 2, urgency: 2 });
+  await sql`update ticket_sla_snapshots set first_response_elapsed_seconds=90,first_response_target_seconds=100,first_response_at=${now.toISOString()},cycle=2,last_calculated_at=${now.toISOString()} where ticket_id=${reopened.id}`;
+  await sql`insert into sla_events(company_id,ticket_id,snapshot_id,event_type,due_at,event_key,details) select ${companyId},${reopened.id},id,'sla.response.75',${now.toISOString()},${`sla:${reopened.id}:response:75:1`},'{}'::jsonb from ticket_sla_snapshots where ticket_id=${reopened.id}`;
+  await tickSla(now);
+  assert.equal((await sql`select count(*)::int as n from sla_events where ticket_id=${reopened.id} and event_key like '%response:%:2'`)[0].n, 0);
+
+  const deliveryTicket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'SLA delivery', description: 'Queue reminders', impact: 2, urgency: 2 });
+  await updateTicket(companyId, userId, 'it_manager', deliveryTicket.id, { version: deliveryTicket.version, assigneeId: userId });
+  const deliveryNow = new Date(Date.now() + 6 * 60_000);
+  await tickSla(deliveryNow);
+  await tickSla(deliveryNow);
+  const jobs = await sql`select event_key,payload from delivery_jobs where company_id=${companyId} and event_key like ${`sla:${deliveryTicket.id}:%`}`;
+  const [{ eventCount }] = await sql`select count(*)::int as "eventCount" from sla_events where ticket_id=${deliveryTicket.id}`;
+  assert.equal(jobs.length, eventCount);
+  assert.ok(jobs.length > 0);
+  assert.equal(new Set(jobs.map((job) => job.event_key)).size, jobs.length);
+  const [{ email: expectedEmail }] = await sql`select email from users where id=${userId}`;
+  assert.ok(jobs.every((job) => unseal(job.payload).email === expectedEmail));
+
+  const racing = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'SLA lock race', description: 'Reopen under lock', impact: 2, urgency: 2 });
+  let unlock; let locked;
+  const gate = new Promise((resolve) => { unlock = resolve; });
+  const didLock = new Promise((resolve) => { locked = resolve; });
+  const transaction = sql.begin(async (tx) => { await tx`select id from tickets where id=${racing.id} for update`; await tx`select id from ticket_sla_snapshots where ticket_id=${racing.id} for update`; await tx`update tickets set status='reopened',resolved_at=null where id=${racing.id}`; await tx`update ticket_sla_snapshots set cycle=2,resolved_at=null where ticket_id=${racing.id}`; locked(); await gate; });
+  await didLock;
+  const racingTick = tickSla(new Date(Date.now() + 60_000));
+  unlock(); await transaction; await racingTick;
+  assert.equal((await getTicketSla(companyId, userId, 'it_manager', racing.id)).snapshot.resolvedAt, null);
 });
