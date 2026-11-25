@@ -6,7 +6,7 @@
 This matrix records the current state against the authoritative offer at
 `/Users/ibrahimghost/Desktop/Consegna-Sourabh/review-22nov/relay-scope.md`.
 Labels mean **Pass** (implemented and checked), **Partial** (some behavior is
-implemented), **Not run** (no evidence collected), or **Blocked** (a dependency
+implemented), **Not assessed** (no evidence collected), or **Blocked** (a dependency
 prevents verification). This is a delivery snapshot, not a claim that the full
 offer is complete.
 
@@ -65,7 +65,7 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Articles, inbound mailbox, outbound replies, invitations, resets, retries and loop prevention | Company-scoped knowledge articles support visibility, draft/published/archived states, review dates, and owner/reviewer separation. Mail supports inbound message handling and deduplication, ticket-thread matching, generated-loop suppression, and queued outbound replies with idempotency and bounded retry metadata. No provider or scheduler is configured, so actual delivery is not verified; SPF/DKIM sender authenticity checks are not performed. | Partial |
+| Articles, inbound mailbox, outbound replies, invitations, resets, retries and loop prevention | Company-scoped knowledge articles support visibility, draft/published/archived states, review dates, and owner/reviewer separation; IT staff can archive draft or published articles, requesters receive 403, another company receives 404, and archived articles are hidden from employee listings. Invitations are created as encrypted queued messages and accepted once through the invitation route, which creates a session and rejects replay. Password resets issue a usable single-use recovery token through the request and reset handlers, and the owner-controlled break-glass reset queues an owner email, reactivates the admin and rejects token replay. Mail supports inbound message handling and deduplication, ticket-thread matching, generated-loop suppression, and queued outbound replies with idempotency and bounded retry/backoff state. No provider or scheduler is configured, so actual delivery is not verified; SPF/DKIM sender authenticity checks are not performed. | Partial |
 
 ## SCOPE 9 — Reports and recovery
 
@@ -95,5 +95,5 @@ The local recovery slice adds company-scoped ticket archive/restore records with
 | --- | --- | --- |
 | Database and attachment backup restore | HMAC-authenticated manifests are available locally, but there is no configured dump/object-storage provider or verified end-to-end restore. | Blocked until approved storage and backup credentials exist; verify a full restore before acceptance. |
 | Mail delivery and scheduler | Queue/retry state exists but no provider or worker is configured. | Blocked until provider and scheduler are configured. |
-| Satisfaction and approval reporting | Input routes and pure calculations are covered locally; PostgreSQL authorization integration is not run here. | Run with isolated two-company fixtures. |
-| Archive/private attachment boundaries | Role and tenant checks are implemented; full byte round-trip and revoked-session integration are pending. | Add database fixture and storage round-trip before acceptance. |
+| Satisfaction and approval reporting | Rating submission, satisfaction and approval summaries, and two-company authorization run against PostgreSQL. | Pass locally and in CI for 64b91f4; see [delivery-matrix.md](delivery-matrix.md). |
+| Archive/private attachment boundaries | Ticket archive/restore, private attachment byte round-trip in the database, and revoked/expired session rejection run against PostgreSQL. Durable external file storage is not configured. | Pass locally and in CI for 64b91f4 for database-stored bytes; durable storage round-trip remains outside the delivered scope. |
