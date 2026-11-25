@@ -41,7 +41,7 @@ export async function listPeople(companyId: string) {
 }
 
 export async function listActiveDirectory(companyId: string) {
-  const people = await getDb().select({ id: users.id, name: users.name })
+  const people = await getDb().select({ id: users.id, name: users.name, role: memberships.role })
     .from(memberships).innerJoin(users, eq(users.id, memberships.userId))
     .where(and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true)));
   return { people };

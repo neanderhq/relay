@@ -4,6 +4,7 @@ import { assets, changeApprovals, changeAssets, changeAudit, changeServices, cha
 import { ConflictError, enumValue, ForbiddenError, NotFoundError, optionalDate, optionalString } from '../validation.ts';
 import type { Role } from '../auth/authorization.ts';
 import { queueMail } from '../jobs/queue.ts';
+import { assertActiveStaff } from '../people/staff.ts';
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 const required = (v: unknown, field: string) => { if (typeof v !== 'string' || !v.trim()) throw new Error(`${field} is required`); return v.trim(); };
 export function validateChangePlans(input: { risk: unknown; implementationPlan: unknown; testPlan: unknown; rollbackPlan: unknown }) { const risk = Number(input.risk); if (!Number.isInteger(risk) || risk < 1 || risk > 5) throw new Error('Risk must be an integer from 1 to 5'); return { risk, implementationPlan: required(input.implementationPlan, 'Implementation plan'), testPlan: required(input.testPlan, 'Test plan'), rollbackPlan: required(input.rollbackPlan, 'Rollback plan') }; }
@@ -15,14 +16,14 @@ async function activeMember(tx: DatabaseExecutor, companyId: string, userId: str
 export async function listChanges(companyId: string, actorUserId: string, actorRole: Role) { const db=getDb();const rows=await db.select().from(changes).where(and(eq(changes.companyId, companyId), staff.includes(actorRole) ? undefined : eq(changes.requesterId, actorUserId))).orderBy(asc(changes.createdAt));return Promise.all(rows.map(async change=>({ ...change, services:(await db.select({id:services.id,name:services.name}).from(changeServices).innerJoin(services,eq(services.id,changeServices.serviceId)).where(eq(changeServices.changeId,change.id))),assets:(await db.select({id:assets.id,assetTag:assets.assetTag,name:assets.name}).from(changeAssets).innerJoin(assets,eq(assets.id,changeAssets.assetId)).where(eq(changeAssets.changeId,change.id))) }))); }
 export async function listChangeTemplates(companyId: string, actorRole: Role) { if (!staff.includes(actorRole)) return []; return getDb().select().from(changeTemplates).where(and(eq(changeTemplates.companyId, companyId), eq(changeTemplates.active, true))).orderBy(asc(changeTemplates.name)); }
 export async function getChange(companyId:string,actorUserId:string,actorRole:Role,changeId:string){const [change]=(await listChanges(companyId,actorUserId,actorRole)).filter(row=>row.id===changeId);if(!change)throw new NotFoundError('Change not found');return change;}
-export async function createTemplate(companyId: string, actorRole: Role, input: Record<string, unknown>) { if (!staff.includes(actorRole)) throw new Error('Only IT staff may manage changes'); const plans = validateChangePlans({ risk: input.risk, implementationPlan: input.implementationPlan, testPlan: input.testPlan, rollbackPlan: input.rollbackPlan }); const type = enumValue(input.type, changes.type.enumValues); return getDb().insert(changeTemplates).values({ companyId, name: required(input.name, 'Template name'), type, ...plans }).returning(); }
+export async function createTemplate(companyId: string, actorRole: Role, input: Record<string, unknown>) { if (!staff.includes(actorRole)) throw new ForbiddenError('Only IT staff may manage changes'); const plans = validateChangePlans({ risk: input.risk, implementationPlan: input.implementationPlan, testPlan: input.testPlan, rollbackPlan: input.rollbackPlan }); const type = enumValue(input.type, changes.type.enumValues); return getDb().insert(changeTemplates).values({ companyId, name: required(input.name, 'Template name'), type, ...plans }).returning(); }
 export async function createChange(companyId: string, actorUserId: string, actorRole: Role, input: Record<string, unknown>) {
-  if (!staff.includes(actorRole)) throw new Error('Only IT staff may manage changes');
+  if (!staff.includes(actorRole)) throw new ForbiddenError('Only IT staff may manage changes');
   return getDb().transaction(async (tx) => {
     const templateId=optionalString(input.templateId); const template=templateId?(await tx.select().from(changeTemplates).where(and(eq(changeTemplates.id,templateId),eq(changeTemplates.companyId,companyId),eq(changeTemplates.active,true))))[0]:null;
-    if(templateId&&!template)throw new Error('Change template not found');
+    if(templateId&&!template)throw new NotFoundError('Change template not found');
     const plans=validateChangePlans({risk:input.risk??template?.risk,implementationPlan:input.implementationPlan??template?.implementationPlan,testPlan:input.testPlan??template?.testPlan,rollbackPlan:input.rollbackPlan??template?.rollbackPlan});
-    const type=enumValue(input.type??template?.type??'normal',changes.type.enumValues);const ownerId=optionalString(input.ownerId);if(ownerId)await activeMember(tx,companyId,ownerId);
+    const type=enumValue(input.type??template?.type??'normal',changes.type.enumValues);const ownerId=optionalString(input.ownerId);if(ownerId)await assertActiveStaff(tx,companyId,ownerId,'Change owner');
     const number=required(input.number,'Change number');
     const [change]=await tx.insert(changes).values({companyId,number,title:required(input.title,'Change title'),description:required(input.description,'Change description'),requesterId:actorUserId,ownerId:ownerId??actorUserId,templateId,type,...plans,scheduledStart:optionalDate(input.scheduledStart)??null,scheduledEnd:optionalDate(input.scheduledEnd)??null}).returning();
     const serviceIds=idList(input.services??[],'services'),assetIds=idList(input.assets??[],'assets');
@@ -32,7 +33,7 @@ export async function createChange(companyId: string, actorUserId: string, actor
   });
 }
 export async function approveChange(companyId: string, actorUserId: string, actorRole: Role, changeId: string, decision: 'approved' | 'rejected', version: number, comment?: string, idempotencyKey?: string) {
-    if (!['admin', 'it_manager'].includes(actorRole)) throw new Error('Only managers may approve changes'); if (decision !== 'approved' && decision !== 'rejected') throw new Error('Invalid change decision'); if (!Number.isInteger(version)) throw new Error('Change version is required');
+    if (!['admin', 'it_manager'].includes(actorRole)) throw new ForbiddenError('Only managers may approve changes'); if (decision !== 'approved' && decision !== 'rejected') throw new Error('Invalid change decision'); if (!Number.isInteger(version)) throw new Error('Change version is required');
   return getDb().transaction(async (tx) => {
     const change = await changeFor(tx, companyId, changeId); await activeMember(tx, companyId, actorUserId).catch(() => { throw new Error('Approver is not active in this company'); });
     if (idempotencyKey) { const old = (await tx.select().from(changeApprovals).where(and(eq(changeApprovals.changeId, changeId), eq(changeApprovals.approverId, actorUserId), eq(changeApprovals.idempotencyKey, idempotencyKey))))[0]; if (old) return old; }
@@ -45,7 +46,7 @@ export async function approveChange(companyId: string, actorUserId: string, acto
     const [approval] = await tx.insert(changeApprovals).values({ companyId, changeId, approverId: actorUserId, state: decision, version, comment: comment ?? null, decisionAt: new Date(), idempotencyKey }).returning();     await tx.insert(changeAudit).values({ companyId, changeId, actorUserId, action: `change.${decision}`, details: { version } }); return approval;
   });
 }
-export async function updateChange(companyId: string, actorUserId: string, actorRole: Role, changeId: string, body: Record<string, unknown>) { if (!staff.includes(actorRole)) throw new Error('Only IT staff may manage changes'); if (!Number.isInteger(body.version)) throw new Error('Change version is required'); const input = changePatch(body); return getDb().transaction(async (tx) => {
+export async function updateChange(companyId: string, actorUserId: string, actorRole: Role, changeId: string, body: Record<string, unknown>) { if (!staff.includes(actorRole)) throw new ForbiddenError('Only IT staff may manage changes'); if (!Number.isInteger(body.version)) throw new Error('Change version is required'); const input = changePatch(body); return getDb().transaction(async (tx) => {
     const current = await changeFor(tx, companyId, changeId);
     if (current.version !== body.version) throw new ConflictError('Change was changed by someone else; reload before retrying');
     if (input.status && input.status !== current.status && !canTransitionChange(current.status, input.status, current.status === 'pending_approval' ? 'pending' : 'approved')) throw new Error('Invalid change transition');
@@ -56,13 +57,13 @@ export async function updateChange(companyId: string, actorUserId: string, actor
     const existingAssets = (await tx.select({ id: changeAssets.assetId }).from(changeAssets).where(eq(changeAssets.changeId, changeId))).map((r) => r.id).sort();
     const material = materialKeys.some((key) => key !== 'services' && key !== 'assets' && input[key] !== undefined && input[key] !== current[key]) || (input.services && JSON.stringify([...input.services].sort()) !== JSON.stringify(existingServices)) || (input.assets && JSON.stringify([...input.assets].sort()) !== JSON.stringify(existingAssets));
     if (material && closedStatuses.includes(current.status)) throw new Error('Closed changes cannot be edited');
-    if (input.ownerId && input.ownerId !== current.ownerId) await activeMember(tx, companyId, input.ownerId);
+    if (input.ownerId && input.ownerId !== current.ownerId) await assertActiveStaff(tx, companyId, input.ownerId, 'Change owner');
     // A material edit after drafting sends the change back for approval; any earlier decision no longer applies.
     const reapprove = material && current.status !== 'draft'; const resubmit = current.status === 'draft' && input.status === 'pending_approval';
     const { emergencyReviewed, services: serviceIds, assets: assetIds, ...fields } = input;
     if (emergencyReviewed && current.type !== 'emergency') throw new Error('Post-implementation review is only for emergency changes');
     if (emergencyReviewed && !['implementing','failed','rolled_back'].includes(current.status)) throw new Error('Post-implementation review is only allowed after implementation begins');
-    if (emergencyReviewed && actorRole !== 'admin' && actorRole !== 'it_manager') throw new Error('Only a manager may record the emergency review');
+    if (emergencyReviewed && actorRole !== 'admin' && actorRole !== 'it_manager') throw new ForbiddenError('Only a manager may record the emergency review');
     const [updated] = await tx.update(changes).set({ ...fields, emergencyReviewedAt: emergencyReviewed ? new Date() : undefined, ...plans, version: current.version + 1, status: reapprove ? 'pending_approval' : input.status ?? current.status, updatedAt: new Date() }).where(and(eq(changes.id, changeId), eq(changes.companyId, companyId), eq(changes.version, Number(body.version)))).returning();
     if (!updated) throw new ConflictError('Change was changed by someone else; reload before retrying');
     if (serviceIds) {

@@ -4,7 +4,7 @@ import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { employeeImports, invitations, memberships, peopleAudit, users, departments, sites, groups } from '../../db/schema.ts';
 import { hashPassword, newOpaqueToken, tokenDigest } from '../auth/crypto.ts';
 import type { Role } from '../auth/authorization.ts';
-import { ConflictError } from '../validation.ts';
+import { ConflictError, NotFoundError } from '../validation.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
 import { canManageRole } from './service.ts';
 import { previewEmployeeCsv } from './csv.ts';
@@ -48,7 +48,7 @@ export async function previewImport(companyId: string, actorUserId: string, acto
 export async function applyImport(companyId: string, actorUserId: string, actorRole: Role, batchId: string) {
   return getDb().transaction(async (tx) => {
     const [batch] = await tx.select().from(employeeImports).where(and(eq(employeeImports.id, batchId), eq(employeeImports.companyId, companyId))).for('update');
-    if (!batch) throw new Error('Import not found');
+    if (!batch) throw new NotFoundError('Import not found');
     if (batch.appliedAt) return { ...batch, replayed: true };
     if (!batch.rows.length || batch.rows.some((r) => r.errors.length)) throw new Error('Fix preview errors before applying the import');
     const rows = await validateRows(tx, companyId, actorRole, batch.rows);

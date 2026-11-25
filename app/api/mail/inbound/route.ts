@@ -1,6 +1,6 @@
 import { jsonBody, text } from '../../../../lib/auth/http.ts';
 import { inboundAuthStatus, ingestInbound, resolveInboundCompany } from '../../../../lib/mail/service.ts';
-import { optionalStringRecord } from '../../../../lib/validation.ts';
+import { errorStatus, optionalStringRecord } from '../../../../lib/validation.ts';
 
 export async function POST(req: Request) {
   const denied = inboundAuthStatus(req.headers.get('authorization'), process.env.MAIL_INGEST_TOKEN);
@@ -22,7 +22,7 @@ export async function POST(req: Request) {
       inReplyTo: text(body.inReplyTo), references: text(body.references), headers: optionalStringRecord(body.headers),
     });
     return Response.json(result);
-  } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to ingest message' }, { status: 400 }); }
+  } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to ingest message' }, { status: errorStatus(error, 400) }); }
 }
 
 export const dynamic = 'force-dynamic';

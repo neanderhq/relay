@@ -1,6 +1,6 @@
 import { jsonBody, sessionToken } from '../../../../lib/auth/http.ts';
 import { getSession } from '../../../../lib/auth/service.ts';
-import { editArticle, publishArticle, submitArticleReview } from '../../../../lib/knowledge/service.ts';
+import { archiveArticle, editArticle, publishArticle, submitArticleReview } from '../../../../lib/knowledge/service.ts';
 import { errorStatus } from '../../../../lib/validation.ts';
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ articleId: string }> }) {
@@ -11,7 +11,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ar
   if (!body) return Response.json({ error: 'Invalid JSON' }, { status: 400 });
   try {
     const { articleId } = await params;
-    const article = body.action === 'publish'
+    const article = body.action === 'archive'
+      ? await archiveArticle(companyId, session.user.id, session.membership.role, articleId)
+      : body.action === 'publish'
       ? await publishArticle(companyId, session.user.id, session.membership.role, articleId)
       : body.action === 'review'
         ? await submitArticleReview(companyId, session.user.id, session.membership.role, articleId, String(body.reviewerId ?? ''))

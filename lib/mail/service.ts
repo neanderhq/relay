@@ -7,6 +7,7 @@ import { visibleTicket } from '../tickets/access.ts';
 import { createTicket, staffRoles } from '../tickets/service.ts';
 import { recordHumanResponse } from '../sla/service.ts';
 import type { Role } from '../auth/authorization.ts';
+import { ForbiddenError, NotFoundError } from '../validation.ts';
 const lowerHeaders = (headers: Record<string,string> = {}) => Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v).trim().toLowerCase()]));
 export function senderAddress(sender: string) { const match = sender.match(/<([^<>\s]+@[^<>\s]+)>\s*$/); return (match?.[1] ?? sender).trim().toLowerCase(); }
 const digest = (value: string) => createHash('sha256').update(value).digest();
@@ -25,7 +26,7 @@ export async function ingestInbound(companyId:string, input:{messageId:string;se
   if (ticketId) return getDb().transaction(async (tx) => {
     const [row] = await tx.insert(mailboxMessages).values({companyId,messageId:input.messageId,sender:email,subject:input.subject,body:input.body}).onConflictDoNothing({ target: [mailboxMessages.companyId, mailboxMessages.messageId] }).returning();
     if (!row) return {duplicate:true,message:(await tx.select().from(mailboxMessages).where(and(eq(mailboxMessages.companyId,companyId),eq(mailboxMessages.messageId,input.messageId))))[0]};
-    const ticket = (await tx.select().from(tickets).where(and(eq(tickets.id, ticketId), eq(tickets.companyId, companyId))))[0]; if (!ticket) throw new Error('Ticket not found');
+    const ticket = (await tx.select().from(tickets).where(and(eq(tickets.id, ticketId), eq(tickets.companyId, companyId))))[0]; if (!ticket) throw new NotFoundError('Ticket not found');
     const sender = await activeSender(tx, companyId, email); const staff = !!sender && staffRoles.includes(sender.role as Role);
     if (!sender || (sender.id !== ticket.requesterId && !staff)) throw new Error('Sender may not reply to this ticket');
     await visibleTicket(tx, companyId, sender.id, sender.role as Role, ticket.id, true);
@@ -45,9 +46,9 @@ export async function ingestInbound(companyId:string, input:{messageId:string;se
 async function queueOutbound(tx: DatabaseExecutor, companyId:string,input:{toAddress:string;subject:string;body:string;ticketId?:string|null;idempotencyKey:string}) { if (!input.toAddress.includes('@') || !input.idempotencyKey) throw new Error('Valid recipient and idempotency key are required'); const [existing] = await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey))); if (existing) return { ...existing, ...input }; const [queued] = await queueMail(tx, companyId, 'ticket_reply', input.idempotencyKey, { toAddress: input.toAddress, subject: input.subject, body: input.body, ticketId: input.ticketId ?? null }); const job = queued ? (await tx.select().from(deliveryJobs).where(eq(deliveryJobs.id, queued.id)))[0] : (await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey))))[0]; return { ...job, ...input }; }
 // Staff-only: the recipient always comes from Relay's own records, never from the client.
 export async function queueStaffEmail(companyId:string,actorUserId:string,actorRole:Role,input:{ticketId?:string|null;userId?:string|null;subject:string;body:string;idempotencyKey:string}) {
-  if (!staffRoles.includes(actorRole)) throw new Error('Only IT staff may send email'); if (!input.subject.trim() || !input.body.trim()) throw new Error('Subject and body are required'); if (!input.ticketId && !input.userId) throw new Error('A ticket or recipient is required');
+  if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may send email'); if (!input.subject.trim() || !input.body.trim()) throw new Error('Subject and body are required'); if (!input.ticketId && !input.userId) throw new Error('A ticket or recipient is required');
   return getDb().transaction(async (tx) => {
-    const ticket = input.ticketId ? (await tx.select().from(tickets).where(and(eq(tickets.id, input.ticketId), eq(tickets.companyId, companyId))))[0] : null; if (input.ticketId && !ticket) throw new Error('Ticket not found');
+    const ticket = input.ticketId ? (await tx.select().from(tickets).where(and(eq(tickets.id, input.ticketId), eq(tickets.companyId, companyId))))[0] : null; if (input.ticketId && !ticket) throw new NotFoundError('Ticket not found');
     if (ticket) await visibleTicket(tx, companyId, actorUserId, actorRole, ticket.id);
     const recipientId = input.userId ?? ticket!.requesterId;
     const recipient = (await tx.select({ email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id)).where(and(eq(users.id, recipientId), eq(memberships.companyId, companyId), eq(users.active, true), eq(memberships.active, true))))[0]; if (!recipient) throw new Error('Recipient is not an active company member');

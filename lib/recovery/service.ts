@@ -42,7 +42,7 @@ async function foreignKeyColumns(tx: TransactionSql) {
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
-  if(role!=='admin')throw new Error('Only administrators may perform backup and restore');
+  if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
   return getSql().begin(async (tx) => {
     await tx.unsafe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     const tables:Record<string, BackupRow[]> = {};
@@ -72,7 +72,7 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
 }
 
 export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum:string}, sourceCompanyId:string, actorUserId:string, role:Role) {
-  if(role!=='admin')throw new Error('Only administrators may perform backup and restore');
+  if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
   const {manifest}=backup;
   if(!manifest||manifest.version!==1||!manifest.tables||!verifyBackupSignature(manifest,backup.checksum)) throw new Error('Backup signature is invalid');
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(manifest.sourceCompanyId)||manifest.sourceCompanyId!==sourceCompanyId) throw new Error('Backup belongs to a different company');

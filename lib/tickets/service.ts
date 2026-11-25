@@ -5,7 +5,7 @@ import { attachmentBlobs, companies, deliveryJobs, groups, memberships, ticketAt
 import type { Role } from '../auth/authorization.ts';
 import { assertCanWork, visibleTicket, staffRoles } from './access.ts';
 export { staffRoles } from './access.ts';
-import { ConfigurationError, ConflictError, NotFoundError } from '../validation.ts';
+import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
 import { queueMail } from '../jobs/queue.ts';
 
@@ -59,10 +59,10 @@ async function validateGroup(tx: DatabaseExecutor, companyId: string, actorUserI
   if (!groupId) return;
   const [group] = await tx.select().from(groups).where(and(eq(groups.id, groupId), eq(groups.companyId, companyId), eq(groups.active, true)));
   if (!group) throw new NotFoundError('Group not found');
-  if (!isStaff(role)) throw new Error('Only staff may choose a queue');
+  if (!isStaff(role)) throw new ForbiddenError('Only staff may choose a queue');
   if (group.sensitive && role === 'technician') {
     const member = await companyUser(tx, companyId, actorUserId);
-    if (member.membership.groupId !== groupId) throw new Error('Group not found');
+    if (member.membership.groupId !== groupId) throw new NotFoundError('Group not found');
   }
 }
 
@@ -73,7 +73,7 @@ export async function createTicket(companyId: string, actorUserId: string, actor
     await companyUser(tx, companyId, actorUserId);
     let assigneeId = input.assigneeId ?? null;
     if (assigneeId) { const assignee = await companyUser(tx, companyId, assigneeId); if (!isStaff(assignee.membership.role as Role)) throw new Error('Assignee must be a technician or manager'); }
-    if (assigneeId && !isStaff(actorRole)) throw new Error('Only staff may assign tickets');
+    if (assigneeId && !isStaff(actorRole)) throw new ForbiddenError('Only staff may assign tickets');
     await validateGroup(tx, companyId, actorUserId, actorRole, input.groupId);
     const priority = derivePriority(input.impact, input.urgency);
     const draft = { groupId: input.groupId ?? null, companyId, type: input.type, subject, description, requesterId: actorUserId, assigneeId, impact: input.impact, urgency: input.urgency, priority };
@@ -111,7 +111,7 @@ export async function getTicket(companyId: string, actorUserId: string, actorRol
 
 export async function updateTicket(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, input: { version: number; status?: TicketStatus; impact?: number; urgency?: number; assigneeId?: string | null; majorIncidentId?: string | null; groupId?: string | null; resolution?: string; cancellationReason?: string }) {
   if (!Number.isInteger(input.version)) throw new Error('Ticket version is required');
-  if (!isStaff(actorRole) && (!['reopened', 'cancelled'].includes(input.status ?? '') || input.impact !== undefined || input.urgency !== undefined || input.assigneeId !== undefined || input.majorIncidentId !== undefined || input.groupId !== undefined || input.resolution !== undefined)) throw new Error('Only staff may update tickets');
+  if (!isStaff(actorRole) && (!['reopened', 'cancelled'].includes(input.status ?? '') || input.impact !== undefined || input.urgency !== undefined || input.assigneeId !== undefined || input.majorIncidentId !== undefined || input.groupId !== undefined || input.resolution !== undefined)) throw new ForbiddenError('Only staff may update tickets');
   if (input.status && !(input.status in ticketTransitions)) throw new Error('Invalid status');
   if (input.majorIncidentId === ticketId) throw new Error('A ticket cannot be its own major incident');
   return getDb().transaction(async (tx) => {
@@ -142,10 +142,10 @@ export async function updateTicket(companyId: string, actorUserId: string, actor
 }
 
 export async function addMessage(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, body: string, visibility: Visibility, idempotencyKey?: string) {
-  const clean = textValue(body, 'Message'); if (visibility === 'private' && !isStaff(actorRole)) throw new Error('Only staff may add private notes');
+  const clean = textValue(body, 'Message'); if (visibility === 'private' && !isStaff(actorRole)) throw new ForbiddenError('Only staff may add private notes');
   return getDb().transaction(async (tx) => {
     const ticket = await visibleTicket(tx, companyId, actorUserId, actorRole, ticketId, true);
-    if (!isStaff(actorRole) && visibility !== 'public') throw new Error('Only staff may add private notes');
+    if (!isStaff(actorRole) && visibility !== 'public') throw new ForbiddenError('Only staff may add private notes');
     if (!isStaff(actorRole) && ticket.requesterId !== actorUserId) throw new NotFoundError('Ticket not found');
     if (idempotencyKey) { const existing = (await tx.select().from(ticketMessages).where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.idempotencyKey, idempotencyKey))))[0]; if (existing) { if (existing.authorUserId !== actorUserId || existing.visibility !== visibility || existing.body !== clean) throw new ConflictError('Reply key already used'); return existing; } }
     const [message] = await tx.insert(ticketMessages).values({ ticketId, authorUserId: actorUserId, body: clean, visibility, idempotencyKey }).returning();
@@ -174,12 +174,12 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
 }
 
 export async function addTask(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, title: string, assigneeId?: string | null, idempotencyKey?: string) {
-  if (!isStaff(actorRole)) throw new Error('Only staff may create tasks'); const clean = textValue(title, 'Task title', 200);
+  if (!isStaff(actorRole)) throw new ForbiddenError('Only staff may create tasks'); const clean = textValue(title, 'Task title', 200);
   return getDb().transaction(async (tx) => { await visibleTicket(tx, companyId, actorUserId, actorRole, ticketId, true); if (assigneeId) { const assignee = await companyUser(tx, companyId, assigneeId); if (!isStaff(assignee.membership.role as Role)) throw new Error('Task assignee must be staff'); } if (idempotencyKey) { const existing = (await tx.select().from(ticketTasks).where(and(eq(ticketTasks.ticketId, ticketId), eq(ticketTasks.idempotencyKey, idempotencyKey))))[0]; if (existing) return existing; } const [task] = await tx.insert(ticketTasks).values({ ticketId, title: clean, assigneeId: assigneeId ?? null, idempotencyKey }).returning(); await audit(tx, companyId, ticketId, actorUserId, 'ticket.task_added', { taskId: task.id }); return task; });
 }
 
 export async function linkTickets(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, linkedTicketId: string, relation: 'related' | 'duplicate') {
-  if (!isStaff(actorRole)) throw new Error('Only staff may link tickets'); if (ticketId === linkedTicketId) throw new Error('A ticket cannot link to itself');
+  if (!isStaff(actorRole)) throw new ForbiddenError('Only staff may link tickets'); if (ticketId === linkedTicketId) throw new Error('A ticket cannot link to itself');
   return getDb().transaction(async (tx) => { await visibleTicket(tx, companyId, actorUserId, actorRole, ticketId, true); await visibleTicket(tx, companyId, actorUserId, actorRole, linkedTicketId); const existing = (await tx.select().from(ticketLinks).where(and(eq(ticketLinks.ticketId, ticketId), eq(ticketLinks.linkedTicketId, linkedTicketId), eq(ticketLinks.relation, relation))))[0]; if (existing) return existing; const [link] = await tx.insert(ticketLinks).values({ ticketId, linkedTicketId, relation, createdBy: actorUserId }).returning(); await audit(tx, companyId, ticketId, actorUserId, 'ticket.linked', { linkedTicketId, relation }); return link; });
 }
 
@@ -191,7 +191,7 @@ export async function addAttachment(companyId: string, actorUserId: string, acto
   if (!filename || filename.length > 255) throw new Error('Attachment filename is required');
   if (!input.bytes.byteLength || input.bytes.byteLength > MAX_ATTACHMENT_BYTES) throw new Error('Attachment must be between 1 byte and 25 MB');
   if (input.visibility !== 'public' && input.visibility !== 'private') throw new Error('Invalid attachment visibility');
-  if (!isStaff(actorRole) && input.visibility !== 'public') throw new Error('Only staff may add private attachments');
+  if (!isStaff(actorRole) && input.visibility !== 'public') throw new ForbiddenError('Only staff may add private attachments');
   const contentType = /^[\w.+-]+\/[\w.+-]+$/.test(input.contentType.trim()) ? input.contentType.trim().toLowerCase() : 'application/octet-stream';
   const content = Buffer.from(input.bytes); const sha256 = sha256Hex(content);
   return getDb().transaction(async (tx) => {
@@ -219,7 +219,8 @@ export async function readAttachment(companyId: string, actorUserId: string, act
 }
 
 export async function updateTask(companyId: string, actorUserId: string, role: Role, ticketId: string, taskId: string, status: 'open' | 'in_progress' | 'completed' | 'cancelled') {
-  if (!isStaff(role) || !['open', 'in_progress', 'completed', 'cancelled'].includes(status)) throw new Error('Invalid staff task update');
+  if (!isStaff(role)) throw new ForbiddenError('Only staff may update tasks');
+  if (!['open', 'in_progress', 'completed', 'cancelled'].includes(status)) throw new Error('Invalid staff task update');
   return getDb().transaction(async (tx) => {
     await visibleTicket(tx, companyId, actorUserId, role, ticketId, true);
     const [task] = await tx.update(ticketTasks).set({ status, updatedAt: new Date() }).where(and(eq(ticketTasks.id, taskId), eq(ticketTasks.ticketId, ticketId))).returning();

@@ -2,7 +2,7 @@ import { and, asc, count, eq, exists, ilike, inArray, or } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
 import { knowledgeArticles, ticketMessages, tickets, ticketViews } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
-import { ConflictError } from '../validation.ts';
+import { ConflictError, ForbiddenError } from '../validation.ts';
 import { ticketAccess, visibleTicket, staffRoles } from './access.ts';
 import { serializeTicket, updateTicket, ticketTransitions, type TicketStatus } from './service.ts';
 export type TicketFilters = { status?: string; priority?: string; assigneeId?: string; groupId?: string; q?: string; page?: number; pageSize?: number };
@@ -42,7 +42,7 @@ export async function saveView(companyId: string, userId: string, name: string, 
 export async function listViews(companyId: string, userId: string) { return getDb().select().from(ticketViews).where(and(eq(ticketViews.companyId, companyId), eq(ticketViews.userId, userId))).orderBy(asc(ticketViews.name)); }
 // Each record has an independent transaction/version; partial conflicts are explicit and never silently overwrite.
 export async function bulkUpdateTickets(companyId: string, userId: string, role: Role, records: Array<{ id: string; version: number }>, changes: Parameters<typeof updateTicket>[4]) {
-  if (!staffRoles.includes(role)) throw new Error('Only staff may update tickets in bulk');
+  if (!staffRoles.includes(role)) throw new ForbiddenError('Only staff may update tickets in bulk');
   if (!Array.isArray(records) || !records.length || records.length > 100 || new Set(records.map((r) => r.id)).size !== records.length) throw new Error('Select 1–100 distinct tickets');
   const allowed = new Set(['version','status','assigneeId','groupId','impact','urgency','resolution']);
   if (Object.keys(changes).some((k) => !allowed.has(k))) throw new Error('Unsupported bulk change');

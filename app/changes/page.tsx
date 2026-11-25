@@ -6,7 +6,7 @@ type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type ChangeType = 'standard' | 'normal' | 'emergency';
 type ChangeTemplate = { id: string; name: string; type: ChangeType; risk: number; implementationPlan: string; testPlan: string; rollbackPlan: string };
 type Change = { id: string; number: string; title: string; description: string; type: ChangeType; status: string; version: number; requesterId: string; ownerId: string | null; outcome: string | null };
-type Person = { id: string; name: string };
+type Person = { id: string; name: string; role: Role };
 type Me = { user: { id: string; companyId: string; role: Role } };
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 const approvers: Role[] = ['admin', 'it_manager'];
@@ -36,7 +36,8 @@ export default function ChangesPage() {
       ]);
       setRows(changeData.changes ?? []);
       setTemplates(changeData.templates ?? []);
-      setPeople(peopleData.people ?? []);
+      // Owner and reviewer pickers only offer IT staff; the server enforces the same rule.
+      setPeople(((peopleData.people ?? []) as Person[]).filter((person) => staff.includes(person.role)));
       setTemplateId((current) => current || changeData.templates?.[0]?.id || '');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load changes.');

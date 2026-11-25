@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type Article = { id: string; title: string; body: string; visibility: 'employee' | 'it_only'; status: 'draft' | 'review' | 'published' | 'archived'; ownerId: string; reviewerId: string | null; version: number };
-type Person = { id: string; name: string };
+type Person = { id: string; name: string; role: Role };
 type Me = { user: { id: string; companyId: string; role: Role } };
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 
@@ -30,7 +30,8 @@ export default function Knowledge() {
         readJson(await fetch(`/api/people/directory?companyId=${encodeURIComponent(user.companyId)}`)),
       ]);
       setArticles(articleData.articles ?? []);
-      setPeople(peopleData.people ?? []);
+      // Owner and reviewer pickers only offer IT staff; the server enforces the same rule.
+      setPeople(((peopleData.people ?? []) as Person[]).filter((person) => staff.includes(person.role)));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load knowledge articles.');
     }
@@ -106,6 +107,7 @@ export default function Knowledge() {
             </form>
           </>}
           {isStaff && isReviewer && article.status === 'review' && <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'publish' }, 'Article published.')}>Publish article</button>}
+          {isStaff && (article.status === 'draft' || article.status === 'published') && <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'archive' }, 'Article archived.')}>Archive article</button>}
         </li>;
       })}</ul>}
     </section>

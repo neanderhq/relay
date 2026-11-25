@@ -27,6 +27,9 @@ export async function getSession(token: string | undefined, companyId?: string) 
   return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
 }
 
+// A valid session for another company is forbidden, not anonymous.
+export async function deniedStatus(token: string | undefined) { return (await getSession(token)) ? 403 : 401; }
+
 export async function revokeSession(token: string | undefined) {
   if (!token) return;
   await getDb().update(sessions).set({ revokedAt: new Date() }).where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt)));

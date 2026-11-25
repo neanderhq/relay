@@ -23,6 +23,16 @@ test('ticket replies follow requester and inbound email configuration rules', as
     if (previousAddress === undefined) delete process.env.MAIL_INBOUND_ADDRESS; else process.env.MAIL_INBOUND_ADDRESS = previousAddress;
     if (previousToken === undefined) delete process.env.MAIL_INGEST_TOKEN; else process.env.MAIL_INGEST_TOKEN = previousToken;
   });
+  // Snapshot the requester's account and memberships so a failed assertion cannot leak changed access into later tests.
+  const snapshotRequester = async () => {
+    const [{ active }] = await sql`select active from users where id=${requesterId}`;
+    const rows = await sql`select user_id, company_id, role, manager_id, department_id, site_id, group_id, active from memberships where user_id=${requesterId}`;
+    return async () => {
+      await sql`update users set active=${active} where id=${requesterId}`;
+      await sql`delete from memberships where user_id=${requesterId}`;
+      for (const row of rows) await sql`insert into memberships ${sql(row)}`;
+    };
+  };
 
   await t.test('does not email the requester when that same person replies as staff', async () => {
     const selfTicket = await createTicket(companyId, requesterId, 'requester', ticketInput('Requester replied'));
@@ -118,25 +128,39 @@ test('ticket replies follow requester and inbound email configuration rules', as
 
   await t.test('does not email inactive requesters', async () => {
     const inactiveTicket = await createTicket(companyId, requesterId, 'requester', ticketInput('Inactive requester'));
-    await sql`update users set active=false where id=${requesterId}`;
-    await addMessage(companyId, userId, 'it_manager', inactiveTicket.id, 'Staff response', 'public');
-    assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${inactiveTicket.id} and kind='ticket_reply'`)[0].n, 0);
-    await sql`update users set active=true where id=${requesterId}`;
+    const restoreRequester = await snapshotRequester();
+    try {
+      await sql`update users set active=false where id=${requesterId}`;
+      await addMessage(companyId, userId, 'it_manager', inactiveTicket.id, 'Staff response', 'public');
+      assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${inactiveTicket.id} and kind='ticket_reply'`)[0].n, 0);
+    } finally { await restoreRequester(); }
   });
 
   await t.test('does not email requesters with inactive company membership', async () => {
     const inactiveMembershipTicket = await createTicket(companyId, requesterId, 'requester', ticketInput('Inactive requester membership'));
-    await sql`update memberships set active=false where company_id=${companyId} and user_id=${requesterId}`;
-    await addMessage(companyId, userId, 'it_manager', inactiveMembershipTicket.id, 'Staff response', 'public');
-    assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${inactiveMembershipTicket.id} and kind='ticket_reply'`)[0].n, 0);
-    await sql`update memberships set active=true where company_id=${companyId} and user_id=${requesterId}`;
+    const restoreRequester = await snapshotRequester();
+    try {
+      await sql`update memberships set active=false where company_id=${companyId} and user_id=${requesterId}`;
+      await addMessage(companyId, userId, 'it_manager', inactiveMembershipTicket.id, 'Staff response', 'public');
+      assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${inactiveMembershipTicket.id} and kind='ticket_reply'`)[0].n, 0);
+    } finally { await restoreRequester(); }
   });
 
   await t.test('does not email requesters who are members only of another company', async () => {
     const foreignMembershipTicket = await createTicket(companyId, requesterId, 'requester', ticketInput('Foreign requester membership'));
-    await sql`delete from memberships where company_id=${companyId} and user_id=${requesterId}`;
-    await sql`insert into memberships (company_id, user_id, role, active) values (${otherCompanyId}, ${requesterId}, 'requester', true)`;
-    await addMessage(companyId, userId, 'it_manager', foreignMembershipTicket.id, 'Staff response', 'public');
-    assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${foreignMembershipTicket.id} and kind='ticket_reply'`)[0].n, 0);
+    const restoreRequester = await snapshotRequester();
+    try {
+      await sql`delete from memberships where company_id=${companyId} and user_id=${requesterId}`;
+      await sql`insert into memberships (company_id, user_id, role, active) values (${otherCompanyId}, ${requesterId}, 'requester', true)`;
+      await addMessage(companyId, userId, 'it_manager', foreignMembershipTicket.id, 'Staff response', 'public');
+      assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${foreignMembershipTicket.id} and kind='ticket_reply'`)[0].n, 0);
+    } finally { await restoreRequester(); }
+  });
+
+  await t.test('restores the requester membership after membership-changing checks', async () => {
+    const [user] = await sql`select active from users where id=${requesterId}`;
+    assert.equal(user.active, true);
+    const rows = await sql`select company_id, role, active from memberships where user_id=${requesterId}`;
+    assert.deepEqual(rows.map((row) => ({ ...row })), [{ company_id: companyId, role: 'requester', active: true }]);
   });
 });
