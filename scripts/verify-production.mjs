@@ -20,6 +20,11 @@ try {
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin,{waitUntil:'networkidle'});
   assert.equal(await page.title(),project.name);await page.getByRole('heading',{name:'Work clearly. Resolve reliably.'}).waitFor();
+  for(const [path,heading,section] of [['/changes','Changes','Change requests'],['/knowledge','Knowledge','Articles'],['/problems','Problems','Problem records']]){
+    const response=await page.goto(origin+path,{waitUntil:'networkidle'});assert.equal(response?.status(),200,`${path} page response`);
+    await page.getByRole('heading',{name:heading,exact:true}).waitFor();await page.getByRole('heading',{name:section,exact:true}).waitFor();
+  }
+  await page.goto(origin,{waitUntil:'networkidle'});
   const assets=await page.locator('script[src]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('src')));
   assert.ok(assets.some(s=>s.startsWith('/_next/static/')));
   for(const asset of assets){const r=await fetch(new URL(asset,origin));assert.equal(r.status,200);}
