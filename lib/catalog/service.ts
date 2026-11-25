@@ -3,7 +3,7 @@ import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { catalogApprovals, catalogAudit, catalogForms, catalogRequests, catalogTasks, memberships, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { queueMail } from '../jobs/queue.ts';
-import { ConflictError, ForbiddenError } from '../validation.ts';
+import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 
 export type CatalogItemType = 'laptop' | 'software' | 'starter' | 'leaver';
 export type ApprovalStage = 'manager' | 'service_owner';
@@ -29,7 +29,7 @@ async function activeUser(tx: DatabaseExecutor, companyId: string, userId: strin
 async function companyRequest(tx: DatabaseExecutor, companyId: string, requestId: string, lock = false) {
   const query = tx.select().from(catalogRequests).where(and(eq(catalogRequests.id, requestId), eq(catalogRequests.companyId, companyId)));
   const request = (await (lock ? query.for('update') : query))[0];
-  if (!request) throw new Error('Catalog request not found');
+  if (!request) throw new NotFoundError('Catalog request not found');
   return request;
 }
 async function audit(tx: DatabaseExecutor, companyId: string, requestId: string, actorUserId: string, action: string, details: Record<string, unknown> = {}) { await tx.insert(catalogAudit).values({ companyId, requestId, actorUserId, action, details }); }

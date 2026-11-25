@@ -5,6 +5,8 @@ import { fixture, requireDatabaseUrl } from './integration-support.mjs';
 import { unseal } from '../lib/jobs/queue.ts';
 import { POST as requestRecovery } from '../app/api/auth/recovery/request/route.ts';
 import { POST as resetPassword } from '../app/api/auth/recovery/reset/route.ts';
+import { POST as setRecoveryOwner } from '../app/api/recovery/owner/route.ts';
+import { GET as exportAudit } from '../app/api/reports/export/audit/route.ts';
 
 process.env.RELAY_QUEUE_SECRET ??= 'isolated-integration-test-queue-secret-32-characters';
 process.env.RELAY_PUBLIC_URL ??= 'http://localhost:3000';
@@ -12,6 +14,23 @@ process.env.RELAY_PUBLIC_URL ??= 'http://localhost:3000';
 test('guest home links to password recovery', async () => {
   const home = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
   assert.match(home, /<Link href="\/forgot-password">Forgot your password\?<\/Link>/);
+});
+
+test('password recovery pages submit to the request and reset handlers', async () => {
+  const forgotPassword = await readFile(new URL('../app/forgot-password/page.tsx', import.meta.url), 'utf8');
+  const reset = await readFile(new URL('../app/reset/page.tsx', import.meta.url), 'utf8');
+  assert.match(forgotPassword, /fetch\('\/api\/auth\/recovery\/request'/);
+  assert.match(forgotPassword, /name="email" type="email"/);
+  assert.match(reset, /fetch\('\/api\/auth\/recovery\/reset'/);
+  assert.match(reset, /useSearchParams\(\)\.get\('token'\)/);
+  assert.match(reset, /name="password" type="password"/);
+});
+
+test('recovery owner and audit export require a signed-in session', async () => {
+  const owner = await setRecoveryOwner(new Request('http://localhost/api/recovery/owner?companyId=00000000-0000-0000-0000-000000000000', { method: 'POST' }));
+  assert.equal(owner.status, 401);
+  const audit = await exportAudit(new Request('http://localhost/api/reports/export/audit?companyId=00000000-0000-0000-0000-000000000000'));
+  assert.equal(audit.status, 401);
 });
 
 test('password recovery request handler issues a usable token accepted by reset handler', { skip: !process.env.DATABASE_URL }, async (t) => {

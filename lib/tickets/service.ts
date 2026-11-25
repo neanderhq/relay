@@ -5,7 +5,7 @@ import { attachmentBlobs, companies, deliveryJobs, groups, memberships, ticketAt
 import type { Role } from '../auth/authorization.ts';
 import { assertCanWork, visibleTicket, staffRoles } from './access.ts';
 export { staffRoles } from './access.ts';
-import { ConflictError } from '../validation.ts';
+import { ConfigurationError, ConflictError, NotFoundError } from '../validation.ts';
 import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
 import { queueMail } from '../jobs/queue.ts';
 
@@ -46,7 +46,7 @@ async function audit(tx: DatabaseExecutor, companyId: string, ticketId: string, 
 }
 async function ticketFor(tx: DatabaseExecutor, companyId: string, ticketId: string) {
   const row = (await tx.select().from(tickets).where(and(eq(tickets.id, ticketId), eq(tickets.companyId, companyId))))[0];
-  if (!row) throw new Error('Ticket not found');
+  if (!row) throw new NotFoundError('Ticket not found');
   return row;
 }
 // Explicit requester projection prevents internal fields from appearing as the schema grows.
@@ -58,7 +58,7 @@ export function serializeTicket(ticket: typeof tickets.$inferSelect, role: Role)
 async function validateGroup(tx: DatabaseExecutor, companyId: string, actorUserId: string, role: Role, groupId?: string | null) {
   if (!groupId) return;
   const [group] = await tx.select().from(groups).where(and(eq(groups.id, groupId), eq(groups.companyId, companyId), eq(groups.active, true)));
-  if (!group) throw new Error('Group not found');
+  if (!group) throw new NotFoundError('Group not found');
   if (!isStaff(role)) throw new Error('Only staff may choose a queue');
   if (group.sensitive && role === 'technician') {
     const member = await companyUser(tx, companyId, actorUserId);
@@ -146,19 +146,21 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
   return getDb().transaction(async (tx) => {
     const ticket = await visibleTicket(tx, companyId, actorUserId, actorRole, ticketId, true);
     if (!isStaff(actorRole) && visibility !== 'public') throw new Error('Only staff may add private notes');
-    if (!isStaff(actorRole) && ticket.requesterId !== actorUserId) throw new Error('Ticket not found');
+    if (!isStaff(actorRole) && ticket.requesterId !== actorUserId) throw new NotFoundError('Ticket not found');
     if (idempotencyKey) { const existing = (await tx.select().from(ticketMessages).where(and(eq(ticketMessages.ticketId, ticketId), eq(ticketMessages.idempotencyKey, idempotencyKey))))[0]; if (existing) { if (existing.authorUserId !== actorUserId || existing.visibility !== visibility || existing.body !== clean) throw new ConflictError('Reply key already used'); return existing; } }
     const [message] = await tx.insert(ticketMessages).values({ ticketId, authorUserId: actorUserId, body: clean, visibility, idempotencyKey }).returning();
     if (visibility === 'public' && isStaff(actorRole)) {
       if (actorUserId !== ticket.requesterId) await recordHumanResponse(tx, companyId, ticketId);
       if (actorUserId !== ticket.requesterId) {
-        const [requester] = await tx.select({ email: users.email }).from(users).where(and(eq(users.id, ticket.requesterId), eq(users.active, true)));
+        const [requester] = await tx.select({ email: users.email }).from(memberships)
+          .innerJoin(users, eq(users.id, memberships.userId))
+          .where(and(eq(memberships.companyId, companyId), eq(memberships.userId, ticket.requesterId), eq(memberships.active, true), eq(users.active, true)));
         if (requester) {
           const [company] = await tx.select({ slug: companies.slug }).from(companies).where(eq(companies.id, companyId));
           const inbound = process.env.MAIL_INBOUND_ADDRESS?.trim() ?? '';
           const at = inbound.lastIndexOf('@');
-          if (at < 1 || at === inbound.length - 1 || /\s/.test(inbound) || inbound.indexOf('@') !== at) throw new Error('Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address');
-          if (!company) throw new Error('Mail configuration error: company reply address is unavailable');
+          if (at < 1 || at === inbound.length - 1 || /\s/.test(inbound) || inbound.indexOf('@') !== at) throw new ConfigurationError('Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address');
+          if (!company) throw new ConfigurationError('Mail configuration error: company reply address is unavailable');
           const replyTo = `${inbound.slice(0, at)}+${company.slug}@${inbound.slice(at + 1)}`.toLowerCase();
           const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || inbound.slice(at + 1);
           const messageId = `<${randomUUID()}@${fromDomain}>`;
@@ -197,7 +199,7 @@ export async function addAttachment(companyId: string, actorUserId: string, acto
     let visibility = input.visibility;
     if (input.messageId) {
       const message = (await tx.select().from(ticketMessages).where(and(eq(ticketMessages.id, input.messageId), eq(ticketMessages.ticketId, ticketId))))[0];
-      if (!message || (!isStaff(actorRole) && message.visibility !== 'public')) throw new Error('Message not found');
+    if (!message || (!isStaff(actorRole) && message.visibility !== 'public')) throw new NotFoundError('Message not found');
       if (message.visibility === 'private') visibility = 'private';
     }
     const [attachment] = await tx.insert(ticketAttachments).values({ ticketId, messageId: input.messageId ?? null, uploadedBy: actorUserId, filename, contentType, byteSize: content.byteLength, storageKey: `tickets/${ticketId}/${randomUUID()}`, visibility }).returning();
@@ -209,7 +211,7 @@ export async function addAttachment(companyId: string, actorUserId: string, acto
 export async function readAttachment(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, attachmentId: string) {
   await visibleTicket(getDb(), companyId, actorUserId, actorRole, ticketId);
   const row = (await getDb().select({ attachment: ticketAttachments, messageVisibility: ticketMessages.visibility, blob: attachmentBlobs }).from(ticketAttachments).leftJoin(ticketMessages, eq(ticketMessages.id, ticketAttachments.messageId)).leftJoin(attachmentBlobs, eq(attachmentBlobs.attachmentId, ticketAttachments.id)).where(and(eq(ticketAttachments.id, attachmentId), eq(ticketAttachments.ticketId, ticketId))))[0];
-  if (!row || (!isStaff(actorRole) && (row.attachment.visibility !== 'public' || row.messageVisibility === 'private'))) throw new Error('Attachment not found');
+  if (!row || (!isStaff(actorRole) && (row.attachment.visibility !== 'public' || row.messageVisibility === 'private'))) throw new NotFoundError('Attachment not found');
   if (!row.blob) throw new Error('Attachment content is unavailable');
   const content = Buffer.from(row.blob.content, 'base64');
   if (sha256Hex(content) !== row.blob.sha256) throw new Error('Attachment failed its integrity check');
@@ -221,7 +223,7 @@ export async function updateTask(companyId: string, actorUserId: string, role: R
   return getDb().transaction(async (tx) => {
     await visibleTicket(tx, companyId, actorUserId, role, ticketId, true);
     const [task] = await tx.update(ticketTasks).set({ status, updatedAt: new Date() }).where(and(eq(ticketTasks.id, taskId), eq(ticketTasks.ticketId, ticketId))).returning();
-    if (!task) throw new Error('Task not found');
+    if (!task) throw new NotFoundError('Task not found');
     await audit(tx, companyId, ticketId, actorUserId, 'ticket.task_updated', { taskId, status }); return task;
   });
 }

@@ -10,9 +10,9 @@ import { unseal } from '../lib/jobs/queue.ts';
 import { updatePerson } from '../lib/people/service.ts';
 import { createProblem, getProblem, linkProblemTicket, listProblems, updateProblem } from '../lib/problems/service.ts';
 import { createChange, approveChange, updateChange, listChanges } from '../lib/changes/service.ts';
-import { createTicket, updateTicket } from '../lib/tickets/service.ts';
+import { addTask, createTicket, updateTicket } from '../lib/tickets/service.ts';
 import { createSession } from '../lib/auth/service.ts';
-import { createCatalogRequest } from '../lib/catalog/service.ts';
+import { addCatalogTask, createCatalogRequest } from '../lib/catalog/service.ts';
 import { GET as getAssetRoute, PATCH as patchAssetRoute } from '../app/api/assets/[assetId]/route.ts';
 import { GET as getTicketRoute } from '../app/api/tickets/[ticketId]/route.ts';
 import { GET as getProblemRoute } from '../app/api/problems/[problemId]/route.ts';
@@ -30,6 +30,10 @@ registerHooks({
   resolve(specifier, context, nextResolve) {
     return nextResolve(specifier === 'next/headers' ? 'next/headers.js' : specifier, context);
   },
+  load(url, context, nextLoad) {
+    if (url.endsWith('/next/headers.js')) return { format: 'module', source: "export async function cookies() { return { get: () => ({ value: globalThis.__relayTestSession }) }; }", shortCircuit: true };
+    return nextLoad(url, context);
+  },
 });
 
 test('PostgreSQL custody conflicts, problem isolation and material change reapproval', async (t) => {
@@ -37,14 +41,22 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   const tickWithLock = async () => { const deadline = Date.now() + 5000; while (Date.now() < deadline) { const result = await tickSla(); if (result.locked) return result; await new Promise((resolve) => setTimeout(resolve, 10)); } assert.fail('SLA tick remained locked by another integration fixture'); };
   const otherManager = await addUser('it_manager', otherCompanyId);
   const otherManagerSession = await createSession(otherManager.id);
+  const otherRequester = await addUser('requester', otherCompanyId);
+  const otherRequesterSession = await createSession(otherRequester.id);
   const companyAManagerSession = await createSession(userId);
   const [asset] = await createAsset(companyId, 'it_manager', { assetTag: 'CI-001', type: 'equipment', name: 'Laptop' });
   const crossCompanyTicket = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Tenant boundary', description: 'Must stay in original company', impact: 3, urgency: 3 });
+  const linkedTicketForeign = await createTicket(companyId, requesterId, 'requester', { type: 'incident', subject: 'Valid foreign link target', description: 'Separate company A ticket', impact: 2, urgency: 2 });
   const problemForeign = await createProblem(companyId, userId, 'it_manager', { number: 'PR-FOREIGN-CHECK', title: 'Foreign only problem', description: 'Company A record' });
   const changeForeign = await createChange(companyId, userId, 'it_manager', { number: 'CH-FOREIGN-CHECK', title: 'Foreign only change', description: 'Company A record', type: 'normal', risk: 2, implementationPlan: 'Do it', testPlan: 'Check it', rollbackPlan: 'Undo it' });
   const [articleForeign] = await createArticle(companyId, userId, 'it_manager', { title: 'Foreign only article', body: 'Company A record', visibility: 'it_only' });
   await addUser('technician', companyId);
   const catalogForeign = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', { model: 'Foreign Laptop', startDate: '2027-01-01', reason: 'Foreign-only fixture' });
+  await sql`update catalog_requests set status='approved' where id=${catalogForeign.id}`;
+  const catalogTaskForeign = await addCatalogTask(companyId, userId, 'it_manager', catalogForeign.id, 'Prepare foreign laptop');
+  await sql`update catalog_approvals set decision='approved', decision_by=${userId}, decision_at=now() where request_id=${catalogForeign.id}`;
+  await sql`insert into ticket_satisfaction (company_id, ticket_id, respondent_id, rating, comment) values (${companyId}, ${crossCompanyTicket.id}, ${requesterId}, 5, 'Company A only')`;
+  const ticketTaskForeign = await addTask(companyId, userId, 'it_manager', crossCompanyTicket.id, 'Prepare foreign ticket');
   const attachmentsRoute = await import('../app/api/tickets/[ticketId]/attachments/route.ts');
   const companyAAttachmentForm = new FormData(); companyAAttachmentForm.set('file', new File(['company A attachment'], 'company-a.txt', { type: 'text/plain' }));
   const companyAAttachmentResponse = await attachmentsRoute.POST(new Request(`http://localhost/api/tickets/${crossCompanyTicket.id}/attachments?companyId=${companyId}`, { method: 'POST', headers: { cookie: `relay_session=${encodeURIComponent(companyAManagerSession)}` }, body: companyAAttachmentForm }), { params: Promise.resolve({ ticketId: crossCompanyTicket.id }) });
@@ -59,16 +71,16 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   ];
   for (const [kind, id, route, params, endpoint] of foreignTargets) {
     const response = await route(new Request(`http://localhost${endpoint}?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }), { params: Promise.resolve(params) });
-    assert.ok([403, 404].includes(response.status), `${kind} ${id} must be denied as 403 or hidden as 404; received ${response.status}`);
+    assert.equal(response.status, 404, `${kind} ${id} must be hidden as not found`);
   }
   const foreignArticleDenied = await patchArticleRoute(new Request(`http://localhost/api/knowledge/${articleForeign.id}?companyId=${otherCompanyId}`, { method: 'PATCH', headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}`, 'content-type': 'application/json' }, body: JSON.stringify({ version: articleForeign.version, title: 'Changed by another company', body: 'No access', visibility: 'it_only' }) }), { params: Promise.resolve({ articleId: articleForeign.id }) });
-  assert.ok([403, 404].includes(foreignArticleDenied.status), `knowledge article ${articleForeign.id} must be denied as 403 or hidden as 404; received ${foreignArticleDenied.status}`);
+  assert.equal(foreignArticleDenied.status, 404, `knowledge article ${articleForeign.id} must be hidden as not found`);
   const foreignPerson = userId;
   const routeChecks = [
     ['../app/api/assets/[assetId]/route.ts', asset.id, { assetId: asset.id }, ['GET', 'PATCH', 'POST'], '/api/assets', { version: asset.version, name: 'Foreign edit', expectedCustodianId: null }],
     ['../app/api/catalog/[requestId]/route.ts', catalogForeign.id, { requestId: catalogForeign.id }, ['GET', 'PATCH'], '/api/catalog', { action: 'cancel', reason: 'foreign' }],
     ['../app/api/catalog/[requestId]/approvals/route.ts', catalogForeign.id, { requestId: catalogForeign.id }, ['POST'], '/api/catalog', { action: 'approved', stage: 'manager', decision: 'approved', revision: 1 }],
-    ['../app/api/catalog/[requestId]/tasks/route.ts', catalogForeign.id, { requestId: catalogForeign.id }, ['POST', 'PATCH'], '/api/catalog', { title: 'Foreign task', taskId: 'foreign-task', status: 'completed' }],
+    ['../app/api/catalog/[requestId]/tasks/route.ts', catalogForeign.id, { requestId: catalogForeign.id }, ['POST', 'PATCH'], '/api/catalog', { title: 'Foreign task', taskId: catalogTaskForeign.id, status: 'completed' }],
     ['../app/api/changes/[changeId]/route.ts', changeForeign.id, { changeId: changeForeign.id }, ['GET', 'PATCH'], '/api/changes', { version: changeForeign.version, decision: 'approved' }],
     ['../app/api/knowledge/[articleId]/route.ts', articleForeign.id, { articleId: articleForeign.id }, ['PATCH'], '/api/knowledge', { version: articleForeign.version, title: 'Foreign edit', body: 'No access', visibility: 'it_only' }],
     ['../app/api/people/[userId]/route.ts', foreignPerson, { userId: foreignPerson }, ['PATCH'], '/api/people', { name: 'Foreign edit' }],
@@ -77,11 +89,11 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
     ['../app/api/tickets/[ticketId]/archive/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST', 'DELETE'], '/api/tickets', { reason: 'foreign' }],
     ['../app/api/tickets/[ticketId]/attachments/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST'], '/api/tickets', null],
     ['../app/api/tickets/[ticketId]/attachments/[attachmentId]/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id, attachmentId: companyAAttachment.id }, ['GET'], '/api/tickets', null],
-    ['../app/api/tickets/[ticketId]/links/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST'], '/api/tickets', { linkedTicketId: crossCompanyTicket.id, relation: 'related' }],
+    ['../app/api/tickets/[ticketId]/links/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST'], '/api/tickets', { linkedTicketId: linkedTicketForeign.id, relation: 'related' }],
     ['../app/api/tickets/[ticketId]/messages/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST'], '/api/tickets', { body: 'foreign' }],
     ['../app/api/tickets/[ticketId]/satisfaction/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST'], '/api/tickets', { rating: 5 }],
     ['../app/api/tickets/[ticketId]/sla/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['GET'], '/api/tickets', null],
-    ['../app/api/tickets/[ticketId]/tasks/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST', 'PATCH'], '/api/tickets', { title: 'Foreign task', taskId: 'foreign-task', status: 'completed' }],
+    ['../app/api/tickets/[ticketId]/tasks/route.ts', crossCompanyTicket.id, { ticketId: crossCompanyTicket.id }, ['POST', 'PATCH'], '/api/tickets', { title: 'Foreign task', taskId: ticketTaskForeign.id, status: 'completed' }],
   ];
   for (const [modulePath, id, params, methods, prefix, payload] of routeChecks) {
     const handlers = await import(modulePath);
@@ -95,12 +107,47 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
       } else if (payload && method !== 'GET') request = new Request(url, { method, headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
       else request = new Request(url, { method, headers });
       const response = await handlers[method](request, { params: Promise.resolve(params) });
-      assert.ok([403, 404].includes(response.status), `${modulePath} ${method} foreign id ${id} must return 403 or 404; received ${response.status}`);
+      assert.equal(response.status, 404, `${modulePath} ${method} foreign id ${id} must be hidden as not found`);
     }
   }
-  const auditExport = await (await import('../app/api/reports/export/audit/route.ts')).GET(new Request(`http://localhost/api/reports/export/audit?companyId=${companyId}&recordId=${crossCompanyTicket.id}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }));
-  assert.ok([403, 404].includes(auditExport.status), `audit export for foreign record ${crossCompanyTicket.id} must return 403 or 404; received ${auditExport.status}`);
+  const auditExportRoute = await import('../app/api/reports/export/audit/route.ts');
+  const signedOutAuditExport = await auditExportRoute.GET(new Request(`http://localhost/api/reports/export/audit?companyId=${companyId}&recordId=${crossCompanyTicket.id}`));
+  assert.equal(signedOutAuditExport.status, 401, 'signed-out audit export must return unauthorized');
+  const auditExport = await auditExportRoute.GET(new Request(`http://localhost/api/reports/export/audit?companyId=${companyId}&recordId=${crossCompanyTicket.id}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` } }));
+  assert.equal(auditExport.status, 403, `audit export for company A must be forbidden to a company B member`);
   const exportHeaders = { cookie: `relay_session=${encodeURIComponent(otherManagerSession)}` };
+  globalThis.__relayTestSession = otherManagerSession;
+  const scopedListChecks = [
+    ['changes', '../app/api/changes/route.ts', changeForeign.id],
+    ['problems', '../app/api/problems/route.ts', problemForeign.id],
+    ['knowledge', '../app/api/knowledge/route.ts', articleForeign.id],
+    ['catalog', '../app/api/catalog/route.ts', catalogForeign.id],
+  ];
+  for (const [kind, modulePath, foreignId] of scopedListChecks) {
+    const route = await import(modulePath);
+    const response = await route.GET(new Request(`http://localhost/api/${kind}?companyId=${otherCompanyId}`, { headers: exportHeaders }));
+    assert.equal(response.status, 200, `${kind} list should be available to company B staff`);
+    assert.equal(JSON.stringify(await response.json()).includes(foreignId), false, `${kind} list must not expose company A records`);
+  }
+  const approvalsReport = await (await import('../app/api/reports/approvals/route.ts')).GET(new Request(`http://localhost/api/reports/approvals?companyId=${otherCompanyId}`, { headers: exportHeaders }));
+  assert.equal(approvalsReport.status, 200);
+  assert.equal((await approvalsReport.json()).total, 0, 'company B approval report must not include company A approvals');
+  globalThis.__relayTestSession = otherRequesterSession;
+  const requesterApprovalsReport = await (await import('../app/api/reports/approvals/route.ts')).GET(new Request(`http://localhost/api/reports/approvals?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherRequesterSession)}` } }));
+  assert.equal(requesterApprovalsReport.status, 403, 'requesters are forbidden from approval reports');
+  globalThis.__relayTestSession = otherManagerSession;
+  const satisfactionReport = await (await import('../app/api/reports/satisfaction/route.ts')).GET(new Request(`http://localhost/api/reports/satisfaction?companyId=${otherCompanyId}`, { headers: exportHeaders }));
+  assert.equal(satisfactionReport.status, 200);
+  assert.equal((await satisfactionReport.json()).responses, 0, 'company B satisfaction report must not include company A responses');
+  globalThis.__relayTestSession = otherRequesterSession;
+  const requesterSatisfactionReport = await (await import('../app/api/reports/satisfaction/route.ts')).GET(new Request(`http://localhost/api/reports/satisfaction?companyId=${otherCompanyId}`, { headers: { cookie: `relay_session=${encodeURIComponent(otherRequesterSession)}` } }));
+  assert.equal(requesterSatisfactionReport.status, 403, 'requesters are forbidden from satisfaction reports');
+  globalThis.__relayTestSession = otherManagerSession;
+  const backup = await (await import('../app/api/recovery/backup/route.ts')).POST(new Request(`http://localhost/api/recovery/backup?companyId=${otherCompanyId}`, { method: 'POST', headers: exportHeaders }));
+  assert.equal(backup.status, 403, 'only company administrators may create a backup');
+  const companyBAuditExport = await (await import('../app/api/reports/export/audit/route.ts')).GET(new Request(`http://localhost/api/reports/export/audit?companyId=${otherCompanyId}`, { headers: exportHeaders }));
+  assert.equal(companyBAuditExport.status, 200);
+  assert.doesNotMatch(await companyBAuditExport.text(), new RegExp(`${crossCompanyTicket.id}|${changeForeign.id}|${problemForeign.id}|${catalogForeign.id}`), 'company B audit export must not contain company A records');
   const assetCsv = await getAssetExportRoute(new Request(`http://localhost/api/assets?companyId=${otherCompanyId}&export=csv`, { headers: exportHeaders }));
   assert.equal(assetCsv.status, 200); assert.doesNotMatch(await assetCsv.text(), /CI-001|Laptop/);
   const reportCsv = await getReportExportRoute(new Request(`http://localhost/api/reports/export?companyId=${otherCompanyId}`, { headers: exportHeaders }));

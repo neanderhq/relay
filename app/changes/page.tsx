@@ -6,7 +6,7 @@ type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type ChangeType = 'standard' | 'normal' | 'emergency';
 type ChangeTemplate = { id: string; name: string; type: ChangeType; risk: number; implementationPlan: string; testPlan: string; rollbackPlan: string };
 type Change = { id: string; number: string; title: string; description: string; type: ChangeType; status: string; version: number; requesterId: string; ownerId: string | null; outcome: string | null };
-type Person = { id: string; name: string; role: Role; active: boolean };
+type Person = { id: string; name: string };
 type Me = { user: { id: string; companyId: string; role: Role } };
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 const approvers: Role[] = ['admin', 'it_manager'];
@@ -32,11 +32,11 @@ export default function ChangesPage() {
       setMe(user);
       const [changeData, peopleData] = await Promise.all([
         readJson(await fetch(`/api/changes?companyId=${encodeURIComponent(user.companyId)}`)),
-        readJson(await fetch(`/api/people?companyId=${encodeURIComponent(user.companyId)}`)),
+        readJson(await fetch(`/api/people/directory?companyId=${encodeURIComponent(user.companyId)}`)),
       ]);
       setRows(changeData.changes ?? []);
       setTemplates(changeData.templates ?? []);
-      setPeople((peopleData.people ?? []).filter((person: Person) => person.active));
+      setPeople(peopleData.people ?? []);
       setTemplateId((current) => current || changeData.templates?.[0]?.id || '');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load changes.');
@@ -106,7 +106,7 @@ export default function ChangesPage() {
           <label>Change number <input name="number" required /></label>
           <label>Title <input name="title" required /></label>
           <label>Description <textarea name="description" required /></label>
-          <label>Owner <select name="ownerId" defaultValue=""><option value="">Me</option>{people.filter((person) => staff.includes(person.role) && person.id !== me?.id).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+          <label>Owner <select name="ownerId" defaultValue=""><option value="">Me</option>{people.filter((person) => person.id !== me?.id).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
           <button disabled={busy || !templates.length}>Create change</button>
         </form>
       </section>

@@ -3,17 +3,17 @@ import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { problemAudit, problemTickets, problems } from '../../db/schema.ts';
 import { visibleTicket } from '../tickets/access.ts';
 import type { Role } from '../auth/authorization.ts';
-import { ConflictError, ForbiddenError } from '../validation.ts';
+import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 const required = (v: unknown, field: string) => { if (typeof v !== 'string' || !v.trim()) throw new Error(`${field} is required`); return v.trim(); };
-async function problemFor(tx: DatabaseExecutor, companyId: string, problemId: string) { const row = (await tx.select().from(problems).where(and(eq(problems.id, problemId), eq(problems.companyId, companyId))))[0]; if (!row) throw new Error('Problem not found'); return row; }
+async function problemFor(tx: DatabaseExecutor, companyId: string, problemId: string) { const row = (await tx.select().from(problems).where(and(eq(problems.id, problemId), eq(problems.companyId, companyId))))[0]; if (!row) throw new NotFoundError('Problem not found'); return row; }
 export async function listProblems(companyId: string, actorRole: Role) { if (!staff.includes(actorRole)) throw new ForbiddenError('Only IT staff may view problems'); return getDb().select().from(problems).where(eq(problems.companyId, companyId)).orderBy(asc(problems.createdAt)); }
 export async function getProblem(companyId: string, actorUserId: string, actorRole: Role, problemId: string) {
   const db = getDb(); const problem = await problemFor(db, companyId, problemId);
   const linked = await db.select({ ticketId: problemTickets.ticketId }).from(problemTickets).where(eq(problemTickets.problemId, problemId));
   const visible = [];
   for (const link of linked) { try { const ticket = await visibleTicket(db, companyId, actorUserId, actorRole, link.ticketId); visible.push({ id: ticket.id, subject: ticket.subject, status: ticket.status }); } catch { /* Hidden tickets are omitted without exposing identifiers or counts. */ } }
-  if (!staff.includes(actorRole) && visible.length === 0) throw new Error('Problem not found');
+  if (!staff.includes(actorRole) && visible.length === 0) throw new NotFoundError('Problem not found');
   const rows = await db.select().from(problemAudit).where(and(eq(problemAudit.companyId, companyId), eq(problemAudit.problemId, problemId))).orderBy(asc(problemAudit.createdAt));
   const visibleIds = new Set(visible.map((ticket) => ticket.id));
   const history = rows.filter((row) => { const ticketId = typeof row.details.ticketId === 'string' ? row.details.ticketId : null; return ticketId ? visibleIds.has(ticketId) : staff.includes(actorRole); });

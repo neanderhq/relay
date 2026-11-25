@@ -36,9 +36,13 @@ export function enumValue<Value extends string>(value: unknown, values: readonly
 
 export class ConflictError extends Error {}
 export class ForbiddenError extends Error {}
+export class NotFoundError extends Error {}
+export class ConfigurationError extends Error {}
 
-export function errorStatus(error: unknown, fallback = 404) {
+export function errorStatus(error: unknown, fallback = 400) {
   if (error instanceof ConflictError) return 409;
   if (error instanceof ForbiddenError) return 403;
+  if (error instanceof NotFoundError) return 404;
+  if (error instanceof ConfigurationError) return 500;
   return fallback;
 }

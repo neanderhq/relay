@@ -65,13 +65,13 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Articles, inbound mailbox, outbound replies, invitations, resets, retries and loop prevention | Auth routes exist; knowledge, mailbox, outbound delivery, retries, and loop prevention are not implemented. Inbound sender authenticity checks such as SPF/DKIM are not performed. | Partial |
+| Articles, inbound mailbox, outbound replies, invitations, resets, retries and loop prevention | Company-scoped knowledge articles support visibility, draft/published/archived states, review dates, and owner/reviewer separation. Mail supports inbound message handling and deduplication, ticket-thread matching, generated-loop suppression, and queued outbound replies with idempotency and bounded retry metadata. No provider or scheduler is configured, so actual delivery is not verified; SPF/DKIM sender authenticity checks are not performed. | Partial |
 
 ## SCOPE 9 — Reports and recovery
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Backlog, workload, SLA, satisfaction, exports, audits, archive and backup restore | People audit records, local reports/exports, ticket archive/restore, and HMAC-authenticated backup manifests are implemented. A real database or attachment restore is not implemented or verified. | Partial |
+| Backlog, workload, SLA, satisfaction, exports, audits, archive and backup restore | Local reports/exports, audit records, ticket archive/restore, and HMAC-authenticated backup manifests are implemented. Ticket restore reinstates an archived ticket; it does not restore a backup. A real database or attachment restore is not implemented or verified. | Partial |
 
 ## Current delivery evidence
 

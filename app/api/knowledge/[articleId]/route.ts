@@ -17,7 +17,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ar
         ? await submitArticleReview(companyId, session.user.id, session.membership.role, articleId, String(body.reviewerId ?? ''))
         : await editArticle(companyId, session.user.id, session.membership.role, articleId, body);
     return Response.json({ article });
-  } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to update article' }, { status: error instanceof Error && error.message.startsWith('Article not found') ? 404 : errorStatus(error) }); }
+  } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to update article' }, { status: errorStatus(error) }); }
 }
 
 export const dynamic = 'force-dynamic';

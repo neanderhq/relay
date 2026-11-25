@@ -6,6 +6,7 @@ import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
 import { reassignInactiveApprovalsInTransaction } from '../catalog/service.ts';
 import { assertCanWork } from '../tickets/access.ts';
+import { NotFoundError } from '../validation.ts';
 
 export type DirectoryResource = 'departments' | 'sites' | 'groups';
 const resourceTables = { departments, sites, groups } as const;
@@ -39,6 +40,13 @@ export async function listPeople(companyId: string) {
   return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
 }
 
+export async function listActiveDirectory(companyId: string) {
+  const people = await getDb().select({ id: users.id, name: users.name })
+    .from(memberships).innerJoin(users, eq(users.id, memberships.userId))
+    .where(and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true)));
+  return { people };
+}
+
 export async function createPerson(companyId: string, actorUserId: string, actorRole: Role, input: { email: string; name: string; password: string; role: Role; departmentId?: string; siteId?: string; groupId?: string }) {
   if (!validRole(input.role)) throw new Error('Invalid role');
   if (!canManageRole(actorRole, input.role)) throw new Error('Role is not permitted');
@@ -60,7 +68,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
     const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))))[0];
-    if (!row) throw new Error('Person not found');
+    if (!row) throw new NotFoundError('Person not found');
     if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
     const removingAdmin = row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
     if (removingAdmin) {

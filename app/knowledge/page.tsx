@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type Article = { id: string; title: string; body: string; visibility: 'employee' | 'it_only'; status: 'draft' | 'review' | 'published' | 'archived'; ownerId: string; reviewerId: string | null; version: number };
-type Person = { id: string; name: string; role: Role; active: boolean };
+type Person = { id: string; name: string };
 type Me = { user: { id: string; companyId: string; role: Role } };
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 
@@ -25,11 +25,12 @@ export default function Knowledge() {
     try {
       const { user } = await readJson(await fetch('/api/me')) as Me;
       setMe(user);
-      const requests = [readJson(await fetch(`/api/knowledge?companyId=${encodeURIComponent(user.companyId)}`))];
-      if (staff.includes(user.role)) requests.push(readJson(await fetch(`/api/people?companyId=${encodeURIComponent(user.companyId)}`)));
-      const [articleData, peopleData] = await Promise.all(requests);
+      const [articleData, peopleData] = await Promise.all([
+        readJson(await fetch(`/api/knowledge?companyId=${encodeURIComponent(user.companyId)}`)),
+        readJson(await fetch(`/api/people/directory?companyId=${encodeURIComponent(user.companyId)}`)),
+      ]);
       setArticles(articleData.articles ?? []);
-      setPeople((peopleData?.people ?? []).filter((person: Person) => person.active && staff.includes(person.role)));
+      setPeople(peopleData.people ?? []);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load knowledge articles.');
     }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
-type Person = { id: string; name: string; active: boolean; role: Role };
+type Person = { id: string; name: string };
 type Ticket = { id: string; subject: string; status: string };
 type Problem = { id: string; number: string; title: string; description: string; status: 'draft' | 'open' | 'known_error' | 'resolved' | 'closed'; rootCause: string | null; workaround: string | null; knownError: string | null; resolution: string | null; ownerId: string | null; version: number };
 type History = { id: string; action: string; details: Record<string, unknown>; createdAt: string };
@@ -35,12 +35,12 @@ export default function ProblemsPage() {
       const [problemData, ticketData, peopleData] = await Promise.all([
         readJson(await fetch(`/api/problems?companyId=${companyId}`)),
         readJson(await fetch(`/api/tickets?companyId=${companyId}&pageSize=100`)),
-        readJson(await fetch(`/api/people?companyId=${companyId}`)),
+        readJson(await fetch(`/api/people/directory?companyId=${companyId}`)),
       ]);
       const problemRows = problemData.problems ?? [];
       setProblems(problemRows);
       setTickets(ticketData.tickets ?? []);
-      setPeople((peopleData.people ?? []).filter((person: Person) => person.active && staff.includes(person.role)));
+      setPeople(peopleData.people ?? []);
       const targetId = problemId && problemRows.some((problem: Problem) => problem.id === problemId) ? problemId : problemRows[0]?.id ?? '';
       setSelectedId(targetId);
       if (targetId) setDetail(await readJson(await fetch(`/api/problems/${targetId}?companyId=${companyId}`)) as Detail);

@@ -169,7 +169,7 @@ export const reportExports = pgTable('report_exports', {
 });
 
 export const archivedTickets = pgTable('archived_tickets', {
-  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), archivedBy: uuid('archived_by').notNull().references(() => users.id), archivedAt: createdAt(), restoredAt: timestamp('restored_at', { withTimezone: true }), restoredBy: uuid('restored_by').references(() => users.id), reason: text('reason').notNull(),
+  id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').notNull().references(() => tickets.id, { onDelete: 'cascade' }), archivedBy: uuid('archived_by').notNull().references(() => users.id), archivedAt: timestamp('archived_at', { withTimezone: true }).notNull().defaultNow(), restoredAt: timestamp('restored_at', { withTimezone: true }), restoredBy: uuid('restored_by').references(() => users.id), reason: text('reason').notNull(),
 }, (t) => [uniqueIndex('archived_tickets_company_ticket_idx').on(t.companyId, t.ticketId)]);
 export const attachmentBlobs = pgTable('attachment_blobs', {
   attachmentId: uuid('attachment_id').primaryKey().references(() => ticketAttachments.id, { onDelete: 'cascade' }), content: text('content').notNull(), sha256: text('sha256').notNull(), createdAt: createdAt(),
