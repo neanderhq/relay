@@ -151,16 +151,20 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
     const [message] = await tx.insert(ticketMessages).values({ ticketId, authorUserId: actorUserId, body: clean, visibility, idempotencyKey }).returning();
     if (visibility === 'public' && isStaff(actorRole)) {
       if (actorUserId !== ticket.requesterId) await recordHumanResponse(tx, companyId, ticketId);
-      const [requester] = await tx.select({ email: users.email }).from(users).where(eq(users.id, ticket.requesterId));
-      if (requester) {
-        const [company] = await tx.select({ slug: companies.slug }).from(companies).where(eq(companies.id, companyId));
-        const inbound = process.env.MAIL_INBOUND_ADDRESS ?? '';
-        const at = inbound.lastIndexOf('@');
-        const replyTo = at > 0 && company ? `${inbound.slice(0, at)}+${company.slug}@${inbound.slice(at + 1)}`.toLowerCase() : undefined;
-        const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || inbound.split('@').at(-1) || 'localhost';
-        const messageId = `<${randomUUID()}@${fromDomain}>`;
-        const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, { email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`, text: clean, messageId, ticketId, companySlug: company?.slug, replyTo });
-        if (queued) await tx.update(deliveryJobs).set({ outboundMessageId: messageId, ticketId }).where(eq(deliveryJobs.id, queued.id));
+      if (actorUserId !== ticket.requesterId) {
+        const [requester] = await tx.select({ email: users.email }).from(users).where(and(eq(users.id, ticket.requesterId), eq(users.active, true)));
+        if (requester) {
+          const [company] = await tx.select({ slug: companies.slug }).from(companies).where(eq(companies.id, companyId));
+          const inbound = process.env.MAIL_INBOUND_ADDRESS?.trim() ?? '';
+          const at = inbound.lastIndexOf('@');
+          if (at < 1 || at === inbound.length - 1 || /\s/.test(inbound) || inbound.indexOf('@') !== at) throw new Error('Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address');
+          if (!company) throw new Error('Mail configuration error: company reply address is unavailable');
+          const replyTo = `${inbound.slice(0, at)}+${company.slug}@${inbound.slice(at + 1)}`.toLowerCase();
+          const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || inbound.slice(at + 1);
+          const messageId = `<${randomUUID()}@${fromDomain}>`;
+          const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, { email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`, text: clean, messageId, ticketId, companySlug: company.slug, replyTo });
+          if (queued) await tx.update(deliveryJobs).set({ outboundMessageId: messageId, ticketId }).where(eq(deliveryJobs.id, queued.id));
+        }
       }
     }
     await audit(tx, companyId, ticketId, actorUserId, visibility === 'private' ? 'ticket.private_note_added' : 'ticket.reply_added', {}); return message;

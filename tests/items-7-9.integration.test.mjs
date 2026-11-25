@@ -54,6 +54,8 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   assert.equal(missingOwner.status,404);assert.equal((await missingOwner.json()).error,'No recoverable owner email is configured for this company');
   const ownerSession=await createSession(userId);
   const ownerEmail=(await sql`select email from users where id=${userId}`)[0].email;
+  const signedOutOwnerSettings=await getOwnerRoute(new Request(`http://localhost/api/recovery/owner?companyId=${companyId}`));
+  assert.equal(signedOutOwnerSettings.status,401);
   const configuredOwner=await recordOwnerRoute(new Request(`http://localhost/api/recovery/owner?companyId=${companyId}`,{method:'POST',headers:{cookie:`relay_session=${encodeURIComponent(ownerSession)}`,'content-type':'application/json'},body:JSON.stringify({ownerEmail:'temporary-owner@example.test'})}));
   assert.equal(configuredOwner.status,200);
   const recordedOwner=await recordOwnerRoute(new Request(`http://localhost/api/recovery/owner?companyId=${companyId}`,{method:'POST',headers:{cookie:`relay_session=${encodeURIComponent(ownerSession)}`,'content-type':'application/json'},body:JSON.stringify({ownerEmail})}));

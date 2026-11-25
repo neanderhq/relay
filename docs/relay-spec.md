@@ -65,13 +65,13 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Articles, inbound mailbox, outbound replies, invitations, resets, retries and loop prevention | Auth routes exist; knowledge, mailbox, outbound delivery, retries, and loop prevention are not implemented. | Partial |
+| Articles, inbound mailbox, outbound replies, invitations, resets, retries and loop prevention | Auth routes exist; knowledge, mailbox, outbound delivery, retries, and loop prevention are not implemented. Inbound sender authenticity checks such as SPF/DKIM are not performed. | Partial |
 
 ## SCOPE 9 — Reports and recovery
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Backlog, workload, SLA, satisfaction, exports, audits, archive and backup restore | People audit records exist; reports, archive, attachments, and verified backup/restore do not. | Partial |
+| Backlog, workload, SLA, satisfaction, exports, audits, archive and backup restore | People audit records, local reports/exports, ticket archive/restore, and HMAC-SHA256-authenticated backup manifests are implemented. Manifests do not perform a database or attachment restore; end-to-end recovery is not verified. | Partial |
 
 ## Current delivery evidence
 
@@ -83,17 +83,17 @@ status; this file remains a record of the original offer scope.
 
 ## Knowledge, mail, reporting evidence (local slice)
 
-The local implementation adds company-scoped knowledge articles with employee versus IT-only visibility, draft/published/archived states, review due dates, and owner/reviewer separation. Mail ingestion deduplicates provider message IDs, rejects unknown senders, matches explicit ticket thread markers, and suppresses generated-loop messages. Outbound mail has idempotency keys, queued/sent/failed states, bounded retry timestamps, and durable error fields; there is no configured provider or scheduler, so no actual round-trip delivery is claimed. Reports calculate backlog, aging, workload, and resolution counts from ticket data and authorized CSV exports exclude private messages and attachments while recording export audits. Satisfaction and approval-specific report inputs, archive/restore, and verified database/attachment/configuration recovery remain unresolved.
+The local implementation adds company-scoped knowledge articles with employee versus IT-only visibility, draft/published/archived states, review due dates, and owner/reviewer separation. Mail ingestion deduplicates provider message IDs, rejects unknown senders, matches explicit ticket thread markers, and suppresses generated-loop messages. Inbound sender authenticity, including SPF and DKIM, is not checked. Outbound mail has idempotency keys, queued/sent/failed states, bounded retry timestamps, and durable error fields; there is no configured provider or scheduler, so no actual round-trip delivery is claimed. Reports calculate backlog, aging, workload, and resolution counts from ticket data and authorized CSV exports exclude private messages and attachments while recording export audits. Satisfaction and approval-specific report inputs, archive/restore, and verified database/attachment/configuration recovery remain unresolved.
 
 ## Recovery, satisfaction, and approval evidence
 
-The local recovery slice adds company-scoped ticket archive/restore records with admin/IT-manager authorization, reason capture, duplicate archive conflict protection, and restore conflict protection. Attachment bytes can be stored as base64 alongside SHA-256 checksums, preserving a verifiable byte representation when storage is available. Backup manifests cover database, attachment, and configuration record sets and are authenticated with HMAC-SHA256. These manifests do not replace an external database dump, durable object store, encryption/key management, or a scheduled recovery drill. Requesters may submit one bounded satisfaction rating per ticket; authorized staff can read aggregate satisfaction and catalog-approval counts. A complete release still needs real backup/restore execution, attachment round-trip tests against durable storage, private-file authorization tests, expired/revoked session integration coverage, and a provider/scheduler delivery runbook.
+The local recovery slice adds company-scoped ticket archive/restore records with admin/IT-manager authorization, reason capture, duplicate archive conflict protection, and restore conflict protection. This is ticket archive/restore functionality, not restoration from a backup. Attachment bytes can be stored as base64 alongside SHA-256 checksums, preserving a verifiable byte representation when storage is available. Backup manifests cover database, attachment, and configuration record sets and are authenticated with HMAC-SHA256. Manifest creation and verification are local; they do not provide an external database dump, durable object store, encryption/key management, or a scheduled recovery drill, and no end-to-end or production restore is verified. Requesters may submit one bounded satisfaction rating per ticket; authorized staff can read aggregate satisfaction and catalog-approval counts. A complete release still needs real backup/restore execution, attachment round-trip tests against durable storage, private-file authorization tests, expired/revoked session integration coverage, and a provider/scheduler delivery runbook.
 
 ### Bug and retest register
 
 | Item | Reproduction / current status | Retest |
 | --- | --- | --- |
-| Database and attachment backup restore | No configured dump/object-storage provider; manifest verification is local-only. | Blocked until approved storage and backup credentials exist. |
+| Database and attachment backup restore | HMAC-authenticated manifests are available locally, but there is no configured dump/object-storage provider or verified end-to-end restore. | Blocked until approved storage and backup credentials exist; verify a full restore before acceptance. |
 | Mail delivery and scheduler | Queue/retry state exists but no provider or worker is configured. | Blocked until provider and scheduler are configured. |
 | Satisfaction and approval reporting | Input routes and pure calculations are covered locally; PostgreSQL authorization integration is not run here. | Run with isolated two-company fixtures. |
 | Archive/private attachment boundaries | Role and tenant checks are implemented; full byte round-trip and revoked-session integration are pending. | Add database fixture and storage round-trip before acceptance. |

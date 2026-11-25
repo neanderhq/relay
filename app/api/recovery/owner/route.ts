@@ -7,7 +7,8 @@ import { getSession } from '../../../../lib/auth/service.ts';
 export async function POST(request: Request) {
   const companyId = new URL(request.url).searchParams.get('companyId');
   const session = companyId && await getSession(await sessionToken(request), companyId);
-  if (!session || session.membership.role !== 'admin') return Response.json({ error: 'Unauthorized' }, { status: 403 });
+  if (!session) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  if (session.membership.role !== 'admin') return Response.json({ error: 'Unauthorized' }, { status: 403 });
   const body = await jsonBody(request);
   const email = text(body?.ownerEmail).trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: 'A valid owner email is required' }, { status: 400 });
@@ -21,7 +22,8 @@ export async function POST(request: Request) {
 export async function GET(request: Request) {
   const companyId = new URL(request.url).searchParams.get('companyId');
   const session = companyId && await getSession(await sessionToken(request), companyId);
-  if (!session || session.membership.role !== 'admin') return Response.json({ error: 'Unauthorized' }, { status: 403 });
+  if (!session) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  if (session.membership.role !== 'admin') return Response.json({ error: 'Unauthorized' }, { status: 403 });
   const [company] = await getDb().select({ ownerEmail: companies.ownerEmail }).from(companies).where(eq(companies.id, companyId!));
   if (!company) return Response.json({ error: 'Company was not found' }, { status: 404 });
   return Response.json({ ownerEmail: company.ownerEmail });

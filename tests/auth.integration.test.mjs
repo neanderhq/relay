@@ -30,13 +30,20 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     assert.equal((await listPeople(companyB.id)).people.some((person) => person.id === createdPerson.id), false);
     await assert.rejects(() => updatePerson(companyA.id, user.id, 'admin', user.id, { active: false }), /retain an active admin/);
     await updatePerson(companyA.id, user.id, 'admin', createdPerson.id, { role: 'admin' });
-    await updatePerson(companyA.id, user.id, 'admin', createdPerson.id, { active: false });
-    await assert.rejects(() => updatePerson(companyB.id, user.id, 'admin', createdPerson.id, { active: true }), /Person not found/);
     const { tokenDigest } = await import('../lib/auth/crypto.ts');
+    const pendingRecovery = `pending-${suffix}`;
+    await sql`insert into recovery_tokens (user_id, token_hash, expires_at) values (${createdPerson.id}, ${tokenDigest(pendingRecovery)}, now() + interval '1 hour')`;
+    await updatePerson(companyA.id, user.id, 'admin', createdPerson.id, { active: false });
+    assert.equal(await resetPassword(pendingRecovery, 'NewSafePass123!'), false);
+    assert.ok((await sql`select used_at from recovery_tokens where token_hash=${tokenDigest(pendingRecovery)}`)[0].used_at);
+    await assert.rejects(() => updatePerson(companyB.id, user.id, 'admin', createdPerson.id, { active: true }), /Person not found/);
     const expiredToken = `expired-${suffix}`;
     await sql`insert into recovery_tokens (user_id, token_hash, expires_at) values (${user.id}, ${tokenDigest(expiredToken)}, now() - interval '1 minute')`;
     assert.equal(await resetPassword(expiredToken, 'new secure password 123'), false);
+    const inactiveToken = `inactive-${suffix}`;
+    await sql`insert into recovery_tokens (user_id, token_hash, expires_at) values (${user.id}, ${tokenDigest(inactiveToken)}, now() + interval '1 hour')`;
     await sql`update users set active = false where id = ${user.id}`;
+    assert.equal(await resetPassword(inactiveToken, 'new secure password 123'), false);
     assert.equal(await getSession(token, companyA.id), null);
     await sql`delete from companies where id in (${companyA.id}, ${companyB.id})`;
   } finally { await sql.end();  }
