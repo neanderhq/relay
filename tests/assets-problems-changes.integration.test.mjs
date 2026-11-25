@@ -209,7 +209,12 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   assert.equal(link.problemId, problem.id);
   assert.equal((await getProblem(companyId, userId, 'it_manager', problem.id)).tickets.length, 1);
   const problemRace = await Promise.allSettled([updateProblem(companyId, userId, 'it_manager', problem.id, { version: problem.version, rootCause: 'Bad printer driver' }), updateProblem(companyId, userId, 'it_manager', problem.id, { version: problem.version, workaround: 'Restart printer' })]);
-  assert.equal(problemRace.filter((r) => r.status === 'fulfilled').length, 1); assert.ok(problemRace.some((r) => r.status === 'rejected' && r.reason instanceof ConflictError));
+  assert.equal(problemRace.length, 2);
+  const fulfilledProblemUpdates = problemRace.filter((result) => result.status === 'fulfilled');
+  const rejectedProblemUpdates = problemRace.filter((result) => result.status === 'rejected');
+  assert.equal(fulfilledProblemUpdates.length, 1);
+  assert.equal(rejectedProblemUpdates.length, 1);
+  assert.ok(rejectedProblemUpdates[0].reason instanceof ConflictError);
   assert.equal((await linkProblemTicket(companyId, userId, 'it_manager', problem.id, ticket.id)).ticketId, ticket.id);
   await assert.rejects(() => linkProblemTicket(otherCompanyId, userId, 'it_manager', problem.id, ticket.id), /Problem not found/);
   const outside = await addUser('technician');
@@ -237,7 +242,8 @@ test('PostgreSQL custody conflicts, problem isolation and material change reappr
   await linkProblemTicket(companyId, userId, 'it_manager', problem.id, requesterTicket.id);
   const requesterView = await getProblem(companyId, requesterId, 'requester', problem.id);
   assert.equal(Object.hasOwn(requesterView.problem, 'rootCause'), false);
-  assert.equal(requesterView.problem.workaround, null);
+  const [currentProblem] = await sql`select workaround from problems where id=${problem.id}`;
+  assert.equal(requesterView.problem.workaround, currentProblem.workaround);
   assert.equal((await listProblems(otherCompanyId, 'it_manager')).length, 0);
   const raceChange = await createChange(companyId, userId, 'it_manager', { number: 'CH-RACE', title: 'Concurrent update', description: 'Test concurrency', type: 'normal', risk: 2, implementationPlan: 'Install driver', testPlan: 'Print page', rollbackPlan: 'Restore driver' });
   const changeRace = await Promise.allSettled([updateChange(companyId, userId, 'it_manager', raceChange.id, { version: raceChange.version, title: 'Concurrent A' }), updateChange(companyId, userId, 'it_manager', raceChange.id, { version: raceChange.version, title: 'Concurrent B' })]);
