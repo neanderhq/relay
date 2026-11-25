@@ -3,6 +3,7 @@ import { getSql } from '../db/client.ts';
 
 // Isolated test encryption key; never used by the app or a provider.
 process.env.RELAY_QUEUE_SECRET ??= 'isolated-integration-test-queue-secret-32-characters';
+process.env.MAIL_INBOUND_ADDRESS ??= 'support@relay.test';
 
 export function requireDatabaseUrl() {
   if (!process.env.DATABASE_URL?.trim()) throw new Error('DATABASE_URL is required for database integration tests; use a fresh migrated test database');

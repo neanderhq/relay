@@ -36,6 +36,21 @@ test('ticket replies follow requester and inbound email configuration rules', as
     assert.equal((await sql`select count(*)::int as n from ticket_messages where ticket_id=${ticket.id}`)[0].n, 0);
   });
 
+  await t.test('raises the explicit configuration error when MAIL_INBOUND_ADDRESS is missing', async () => {
+    const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('Missing inbound address'));
+    const configuredAddress = process.env.MAIL_INBOUND_ADDRESS;
+    delete process.env.MAIL_INBOUND_ADDRESS;
+    try {
+      await assert.rejects(
+        () => addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public'),
+        { message: 'Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address' },
+      );
+    } finally {
+      if (configuredAddress === undefined) delete process.env.MAIL_INBOUND_ADDRESS;
+      else process.env.MAIL_INBOUND_ADDRESS = configuredAddress;
+    }
+  });
+
   await t.test('accepts recipient arrays and ignores malformed entries', async () => {
   const [{ slug }] = await sql`select slug from companies where id=${companyId}`;
   const [{ email }] = await sql`select email from users where id=${requesterId}`;

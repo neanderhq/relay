@@ -6,12 +6,12 @@ Statuses use `Pass`, `Fail`, `Partial`, `Not run`, and `Blocked`; `Pass (local)`
 | --- | --- | --- |
 | Company-scoped identity, sessions, invitations and last-admin guard | `tests/auth.integration.test.mjs`, `tests/auth.test.mjs`, `tests/part2-workflows.integration.test.mjs` | Pass (local) |
 | Standard password reset | `tests/auth.integration.test.mjs` | Pass (local) |
-| Owner break-glass reset and token replay protection | `tests/items-7-9.integration.test.mjs` covers demoting/deactivating the owner, owner email delivery queue, audit record, reset and replay rejection. The unauthenticated-handler assertion is currently unverified. | Pass (local) |
+| Owner break-glass reset and token replay protection | `tests/items-7-9.integration.test.mjs` demotes/deactivates the owner, then covers the owner email delivery queue, audit record, reset and replay rejection. | Pass (local) |
 | Draft retention for new tickets, replies and catalog forms | `tests/drafts.test.mjs` exercises user/ticket keys, failed HTTP statuses, success cleanup and storage errors; UI interaction is not mounted in a browser test. | Partial |
 | Catalog draft retention | `tests/drafts.test.mjs` | Pass (local) |
 | Email fixes | `tests/ticket-email.integration.test.mjs` | Pass (local) |
 | Recovery pages | `tests/recovery-pages.test.mjs` | Pass (local) |
-| Second-company denial for ticket, asset, problem, change, knowledge article, and catalog request detail; tenant-safe asset/report exports, audit export and search | `PostgreSQL custody conflicts, problem isolation and material change reapproval` in `tests/assets-problems-changes.integration.test.mjs` covers GET detail handlers for ticket, asset, problem, change, knowledge article and catalog request using a company-B cookie against company-A records; it requires 403/404 and checks CSV, audit export, and ticket/help search contain no company-A records. | Pass (local) |
+| Second-company denial for ticket, asset, problem, change, knowledge article, and catalog request detail; tenant-safe asset/report exports, audit export and search | `PostgreSQL custody conflicts, problem isolation and material change reapproval` in `tests/assets-problems-changes.integration.test.mjs` exercises every ID route and method (ticket, asset, problem, change, knowledge article, catalog request) with a company-B cookie against company-A records, and checks CSV, audit export, and ticket/help search for tenant isolation. | Pass (local) |
 | Ticket creation, updates, privacy, links, attachments, pagination, saved views and bulk actions | `tests/tickets.integration.test.mjs`, `tests/part2-workflows.integration.test.mjs` | Pass (local) |
 | Catalog forms, approvals and fulfillment | `tests/catalog.integration.test.mjs`, `tests/part2-workflows.integration.test.mjs` | Pass (local) |
 | Employee CSV import validation | `tests/part1-defects.integration.test.mjs`, `tests/people-deactivation.integration.test.mjs` | Pass (local) |

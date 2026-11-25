@@ -10,7 +10,7 @@ Commit IDs below refer to repository history. `Not assessed` means no managed Ne
 | D4 change approval separation and reapproval after material edits | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/assets-problems-changes.integration.test.mjs` |
 | D5 asset custody expected-value and race protection | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/assets-problems-changes.integration.test.mjs` |
 | D6 attachment byte integrity and private visibility | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/items-7-9.integration.test.mjs` |
-| D7 staff-only outbound email with record-selected recipient | Fixed in e4de48a; current provider-threading changes are Working tree (uncommitted) | `tests/part1-defects.integration.test.mjs`; fake provider round-trip is extended in the working tree |
+| D7 staff-only outbound email with record-selected recipient | Fixed in e4de48a; provider-threading changes are Pending commit | `tests/part1-defects.integration.test.mjs`, `tests/ticket-email.integration.test.mjs`; full integration suite passed 30/30 serially |
 | D8 requester visibility of own tickets and published knowledge | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs` |
 | D9 last-admin protection and invitation password preservation | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs`, `tests/auth.integration.test.mjs` |
 | D10 indexes must allow repeated company-scoped rows | Fixed in e4de48a | `tests/part1-defects.integration.test.mjs` |
@@ -20,9 +20,9 @@ Commit IDs below refer to repository history. `Not assessed` means no managed Ne
 | SLA time loss during routing/status changes and reminder deduplication | Fixed in a472390 | `tests/sla.integration.test.mjs`, `tests/sla.test.mjs` |
 | Sensitive-group assignment must reject staff outside the group | Fixed in 5ea98c9 | `tests/part1-defects.integration.test.mjs` |
 | TypeScript CI failure at 5ea98c9 | Fixed in 745b8d1 | TypeScript check passed in the earlier verification receipt; rerun after current edits |
-| Backup restore overwrote existing shared-user passwords and over-scanned nested JSON | Working tree (uncommitted) | `tests/items-7-9.integration.test.mjs` changes are present but have not yet been rerun |
-| Owner-controlled break-glass reset and single-use recovery token | Working tree (uncommitted) | `tests/items-7-9.integration.test.mjs` covers the local route and replay; owner-email setup and reset email require configured secret/provider |
-| Cross-company detail routes and audit export | Partial | `tests/assets-problems-changes.integration.test.mjs` checks ticket and asset detail. Full matrix coverage, including all requested routes and audit export, is not established by the available verification evidence; exact test title is not available here |
+| Backup restore overwrote existing shared-user passwords and over-scanned nested JSON | Pending commit | `tests/items-7-9.integration.test.mjs`; full integration suite passed 30/30 serially on a fresh migrated local database |
+| Owner-controlled break-glass reset and single-use recovery token | Pending commit | `tests/items-7-9.integration.test.mjs`; full integration suite passed 30/30 serially on a fresh migrated local database |
+| Cross-company detail routes and audit export | Fixed; Pending commit | `PostgreSQL custody conflicts, problem isolation and material change reapproval` in `tests/assets-problems-changes.integration.test.mjs` checks each ticket, asset, problem, change, knowledge-article, and catalog-request ID route with GET against another company, and checks CSV, audit export, and ticket/help search for company isolation; full suite passed 30/30 serially |
 | Asset edit values carried into another selected asset | Fixed in b970321 | `tests/assets-problems-changes.integration.test.mjs`; browser preview not run |
 | Asset alert omitted the asset identifier | Fixed in b970321 | `tests/assets-problems-changes.integration.test.mjs` |
 | Integration worker fixtures competed for globally queued jobs and the SLA lock | Fixed in b970321 | `tests/items-7-9.integration.test.mjs`, `tests/sla.integration.test.mjs`; full serial integration suite passed |

@@ -71,7 +71,7 @@ offer is complete.
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
-| Backlog, workload, SLA, satisfaction, exports, audits, archive and backup restore | People audit records, local reports/exports, ticket archive/restore, and HMAC-SHA256-authenticated backup manifests are implemented. Manifests do not perform a database or attachment restore; end-to-end recovery is not verified. | Partial |
+| Backlog, workload, SLA, satisfaction, exports, audits, archive and backup restore | People audit records, local reports/exports, ticket archive/restore, and HMAC-authenticated backup manifests are implemented. A real database or attachment restore is not implemented or verified. | Partial |
 
 ## Current delivery evidence
 
