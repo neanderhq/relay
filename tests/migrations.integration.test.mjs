@@ -50,8 +50,18 @@ test('node-postgres migrator builds the complete schema in an empty database', a
     const applied = await pool.query('SELECT count(*)::int AS count FROM drizzle."__drizzle_migrations"');
     assert.equal(applied.rows[0].count, sqlMigrations.length);
   } finally {
-    await pool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
-    await admin.end();
+    try {
+      await pool?.end();
+    } finally {
+      try {
+        await admin.query(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+          [databaseName],
+        );
+        await admin.query(`DROP DATABASE IF EXISTS "${databaseName}"`);
+      } finally {
+        await admin.end();
+      }
+    }
   }
 });
