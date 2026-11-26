@@ -1,9 +1,18 @@
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: relay
+      POSTGRES_DB: relay
+    ports: ["5432:5432"]
+    volumes: [relay-postgres:/var/lib/postgresql/data]
   web:
     build:
       context: ..
       dockerfile: .neander/Dockerfile
     ports: ["8080:8080"]
+    depends_on: [db]
     secrets: [neander_environment]
     x-google-cloudrun:
       ingress-container: true
@@ -15,7 +24,9 @@ x-neander:
     service: web
     port: 8080
     root_probe: /
-  environment: []
+  environment: [RELAY_QUEUE_SECRET, RELAY_BACKUP_SIGNING_KEY, RELAY_RECOVERY_SECRET, MAIL_INGEST_TOKEN, MAIL_INBOUND_ADDRESS, RELAY_PUBLIC_URL, JOB_TICK_SECRET, RESEND_API_KEY, EMAIL_FROM, EMAIL_DISPATCH_ENABLED]
   probes:
     - path: /api/health
       success_status_range: 2xx
+volumes:
+  relay-postgres:

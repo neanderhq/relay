@@ -1,4 +1,5 @@
 .git
+.neander_tmp/
 .neander-creation.json*
 .env
 .env.*

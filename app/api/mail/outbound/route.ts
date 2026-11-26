@@ -1,0 +1,5 @@
+import { jsonBody, sessionToken, text } from '../../../../lib/auth/http.ts'; import { getSession } from '../../../../lib/auth/service.ts'; import { queueStaffEmail } from '../../../../lib/mail/service.ts';
+import { errorStatus, optionalString } from '../../../../lib/validation.ts';
+export async function POST(req:Request){const companyId=new URL(req.url).searchParams.get('companyId');const s=companyId&&await getSession(await sessionToken(),companyId);const b=await jsonBody(req);if(!s||!companyId||!b)return Response.json({error:'Unauthorized'},{status:401});if(!['admin','it_manager','technician'].includes(s.membership.role))return Response.json({error:'Only IT staff may send email'},{status:403});try{return Response.json({email:await queueStaffEmail(companyId,s.user.id,s.membership.role,{ ticketId: optionalString(b.ticketId), userId: optionalString(b.userId), subject: text(b.subject), body: text(b.body), idempotencyKey: text(b.idempotencyKey) })},{status:201})}catch(e){return Response.json({error:e instanceof Error?e.message:'Unable'},{status:errorStatus(e, 400)})}}
+
+export const dynamic = 'force-dynamic';

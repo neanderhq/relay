@@ -1,0 +1,15 @@
+CREATE TABLE "archived_tickets" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,"company_id" uuid NOT NULL,"ticket_id" uuid NOT NULL,"archived_by" uuid NOT NULL,"archived_at" timestamp with time zone DEFAULT now() NOT NULL,"restored_at" timestamp with time zone,"restored_by" uuid,"reason" text NOT NULL);
+CREATE UNIQUE INDEX "archived_tickets_company_ticket_idx" ON "archived_tickets" ("company_id","ticket_id");
+CREATE TABLE "attachment_blobs" ("attachment_id" uuid PRIMARY KEY NOT NULL,"content" text NOT NULL,"sha256" text NOT NULL,"created_at" timestamp with time zone DEFAULT now() NOT NULL);
+CREATE TABLE "ticket_satisfaction" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,"company_id" uuid NOT NULL,"ticket_id" uuid NOT NULL,"respondent_id" uuid NOT NULL,"rating" integer NOT NULL,"comment" text,"created_at" timestamp with time zone DEFAULT now() NOT NULL);
+CREATE UNIQUE INDEX "ticket_satisfaction_ticket_respondent_idx" ON "ticket_satisfaction" ("ticket_id","respondent_id");
+CREATE TABLE "backup_manifests" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,"company_id" uuid,"kind" text NOT NULL,"manifest" jsonb NOT NULL,"checksum" text NOT NULL,"verified_at" timestamp with time zone,"created_at" timestamp with time zone DEFAULT now() NOT NULL);
+ALTER TABLE "archived_tickets" ADD CONSTRAINT "archived_tickets_company_id_companies_id_fk" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE cascade;
+ALTER TABLE "archived_tickets" ADD CONSTRAINT "archived_tickets_ticket_id_tickets_id_fk" FOREIGN KEY ("ticket_id") REFERENCES "tickets"("id") ON DELETE cascade;
+ALTER TABLE "archived_tickets" ADD CONSTRAINT "archived_tickets_archived_by_users_id_fk" FOREIGN KEY ("archived_by") REFERENCES "users"("id");
+ALTER TABLE "archived_tickets" ADD CONSTRAINT "archived_tickets_restored_by_users_id_fk" FOREIGN KEY ("restored_by") REFERENCES "users"("id");
+ALTER TABLE "attachment_blobs" ADD CONSTRAINT "attachment_blobs_attachment_id_ticket_attachments_id_fk" FOREIGN KEY ("attachment_id") REFERENCES "ticket_attachments"("id") ON DELETE cascade;
+ALTER TABLE "ticket_satisfaction" ADD CONSTRAINT "ticket_satisfaction_company_id_companies_id_fk" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE cascade;
+ALTER TABLE "ticket_satisfaction" ADD CONSTRAINT "ticket_satisfaction_ticket_id_tickets_id_fk" FOREIGN KEY ("ticket_id") REFERENCES "tickets"("id") ON DELETE cascade;
+ALTER TABLE "ticket_satisfaction" ADD CONSTRAINT "ticket_satisfaction_respondent_id_users_id_fk" FOREIGN KEY ("respondent_id") REFERENCES "users"("id");
+ALTER TABLE "backup_manifests" ADD CONSTRAINT "backup_manifests_company_id_companies_id_fk" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE cascade;

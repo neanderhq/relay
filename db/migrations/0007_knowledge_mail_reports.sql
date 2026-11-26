@@ -1,0 +1,16 @@
+CREATE TABLE "knowledge_articles" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,"company_id" uuid NOT NULL,"title" text NOT NULL,"body" text NOT NULL,"visibility" text NOT NULL,"status" text DEFAULT 'draft' NOT NULL,"owner_id" uuid NOT NULL,"reviewer_id" uuid,"review_due_at" timestamp with time zone,"published_at" timestamp with time zone,"created_at" timestamp with time zone DEFAULT now() NOT NULL,"updated_at" timestamp with time zone DEFAULT now() NOT NULL);
+CREATE UNIQUE INDEX "knowledge_articles_company_title_idx" ON "knowledge_articles" ("company_id","title");
+CREATE TABLE "mailbox_messages" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,"company_id" uuid NOT NULL,"message_id" text NOT NULL,"sender" text NOT NULL,"subject" text NOT NULL,"body" text NOT NULL,"ticket_id" uuid,"loop_suppressed" boolean DEFAULT false NOT NULL,"received_at" timestamp with time zone DEFAULT now() NOT NULL);
+CREATE UNIQUE INDEX "mailbox_messages_company_message_idx" ON "mailbox_messages" ("company_id","message_id");
+CREATE TABLE "outbound_emails" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,"company_id" uuid NOT NULL,"ticket_id" uuid,"to_address" text NOT NULL,"subject" text NOT NULL,"body" text NOT NULL,"idempotency_key" text NOT NULL,"state" text DEFAULT 'queued' NOT NULL,"attempts" integer DEFAULT 0 NOT NULL,"next_attempt_at" timestamp with time zone,"last_error" text,"message_id" text,"created_at" timestamp with time zone DEFAULT now() NOT NULL,"updated_at" timestamp with time zone DEFAULT now() NOT NULL);
+CREATE UNIQUE INDEX "outbound_emails_company_idempotency_idx" ON "outbound_emails" ("company_id","idempotency_key");
+CREATE TABLE "report_exports" ("id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,"company_id" uuid NOT NULL,"actor_user_id" uuid NOT NULL,"report_type" text NOT NULL,"row_count" integer NOT NULL,"created_at" timestamp with time zone DEFAULT now() NOT NULL);
+ALTER TABLE "knowledge_articles" ADD CONSTRAINT "knowledge_articles_company_id_companies_id_fk" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE cascade;
+ALTER TABLE "knowledge_articles" ADD CONSTRAINT "knowledge_articles_owner_id_users_id_fk" FOREIGN KEY ("owner_id") REFERENCES "users"("id");
+ALTER TABLE "knowledge_articles" ADD CONSTRAINT "knowledge_articles_reviewer_id_users_id_fk" FOREIGN KEY ("reviewer_id") REFERENCES "users"("id");
+ALTER TABLE "mailbox_messages" ADD CONSTRAINT "mailbox_messages_company_id_companies_id_fk" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE cascade;
+ALTER TABLE "mailbox_messages" ADD CONSTRAINT "mailbox_messages_ticket_id_tickets_id_fk" FOREIGN KEY ("ticket_id") REFERENCES "tickets"("id") ON DELETE set null;
+ALTER TABLE "outbound_emails" ADD CONSTRAINT "outbound_emails_company_id_companies_id_fk" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE cascade;
+ALTER TABLE "outbound_emails" ADD CONSTRAINT "outbound_emails_ticket_id_tickets_id_fk" FOREIGN KEY ("ticket_id") REFERENCES "tickets"("id") ON DELETE set null;
+ALTER TABLE "report_exports" ADD CONSTRAINT "report_exports_company_id_companies_id_fk" FOREIGN KEY ("company_id") REFERENCES "companies"("id") ON DELETE cascade;
+ALTER TABLE "report_exports" ADD CONSTRAINT "report_exports_actor_user_id_users_id_fk" FOREIGN KEY ("actor_user_id") REFERENCES "users"("id");

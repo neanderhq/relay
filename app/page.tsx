@@ -1,4 +1,30 @@
-import project from '../project.json';
-export default function Home() {
-  return <main><p>{project.name}</p><h1>Ready to build.</h1></main>;
+import Link from 'next/link';
+import { sessionToken } from '../lib/auth/http.ts';
+import { getSession } from '../lib/auth/service.ts';
+
+export const dynamic = 'force-dynamic';
+
+const modules = [
+  ['People', 'Manage company users, roles, departments, sites, and groups.', true],
+    ['Tickets', 'Incidents and service requests for your company.', true],
+  ['Catalog', 'Laptop, software, starter, and leaver requests with ordered approvals.', true],
+  ['SLAs', 'Working hours, targets, and escalations for your company.', true],
+  ['Assets', 'Equipment, licenses, custody, and service links.', true],
+  ['Problems', 'Recurring incidents, root cause, workarounds, and resolution.', true],
+  ['Changes', 'Planned, standard, and emergency change approvals.', true],
+  ['Knowledge', 'Employee and IT knowledge articles are coming next.', false],
+  ['Reports', 'Operational reporting and exports are coming next.', false],
+] as const;
+
+export default async function Home() {
+  const current = await getSession(await sessionToken());
+  return <main className="workspace">
+    <header className="workspaceHeader">
+      <div><p className="eyebrow">Relay ITSM workspace</p><h1>Work clearly. Resolve reliably.</h1><p className="lede">A shared service desk for your people, requests, and operational work.</p></div>
+      <div className="identity" aria-label="Current authentication state"><span className={`statusDot ${current ? 'signedIn' : ''}`} />{current ? <><strong>{current.publicUser.name}</strong><span>{current.publicUser.role.replace('_', ' ')} · signed in</span></> : <><strong>Guest preview</strong><span>Sign in to access company data</span><Link href="/forgot-password">Forgot your password?</Link></>}</div>
+    </header>
+    <section className="moduleGrid" aria-label="Relay modules">{modules.map(([name, description, ready]) => <article className={`moduleCard ${ready ? 'ready' : 'planned'}`} key={name}><div className="moduleTop"><h2>{name}</h2><span>{ready ? 'Available' : 'Planned'}</span></div><p>{description}</p>{name === 'Tickets' && <Link href="/tickets">Open ticket workspace →</Link>}{name === 'Catalog' && <Link href="/catalog">Open service catalog →</Link>}{name === 'SLAs' && <Link href="/settings/sla">Configure SLA policies →</Link>}{name === 'Assets' && <Link href="/assets">Open asset register →</Link>}{name === 'Problems' && <Link href="/problems">Open problem register →</Link>}{name === 'Changes' && <Link href="/changes">Open change register →</Link>}{name === 'People' && <Link href="/people">Manage people →</Link>}</article>)}</section>
+    {current?.membership.role === 'admin' && <p><Link href="/settings/recovery">Manage administrator recovery email →</Link></p>}
+    <footer><span>Relay</span><span>Private workspace · company-scoped access</span></footer>
+  </main>;
 }
