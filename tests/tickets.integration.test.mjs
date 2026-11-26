@@ -24,4 +24,4 @@ test('ticket records stay company-scoped and private notes are hidden from reque
   } finally { await sql.end(); }
 });
 
-after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end({ timeout: 5 }); } });
+after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end(); } });

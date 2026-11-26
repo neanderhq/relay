@@ -112,7 +112,7 @@ export async function recordHumanResponse(tx: DatabaseExecutor, companyId: strin
 export async function tickSla(now = new Date()) {
   return getDb().transaction(async (tx) => {
     const lock = await tx.execute(sql`select pg_try_advisory_xact_lock(hashtext('relay-sla-tick')) as locked`);
-    if (!(lock as unknown as Array<{ locked: boolean }>)[0]?.locked) return { locked: false, tickets: 0, reminders: 0 };
+    if (!(lock.rows as Array<{ locked: boolean }>)[0]?.locked) return { locked: false, tickets: 0, reminders: 0 };
     const candidates = await tx.select({ id: tickets.id, companyId: tickets.companyId }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(notInArray(tickets.status, ['resolved', 'closed', 'cancelled'])).orderBy(asc(tickets.createdAt)); let reminders = 0;
     for (const candidate of candidates) {
       const [ticket] = await tx.select().from(tickets).where(eq(tickets.id, candidate.id)).for('update', { skipLocked: true }); if (!ticket) continue;

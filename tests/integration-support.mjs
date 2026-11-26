@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getSql } from '../db/client.ts';
+import postgres from 'postgres';
 
 // Isolated test encryption key; never used by the app or a provider.
 process.env.RELAY_QUEUE_SECRET ??= 'isolated-integration-test-queue-secret-32-characters';
@@ -12,7 +12,7 @@ export function requireDatabaseUrl() {
 
 export async function fixture(t) {
   requireDatabaseUrl();
-  const sql = getSql();
+  const sql = postgres(requireDatabaseUrl(), { prepare: false });
   const suffix = randomUUID();
   const companyIds = [];
   const userIds = [];
