@@ -11,7 +11,7 @@ Use Node **24.22.3** and pnpm **11.18.0** (`mise.toml`).
 
 ```sh
 pnpm install --frozen-lockfile
-docker compose -f .neander/compose.yaml up -d db
+docker compose -f .neander/compose.local.yaml up -d postgres
 DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm db:migrate
 pnpm dev
 ```
