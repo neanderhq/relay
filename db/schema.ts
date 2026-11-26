@@ -26,7 +26,7 @@ const id = () => uuid('id').defaultRandom().primaryKey();
 const createdAt = () => timestamp('created_at', { withTimezone: true }).defaultNow().notNull();
 
 export const companies = pgTable('companies', {
-  id: id(), name: text('name').notNull(), slug: text('slug').notNull(), ownerEmail: text('owner_email'), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
+  id: id(), name: text('name').notNull(), slug: text('slug').notNull(), timezone: text('timezone').default('UTC').notNull(), ownerEmail: text('owner_email'), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
 }, (t) => [uniqueIndex('companies_slug_idx').on(t.slug)]);
 
 export const departments = pgTable('departments', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), active: boolean('active').default(true).notNull() }, (t) => [uniqueIndex('departments_company_name_idx').on(t.companyId, t.name)]);

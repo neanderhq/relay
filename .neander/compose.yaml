@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: relay
       POSTGRES_DB: relay
     ports: ["5432:5432"]
-    volumes: [relay-postgres:/var/lib/postgresql/data]
+    volumes: ["relay-postgres:/var/lib/postgresql/data"]
   web:
     build:
       context: ..
@@ -54,6 +54,11 @@ x-neander:
       source: generated
       provider: null
       generator: opaque-random
+    - service: web
+      name: COMPANY_SETUP_KEY
+      required: true
+      source: user
+      provider: null
     - service: web
       name: MAIL_INGEST_TOKEN
       required: true
