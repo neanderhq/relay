@@ -38,7 +38,7 @@ export async function runJobs(transport: MailTransport = fetch, companyId?: stri
     const [job] = await db.transaction(async (tx) => {
       const companyFilter = companyId ? sql`AND company_id = ${companyId}` : sql``;
       const claimed = await tx.execute(sql`UPDATE delivery_jobs SET status='processing', next_at=now()+interval '10 minutes' WHERE id=(SELECT id FROM delivery_jobs WHERE status IN ('pending','retry') AND next_at<=now() AND attempts<5 ${companyFilter} ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`);
-      return claimed as unknown as ClaimedJob[];
+      return claimed.rows as unknown as ClaimedJob[];
     });
     if (!job) break;
     processed++;

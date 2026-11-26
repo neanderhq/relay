@@ -14,7 +14,7 @@
     "lint": "eslint .",
     "test": "node --test \"tests/!(*.integration).test.mjs\"",
     "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
-    "db:migrate": "drizzle-kit migrate",
+    "db:migrate": "node scripts/migrate.mjs",
     "db:generate": "drizzle-kit generate",
     "test:integration": "node --test --test-concurrency=1 tests/*.integration.test.mjs",
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
@@ -23,6 +23,7 @@
   "dependencies": {
     "drizzle-orm": "0.45.4",
     "next": "16.4.6",
+    "pg": "8.23.1",
     "postgres": "4.1.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
@@ -30,6 +31,7 @@
   "devDependencies": {
     "@playwright/test": "1.65.1",
     "@types/node": "24.13.3",
+    "@types/pg": "8.23.1",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.7",
     "drizzle-kit": "0.31.11",

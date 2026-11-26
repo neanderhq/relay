@@ -12,13 +12,13 @@ test('production imports create no database clients and use request-time configu
     import assert from 'node:assert/strict';
     import { registerHooks } from 'node:module';
     const clientUrl = new URL('./db/client.ts', import.meta.url).href;
-    globalThis.constructions = { sql: 0, database: 0 };
+    globalThis.constructions = { pool: 0, database: 0 };
     registerHooks({
       resolve(specifier, context, nextResolve) {
         if (context.parentURL === clientUrl) {
           const mocks = {
-            postgres: 'export default (url) => { globalThis.constructions.sql++; return { url }; };',
-            'drizzle-orm/postgres-js': 'export const drizzle = (client) => { globalThis.constructions.database++; return { $client: client }; };',
+            pg: 'class Pool { constructor(config) { globalThis.constructions.pool++; this.config = config; } } export default { Pool };',
+            'drizzle-orm/node-postgres': 'export const drizzle = (client) => { globalThis.constructions.database++; return { $client: client }; };',
           };
           if (mocks[specifier]) return { url: 'data:text/javascript,' + encodeURIComponent(mocks[specifier]), shortCircuit: true };
         }
@@ -29,16 +29,16 @@ test('production imports create no database clients and use request-time configu
     for (const name of ['assets', 'auth', 'catalog', 'changes', 'knowledge', 'mail', 'people', 'problems', 'recovery', 'reports', 'sla', 'tickets']) {
       await import('./lib/' + name + '/service.ts');
     }
-    assert.deepEqual(globalThis.constructions, { sql: 0, database: 0 });
+    assert.deepEqual(globalThis.constructions, { pool: 0, database: 0 });
     assert.throws(() => getDb(), { message: 'DATABASE_URL is required in production' });
     assert.throws(() => getSql(), { message: 'DATABASE_URL is required in production' });
-    assert.deepEqual(globalThis.constructions, { sql: 0, database: 0 });
+    assert.deepEqual(globalThis.constructions, { pool: 0, database: 0 });
     process.env.DATABASE_URL = 'postgres://relay:relay@127.0.0.1:1/relay_lazy_regression';
     const database = getDb();
-    assert.equal(database.$client.url, process.env.DATABASE_URL);
+    assert.equal(database.$client.config.connectionString, process.env.DATABASE_URL);
     assert.equal(getDb(), database);
     assert.equal(getSql(), database.$client);
-    assert.deepEqual(globalThis.constructions, { sql: 1, database: 1 });
+    assert.deepEqual(globalThis.constructions, { pool: 1, database: 1 });
   `], { cwd: root, env, encoding: 'utf8', timeout: 30_000 });
   assert.equal(result.error, undefined);
   assert.equal(result.status, 0, result.stderr || result.stdout);

@@ -49,4 +49,4 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
   } finally { await sql.end();  }
 });
 
-after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end({ timeout: 5 }); } });
+after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end(); } });

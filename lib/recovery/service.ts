@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { TransactionSql } from 'postgres';
 import { and, eq, isNull } from 'drizzle-orm';
+import type { PoolClient } from 'pg';
 import { getDb, getSql } from '../../db/client.ts';
 import { archivedTickets, attachmentBlobs, backupManifests, tickets } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
@@ -30,7 +30,23 @@ const scopes: Record<string,string> = {
   knowledge_articles:'company_id=$1', mailbox_messages:'company_id=$1', outbound_emails:'company_id=$1', report_exports:'company_id=$1', archived_tickets:'company_id=$1', attachment_blobs:'attachment_id IN (SELECT a.id FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id WHERE t.company_id=$1)', ticket_satisfaction:'company_id=$1', backup_manifests:'company_id=$1', employee_imports:'company_id=$1', delivery_jobs:'company_id=$1', delivery_attempts:'job_id IN (SELECT id FROM delivery_jobs WHERE company_id=$1)', asset_imports:'company_id=$1', ticket_views:'company_id=$1',
 };
 const tableOrder = Object.keys(scopes).filter((t)=>t!=='companies');
-async function foreignKeyColumns(tx: TransactionSql) {
+type RawTransaction = { unsafe: (query: string, values?: unknown[]) => Promise<Record<string, unknown>[]> };
+async function withTransaction<T>(callback: (tx: RawTransaction) => Promise<T>): Promise<T> {
+  const client: PoolClient = await getSql().connect();
+  const tx: RawTransaction = { unsafe: async (query, values = []) => (await client.query(query, values as never)).rows };
+  try {
+    await client.query('BEGIN');
+    const result = await callback(tx);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+async function foreignKeyColumns(tx: RawTransaction) {
   return await tx.unsafe(`SELECT source.relname AS table_name, source_col.attname AS column_name, target.relname AS referenced_table
     FROM pg_constraint fk JOIN pg_class source ON source.oid=fk.conrelid
     JOIN pg_namespace ns ON ns.oid=source.relnamespace
@@ -43,7 +59,7 @@ type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
   if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
-  return getSql().begin(async (tx) => {
+  return withTransaction(async (tx) => {
     await tx.unsafe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     const tables:Record<string, BackupRow[]> = {};
     for (const table of ['companies', ...tableOrder]) {
@@ -78,7 +94,7 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(manifest.sourceCompanyId)||manifest.sourceCompanyId!==sourceCompanyId) throw new Error('Backup belongs to a different company');
   if(!manifest.tables.companies?.some((row)=>row.id===manifest.sourceCompanyId)) throw new Error('Backup source company is missing');
   for(const file of manifest.files??[]){const bytes=Buffer.from(file.content,'base64');if(bytes.length!==file.bytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256)throw new Error('Attachment byte verification failed');}
-  return getSql().begin(async(tx)=>{
+  return withTransaction(async(tx)=>{
     const mapping=new Map<string,string>();
     const companyId=randomUUID();mapping.set(manifest.sourceCompanyId,companyId);
     for(const old of manifest.tables.users??[]){if(typeof old.email!=='string'||typeof old.id!=='string')throw new Error('Backup user identity is invalid');const existing=await tx.unsafe('SELECT id FROM users WHERE email=$1',[old.email]) as Array<{id:string}>;const id=existing[0]?.id??randomUUID();mapping.set(old.id,id);}

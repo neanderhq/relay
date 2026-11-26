@@ -21,8 +21,10 @@ Open http://localhost:3000. Application source is in `app/`; the display name is
 Put real local environment values in ignored `.env.local`.
 
 Identity and People development uses the local PostgreSQL service above. Run its
-integration tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`
-against a migrated database; `pnpm test` runs only the database-free unit tests.
+integration tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`;
+the migration integration test creates and drops a temporary empty database, so the
+configured PostgreSQL user needs database-creation privileges. `pnpm test` runs only
+the database-free unit tests.
 People administration is available to signed-in company admins and IT managers at
 `/api/people?companyId=...`; updates are non-destructive, preserve audit history,
 and revoke sessions when access is deactivated. Employee CSV imports use the
@@ -95,7 +97,7 @@ acceptance; see [release procedure](docs/acceptance.md).
 ## Layout
 
 - `app/`: workspace shell and API routes, including `/api/people` and `/api/health`.
-- `db/`, `lib/people/`: Drizzle schema/migrations and People authorization/data access.
+- `db/`, `drizzle/`, `lib/people/`: Drizzle schema, SQL migrations, and People authorization/data access.
 - `.github/`: CI, CODEOWNERS and PR checklist.
 - `.neander/`: deployment recipe, Dockerfile and entrypoint.
 - `scripts/`, `tests/`: verification and repository setup tools.

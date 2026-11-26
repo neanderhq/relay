@@ -23,10 +23,72 @@ x-neander:
   ingress:
     service: web
     port: 8080
-    root_probe: /
-  environment: [RELAY_QUEUE_SECRET, RELAY_BACKUP_SIGNING_KEY, RELAY_RECOVERY_SECRET, MAIL_INGEST_TOKEN, MAIL_INBOUND_ADDRESS, RELAY_PUBLIC_URL, JOB_TICK_SECRET, RESEND_API_KEY, EMAIL_FROM, EMAIL_DISPATCH_ENABLED]
+    root_probe: /api/health
+  environment:
+    - service: web
+      name: DATABASE_URL
+      required: true
+      source: provisioned
+      provider: Neon
+    - service: web
+      name: RELAY_PUBLIC_URL
+      required: true
+      source: provisioned
+      provider: Neander
+      binding: public_origin
+    - service: web
+      name: RELAY_QUEUE_SECRET
+      required: true
+      source: generated
+      provider: null
+      generator: opaque-random
+    - service: web
+      name: RELAY_BACKUP_SIGNING_KEY
+      required: true
+      source: generated
+      provider: null
+      generator: opaque-random
+    - service: web
+      name: RELAY_RECOVERY_SECRET
+      required: true
+      source: generated
+      provider: null
+      generator: opaque-random
+    - service: web
+      name: MAIL_INGEST_TOKEN
+      required: true
+      source: generated
+      provider: null
+      generator: opaque-random
+    - service: web
+      name: JOB_TICK_SECRET
+      required: true
+      source: generated
+      provider: null
+      generator: opaque-random
+    - service: web
+      name: RESEND_API_KEY
+      required: false
+      source: user
+      provider: null
+    - service: web
+      name: EMAIL_FROM
+      required: false
+      source: user
+      provider: null
+    - service: web
+      name: EMAIL_DISPATCH_ENABLED
+      required: false
+      source: user
+      provider: null
+    - service: web
+      name: MAIL_INBOUND_ADDRESS
+      required: false
+      source: user
+      provider: null
   probes:
     - path: /api/health
       success_status_range: 2xx
+  migration: nextjs-drizzle
 volumes:
   relay-postgres:
