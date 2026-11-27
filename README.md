@@ -20,6 +20,13 @@ Open http://localhost:3000. Application source is in `app/`; the display name is
 `project.json`. No credentials or external services are needed for the shell.
 Put real local environment values in ignored `.env.local`.
 
+On a fresh installation, open `/setup` to create the first company and administrator.
+Set `COMPANY_SETUP_KEY` in the deployment environment before setup; it is a required
+secret supplied by the deployment owner. Relay does not generate or recover it. The
+setup page is available only while the database has no company. Keep the key in a
+secret manager.
+Returning users sign in at `/login`; password recovery is available from that page.
+
 Identity and People development uses the local PostgreSQL service above. Run its
 integration tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`;
 the migration integration test creates and drops a temporary empty database, so the

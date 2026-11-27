@@ -4,6 +4,8 @@ Statuses use `Pass`, `Fail`, `Partial`, `Not run`, and `Blocked`; `Pass (local)`
 
 | Requirement | Evidence | Status |
 | --- | --- | --- |
+| First-run company and administrator setup, session creation, sign-in/out | `tests/setup-login.integration.test.mjs` covers the fresh-database setup state, setup error cases, active admin membership, session cookie, sign-in/out, readable `401`/`429` errors, and 390px rendering. | Pass (local) |
+| Production setup key provisioning | `.neander/compose.yaml` requires `COMPANY_SETUP_KEY` as a user-provisioned secret (`provider: null`). Operators must supply and retain it in deployment secrets; setup is available only while no company exists. | Pass (local config); operator must provide the value |
 | Company-scoped identity, sessions, invitations and last-admin guard | `tests/auth.integration.test.mjs`, `tests/auth.test.mjs`, `tests/part2-workflows.integration.test.mjs` | Pass (local) |
 | Standard password reset | `tests/auth.integration.test.mjs` | Pass (local) |
 | Owner break-glass reset and token replay protection | `tests/items-7-9.integration.test.mjs` demotes/deactivates the owner, then covers the owner email delivery queue, audit record, reset and replay rejection. | Pass (local) |

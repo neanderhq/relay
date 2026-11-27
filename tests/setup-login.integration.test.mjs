@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { after, test } from 'node:test';
+import postgres from 'postgres';
+import { chromium } from '@playwright/test';
+import { requireDatabaseUrl } from './integration-support.mjs';
+import { freePort, waitReady } from '../scripts/test-server.mjs';
+
+process.env.COMPANY_SETUP_KEY = 'integration-setup-key-that-is-long-enough';
+const origin = 'http://localhost';
+const children = [];
+let browser;
+
+test('fresh database setup, responsive login, and sign-in/out', async (t) => {
+  const databaseUrl = requireDatabaseUrl();
+  const sql = postgres(databaseUrl, { prepare: false });
+  t.after(async () => {
+    await sql`delete from companies where slug like 'first-run-relay-%'`;
+    await sql`delete from users where email='first-admin@example.test'`;
+    await sql.end();
+  });
+  const [before] = await sql`select count(*)::int as count from companies`;
+  const [usersBefore] = await sql`select count(*)::int as count from users`;
+  assert.equal(before.count, 0, 'run against a fresh, isolated migrated PostgreSQL database');
+
+  const { GET: setupStatus } = await import('../app/api/setup/status/route.ts');
+  const { POST: setup } = await import('../app/api/setup/route.ts');
+
+  assert.deepEqual(await (await setupStatus()).json(), { setupOpen: true });
+  const noKey = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin }, body: '{}' }));
+  assert.equal(noKey.status, 403);
+  const afterWrongKey = await sql`select (select count(*) from companies)::int as companies, (select count(*) from users)::int as users`;
+  assert.deepEqual(afterWrongKey[0], { companies: 0, users: usersBefore.count });
+  const crossOrigin = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin: 'https://attacker.example' }, body: '{}' }));
+  assert.equal(crossOrigin.status, 403);
+
+  const originalKey = process.env.COMPANY_SETUP_KEY;
+  delete process.env.COMPANY_SETUP_KEY;
+  const unavailable = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin }, body: '{}' }));
+  assert.equal(unavailable.status, 503);
+  process.env.COMPANY_SETUP_KEY = originalKey;
+
+  const port = await freePort();
+  const serverOrigin = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'dev', '--hostname', '127.0.0.1', '--port', String(port)], { stdio: 'ignore', env: process.env });
+  children.push(child);
+  await waitReady(serverOrigin, () => child.exitCode !== null);
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  await page.goto(`${serverOrigin}/login`);
+  assert.equal(await page.getByRole('link', { name: 'First time here? Set up Relay' }).count(), 1);
+  await page.goto(`${serverOrigin}/setup`);
+  assert.equal(await page.getByLabel('Confirm password').count(), 1);
+
+  const payload = { setupKey: originalKey, companyName: 'First Run Relay', timezone: 'Europe/Rome', adminName: 'Relay Admin', email: 'first-admin@example.test', password: 'secure first run password 12' };
+  const created = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(payload) }));
+  assert.equal(created.status, 200);
+  const setupCookie = created.headers.get('set-cookie');
+  assert.match(setupCookie, /^relay_session=[^;]+;.*HttpOnly/);
+  const [company] = await sql`select id, name, timezone, owner_email from companies`;
+  assert.deepEqual(company, { id: (await created.json()).company.id, name: 'First Run Relay', timezone: 'Europe/Rome', owner_email: 'first-admin@example.test' });
+  const [identity] = await sql`select u.id, u.email, m.role, m.active from users u join memberships m on m.user_id=u.id where u.email='first-admin@example.test'`;
+  assert.deepEqual(identity, { id: identity.id, email: 'first-admin@example.test', role: 'admin', active: true });
+  assert.equal((await sql`select count(*)::int as count from sessions where user_id=${identity.id}`)[0].count, 1);
+  assert.deepEqual(await (await setupStatus()).json(), { setupOpen: false });
+
+  const second = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(payload) }));
+  assert.equal(second.status, 409);
+
+  const denied = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, setupKey: 'wrong-key' }) }));
+  assert.equal(denied.status, 403);
+  assert.equal((await sql`select count(*)::int as count from companies`).at(0).count, 1);
+
+  await page.goto(`${serverOrigin}/login`);
+  assert.equal(await page.getByRole('heading', { name: 'Welcome back' }).count(), 1);
+  assert.equal(await page.getByLabel('Email address').count(), 1);
+  assert.equal(await page.getByLabel('Password').count(), 1);
+  assert.equal(await page.getByRole('link', { name: 'First time here? Set up Relay' }).count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'login page should fit a 390px viewport');
+  let mockedStatus = 401;
+  await page.route('**/api/auth/sign-in', (route) => route.fulfill({ status: mockedStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Invalid credentials' }) }));
+  const emailField = page.getByLabel('Email address');
+  await emailField.fill('admin@example.test');
+  await page.getByLabel('Password').fill('wrong password');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.locator('.authError').waitFor();
+  assert.match(await page.locator('.authError').innerText(), /email and password/);
+  assert.equal(await emailField.inputValue(), 'admin@example.test');
+  mockedStatus = 429;
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.locator('.authError').waitFor();
+  assert.match(await page.locator('.authError').innerText(), /Too many sign-in attempts/);
+  assert.equal(await emailField.inputValue(), 'admin@example.test');
+  await page.unroute('**/api/auth/sign-in');
+
+  await emailField.fill(payload.email);
+  await page.getByLabel('Password').fill(payload.password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.waitForURL(serverOrigin);
+  await page.goto(serverOrigin);
+  assert.equal(await page.getByRole('button', { name: 'Sign out' }).count(), 1);
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+  await context.close();
+});
+
+after(async () => {
+  if (browser) await browser.close();
+  for (const child of children) child.kill('SIGTERM');
+  if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end(); }
+});

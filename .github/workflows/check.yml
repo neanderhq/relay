@@ -46,6 +46,7 @@ jobs:
           node-version: 24.22.3
       - uses: pnpm/action-setup@v6
       - run: timeout 180 pnpm install --frozen-lockfile
+      - run: timeout 300 pnpm exec playwright install --with-deps chromium
       - name: Install migrations on the fresh database and rerun safely
         run: |
           timeout 120 pnpm db:migrate

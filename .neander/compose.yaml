@@ -46,6 +46,11 @@ x-neander:
       provider: null
       generator: opaque-random
     - service: web
+      name: COMPANY_SETUP_KEY
+      required: true
+      source: user
+      provider: null
+    - service: web
       name: MAIL_INGEST_TOKEN
       required: true
       source: generated

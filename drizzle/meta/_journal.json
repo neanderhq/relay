@@ -120,6 +120,13 @@
       "when": 1795450700000,
       "tag": "0017_company_owner_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795450800000,
+      "tag": "0018_company_timezone",
+      "breakpoints": true
     }
   ]
 }
