@@ -1,10 +1,11 @@
 import { setSessionCookie, text } from '../../../lib/auth/http.ts';
 import { createFirstCompany, setupKeyMatches, SetupInputError } from '../../../lib/auth/setup.ts';
 import { jsonBody } from '../../../lib/auth/http.ts';
+import { publicOrigin } from '../../../lib/jobs/queue.ts';
 
 export async function POST(request: Request) {
   const origin = request.headers.get('origin');
-  if (!origin || origin !== new URL(request.url).origin) return Response.json({ error: 'Request must come from this site' }, { status: 403 });
+  if (!origin || origin !== publicOrigin()) return Response.json({ error: 'Request must come from this site' }, { status: 403 });
   const configuredKey = process.env.COMPANY_SETUP_KEY;
   if (!configuredKey?.trim()) return Response.json({ error: 'Company setup is not configured' }, { status: 503 });
   const body = await jsonBody(request);

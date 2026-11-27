@@ -27,6 +27,23 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const { POST: setup } = await import('../app/api/setup/route.ts');
 
   assert.deepEqual(await (await setupStatus()).json(), { setupOpen: true });
+  const originalPublicUrl = process.env.RELAY_PUBLIC_URL;
+  const originalSetupKey = process.env.COMPANY_SETUP_KEY;
+  try {
+    process.env.RELAY_PUBLIC_URL = 'https://relay.example.test';
+    delete process.env.COMPANY_SETUP_KEY;
+    const proxiedUrl = 'http://127.0.0.1:3000/api/setup';
+    const publicOriginRequest = await setup(new Request(proxiedUrl, { method: 'POST', headers: { origin: 'https://relay.example.test' }, body: '{}' }));
+    assert.equal(publicOriginRequest.status, 503);
+    const wrongPublicOriginRequest = await setup(new Request(proxiedUrl, { method: 'POST', headers: { origin: 'https://attacker.example' }, body: '{}' }));
+    assert.equal(wrongPublicOriginRequest.status, 403);
+  } finally {
+    if (originalPublicUrl === undefined) delete process.env.RELAY_PUBLIC_URL;
+    else process.env.RELAY_PUBLIC_URL = originalPublicUrl;
+    if (originalSetupKey === undefined) delete process.env.COMPANY_SETUP_KEY;
+    else process.env.COMPANY_SETUP_KEY = originalSetupKey;
+  }
+
   const noKey = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin }, body: '{}' }));
   assert.equal(noKey.status, 403);
   const afterWrongKey = await sql`select (select count(*) from companies)::int as companies, (select count(*) from users)::int as users`;
