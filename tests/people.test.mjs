@@ -20,10 +20,13 @@ test('employee CSV parser validates headers, duplicates, and formula-like values
   assert.throws(() => parseEmployeeCsv('email,name,role,department,site,group\nana@example.test,+SUM(1),requester,,,'), /formula-like/);
 });
 
-test('workspace exposes all offer navigation areas and honest planned states', async () => {
+test('workspace exposes all offer navigation areas and links available modules', async () => {
   const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
   for (const area of ['People', 'Tickets', 'Catalog', 'SLAs', 'Assets', 'Problems', 'Changes', 'Knowledge', 'Reports']) assert.match(page, new RegExp(area));
-  assert.match(page, /coming next/);
+  assert.match(page, /name === 'Knowledge' && <Link href="\/knowledge">/);
+  assert.match(page, /name === 'Reports' && <Link href="\/reports">/);
+  assert.match(page, /\['Knowledge', [^\]]+, true\]/);
+  assert.match(page, /\['Reports', [^\]]+, true\]/);
   assert.match(page, /Current authentication state/);
 });
 

@@ -1,7 +1,8 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
-import { companies, memberships, sessions, users } from '../../db/schema.ts';
+import { companies, memberships, sessions, users, slaPolicies } from '../../db/schema.ts';
+import { defaultTargets, defaultWorkingHours } from '../sla/service.ts';
 import { assertPassword, hashPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
 
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
@@ -37,6 +38,7 @@ export async function createFirstCompany(input: { companyName: string; timezone:
       timezone: input.timezone,
       ownerEmail: email,
     }).returning();
+    await tx.insert(slaPolicies).values({ companyId: company.id, name: 'Business hours', timezone: input.timezone, targets: defaultTargets, workingHours: defaultWorkingHours, allowedPauseStatuses: ['pending'] });
     const [user] = await tx.insert(users).values({ email, name: adminName, passwordHash: await hashPassword(input.password) }).returning();
     await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
     const token = newOpaqueToken();

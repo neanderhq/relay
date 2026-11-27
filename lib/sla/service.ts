@@ -57,6 +57,20 @@ function localBoundaryToUtc(date: string, minute: number, timezone: string) {
   }
   return new Date(candidate);
 }
+export function businessDueAt(from: Date, seconds: number, timezone: string, workingHours: WorkingHours) {
+  let remaining = seconds; let date = localDateAt(from, timezone);
+  for (let day = 0; day < 3660; day++, date = localDateAdd(date, 1)) {
+    const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+    for (const window of workingHours[String(weekday)] ?? []) {
+      const [sh, sm] = window.start.split(':').map(Number), [eh, em] = window.end.split(':').map(Number);
+      const start = localBoundaryToUtc(date, sh * 60 + sm, timezone), end = localBoundaryToUtc(date, eh * 60 + em, timezone);
+      const available = Math.max(0, (end.getTime() - Math.max(from.getTime(), start.getTime())) / 1000);
+      if (remaining <= available) return new Date(Math.max(from.getTime(), start.getTime()) + remaining * 1000);
+      remaining -= available;
+    }
+  }
+  return new Date(from.getTime() + seconds * 1000);
+}
 export function businessMinutesBetween(from: Date, to: Date, policy: { timezone: string; workingHours: WorkingHours; holidays?: string[] }) {
   return Math.floor(businessWorkingSeconds(from, to, policy) / 60);
 }

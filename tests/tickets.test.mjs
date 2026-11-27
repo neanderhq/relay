@@ -11,9 +11,12 @@ test('ticket priority is derived from impact and urgency', () => {
   assert.throws(() => derivePriority(0, 2), /Impact/);
 });
 
-test('portal exposes ticket entry point while future scope stays honest', async () => {
+test('portal links to available ticket, knowledge, and reports modules', async () => {
   const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
   assert.match(page, /Open ticket workspace/);
   assert.match(page, /Catalog/);
-  assert.match(page, /coming next/);
+  assert.match(page, /\['Knowledge',[^\]]+true\]/);
+  assert.match(page, /\['Reports',[^\]]+true\]/);
+  assert.match(page, /href="\/knowledge"/);
+  assert.match(page, /href="\/reports"/);
 });
