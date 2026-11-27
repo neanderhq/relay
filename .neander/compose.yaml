@@ -1,18 +1,9 @@
 services:
-  db:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: relay
-      POSTGRES_PASSWORD: relay
-      POSTGRES_DB: relay
-    ports: ["5432:5432"]
-    volumes: ["relay-postgres:/var/lib/postgresql/data"]
   web:
     build:
       context: ..
       dockerfile: .neander/Dockerfile
     ports: ["8080:8080"]
-    depends_on: [db]
     secrets: [neander_environment]
     x-google-cloudrun:
       ingress-container: true
@@ -95,5 +86,3 @@ x-neander:
     - path: /api/health
       success_status_range: 2xx
   migration: nextjs-drizzle
-volumes:
-  relay-postgres:
