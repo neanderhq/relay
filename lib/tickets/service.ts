@@ -6,7 +6,7 @@ import type { Role } from '../auth/authorization.ts';
 import { assertCanWork, visibleTicket, staffRoles } from './access.ts';
 export { staffRoles } from './access.ts';
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
-import { ensureTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
+import { businessDueAt, ensureTicketSla, getTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
 import { queueMail } from '../jobs/queue.ts';
 
 export type TicketType = 'incident' | 'service_request';
@@ -106,7 +106,8 @@ export async function getTicket(companyId: string, actorUserId: string, actorRol
   const candidates = await getDb().select({ id: tickets.id }).from(tickets).where(and(eq(tickets.companyId, companyId), eq(tickets.majorIncidentId, ticketId)));
   const children = [];
   for (const child of candidates) { try { const row = await visibleTicket(getDb(), companyId, actorUserId, actorRole, child.id); children.push({ id: row.id, subject: row.subject, status: row.status }); } catch { /* No restricted child identifiers or counts. */ } }
-  return { ticket: serializeTicket(ticket, actorRole), messages: messages.map(({ id, body, visibility, createdAt, authorUserId }) => ({ id, body, visibility, createdAt, authorUserId })), tasks, links: visibleLinks, children, attachments: attachments.filter((row) => isStaff(actorRole) || (row.attachment.visibility === 'public' && row.messageVisibility !== 'private')).map(({ attachment: a }) => ({ id: a.id, filename: a.filename, contentType: a.contentType, byteSize: a.byteSize, visibility: a.visibility, createdAt: a.createdAt })) };
+  const [assignee, group, sla] = await Promise.all([ticket.assigneeId ? getDb().select({ name: users.name }).from(users).where(eq(users.id, ticket.assigneeId)).then((r) => r[0]?.name ?? null) : null, ticket.groupId ? getDb().select({ name: groups.name }).from(groups).where(eq(groups.id, ticket.groupId)).then((r) => r[0]?.name ?? null) : null, getTicketSla(companyId, actorUserId, actorRole, ticketId)]);
+  return { ticket: { ...serializeTicket(ticket, actorRole), assigneeName: assignee, groupName: group, sla: sla ? { responseDueAt: businessDueAt(new Date(ticket.createdAt), sla.snapshot.firstResponseTargetSeconds, sla.policy.timezone, sla.policy.workingHours as import('../sla/service.ts').WorkingHours).toISOString(), resolutionDueAt: businessDueAt(new Date(ticket.createdAt), sla.snapshot.resolutionTargetSeconds, sla.policy.timezone, sla.policy.workingHours as import('../sla/service.ts').WorkingHours).toISOString(), responseBreached: sla.snapshot.responseBreached, resolutionBreached: sla.snapshot.resolutionBreached, paused: sla.snapshot.paused } : null }, messages: messages.map(({ id, body, visibility, createdAt, authorUserId }) => ({ id, body, visibility, createdAt, authorUserId })), tasks, links: visibleLinks, children, attachments: attachments.filter((row) => isStaff(actorRole) || (row.attachment.visibility === 'public' && row.messageVisibility !== 'private')).map(({ attachment: a }) => ({ id: a.id, filename: a.filename, contentType: a.contentType, byteSize: a.byteSize, visibility: a.visibility, createdAt: a.createdAt })) };
 }
 
 export async function updateTicket(companyId: string, actorUserId: string, actorRole: Role, ticketId: string, input: { version: number; status?: TicketStatus; impact?: number; urgency?: number; assigneeId?: string | null; majorIncidentId?: string | null; groupId?: string | null; resolution?: string; cancellationReason?: string }) {

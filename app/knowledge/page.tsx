@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type Article = { id: string; title: string; body: string; visibility: 'employee' | 'it_only'; status: 'draft' | 'review' | 'published' | 'archived'; ownerId: string; reviewerId: string | null; version: number };
@@ -20,13 +21,14 @@ export default function Knowledge() {
   const [people, setPeople] = useState<Person[]>([]);
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<'draft' | 'review' | 'published'>('draft');
 
   const load = useCallback(async () => {
     try {
       const { user } = await readJson(await fetch('/api/me')) as Me;
       setMe(user);
       const [articleData, peopleData] = await Promise.all([
-        readJson(await fetch(`/api/knowledge?companyId=${encodeURIComponent(user.companyId)}`)),
+        readJson(await fetch(`/api/knowledge?companyId=${encodeURIComponent(user.companyId)}${staff.includes(user.role) ? `&status=${status}` : ''}`)),
         readJson(await fetch(`/api/people/directory?companyId=${encodeURIComponent(user.companyId)}`)),
       ]);
       setArticles(articleData.articles ?? []);
@@ -35,7 +37,7 @@ export default function Knowledge() {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load knowledge articles.');
     }
-  }, []);
+  }, [status]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void load(); }, 0);
@@ -60,12 +62,12 @@ export default function Knowledge() {
 
   const isStaff = !!me && staff.includes(me.role);
 
-  return <main>
+  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link>
     <h1>Knowledge</h1>
     <p>Browse articles and move drafts through review before publication.</p>
     {message && <p role="status" aria-live="polite">{message}</p>}
 
-    {isStaff && <section aria-labelledby="create-article-heading">
+    {isStaff && <section className="ticketPanel" aria-labelledby="create-article-heading">
       <h2 id="create-article-heading">Create a draft</h2>
       <form action={createArticle}>
         <label>Title <input name="title" required maxLength={200} /></label>
@@ -75,8 +77,9 @@ export default function Knowledge() {
       </form>
     </section>}
 
-    <section aria-labelledby="article-list-heading">
+    <section className="ticketPanel" aria-labelledby="article-list-heading">
       <h2 id="article-list-heading">Articles</h2>
+      {isStaff && <nav aria-label="Article status">{(['draft','review','published'] as const).map((value) => <button key={value} aria-pressed={status === value} onClick={() => setStatus(value)}>{value === 'review' ? 'In review' : value}</button>)}</nav>}
       {articles.length === 0 ? <p>No articles found.</p> : <ul>{articles.map((article) => {
         const isOwner = article.ownerId === me?.id;
         const isReviewer = article.reviewerId === me?.id && !isOwner;
@@ -106,7 +109,7 @@ export default function Knowledge() {
               <button disabled={busy || reviewers.length === 0}>Request review</button>
             </form>
           </>}
-          {isStaff && isReviewer && article.status === 'review' && <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'publish' }, 'Article published.')}>Publish article</button>}
+          {isStaff && article.status === 'review' && <>{isReviewer ? <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'publish' }, 'Article published.')}>Publish article</button> : isOwner && <p>Publishing is blocked because the reviewer must differ from the article owner. Ask the assigned independent reviewer to publish.</p>}</>}
           {isStaff && (article.status === 'draft' || article.status === 'published') && <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'archive' }, 'Article archived.')}>Archive article</button>}
         </li>;
       })}</ul>}

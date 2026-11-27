@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type ChangeType = 'standard' | 'normal' | 'emergency';
@@ -90,13 +91,13 @@ export default function ChangesPage() {
     implementing: ['completed', 'failed', 'rolled_back'],
   };
 
-  return <main>
+  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link>
     <h1>Changes</h1>
     <p>Plan standard, normal, and emergency changes with approval states and rollback plans.</p>
     {message && <p role="status" aria-live="polite">{message}</p>}
 
     {isStaff && <>
-      <section aria-labelledby="new-change-heading">
+      <section className="ticketPanel" aria-labelledby="new-change-heading">
         <h2 id="new-change-heading">Create a change from a template</h2>
         {templates.length === 0 && <p>No templates yet. Create one below to get started.</p>}
         <form action={createChange}>
@@ -126,7 +127,7 @@ export default function ChangesPage() {
       </details>
     </>}
 
-    <section aria-labelledby="change-list-heading">
+    <section className="ticketPanel" aria-labelledby="change-list-heading">
       <h2 id="change-list-heading">Change requests</h2>
       {rows.length === 0 ? <p>No change requests found.</p> : <ul>{rows.map((change) => {
         const canDecide = canApprove && change.status === 'pending_approval' && change.requesterId !== me?.id && change.ownerId !== me?.id && (change.type !== 'emergency' || me?.role === 'admin');

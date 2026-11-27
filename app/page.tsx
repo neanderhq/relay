@@ -13,8 +13,8 @@ const modules = [
   ['Assets', 'Equipment, licenses, custody, and service links.', true],
   ['Problems', 'Recurring incidents, root cause, workarounds, and resolution.', true],
   ['Changes', 'Planned, standard, and emergency change approvals.', true],
-  ['Knowledge', 'Employee and IT knowledge articles are coming next.', false],
-  ['Reports', 'Operational reporting and exports are coming next.', false],
+  ['Knowledge', 'Employee and IT knowledge articles.', true],
+  ['Reports', 'Operational reporting and exports.', true],
 ] as const;
 
 export default async function Home() {
@@ -24,7 +24,7 @@ export default async function Home() {
       <div><p className="eyebrow">Relay ITSM workspace</p><h1>Work clearly. Resolve reliably.</h1><p className="lede">A shared service desk for your people, requests, and operational work.</p></div>
       <div className="identity" aria-label="Current authentication state"><span className={`statusDot ${current ? 'signedIn' : ''}`} />{current ? <><strong>{current.publicUser.name}</strong><span>{current.publicUser.role.replace('_', ' ')} · signed in</span><SignOutButton /></> : <><strong>Guest preview</strong><span>Sign in to access company data</span><Link className="authActionLink" href="/login">Sign in</Link><Link href="/forgot-password">Forgot your password?</Link></>}</div>
     </header>
-    <section className="moduleGrid" aria-label="Relay modules">{modules.map(([name, description, ready]) => <article className={`moduleCard ${ready ? 'ready' : 'planned'}`} key={name}><div className="moduleTop"><h2>{name}</h2><span>{ready ? 'Available' : 'Planned'}</span></div><p>{description}</p>{name === 'Tickets' && <Link href="/tickets">Open ticket workspace →</Link>}{name === 'Catalog' && <Link href="/catalog">Open service catalog →</Link>}{name === 'SLAs' && <Link href="/settings/sla">Configure SLA policies →</Link>}{name === 'Assets' && <Link href="/assets">Open asset register →</Link>}{name === 'Problems' && <Link href="/problems">Open problem register →</Link>}{name === 'Changes' && <Link href="/changes">Open change register →</Link>}{name === 'People' && <Link href="/people">Manage people →</Link>}</article>)}</section>
+    <section className="moduleGrid" aria-label="Relay modules">{modules.map(([name, description, ready]) => <article className={`moduleCard ${ready ? 'ready' : 'planned'}`} key={name}><div className="moduleTop"><h2>{name}</h2><span>{ready ? 'Available' : 'Planned'}</span></div><p>{description}</p>{name === 'Tickets' && <Link href="/tickets">Open ticket workspace →</Link>}{name === 'Catalog' && <Link href="/catalog">Open service catalog →</Link>}{name === 'SLAs' && <Link href="/settings/sla">Configure SLA policies →</Link>}{name === 'Assets' && <Link href="/assets">Open asset register →</Link>}{name === 'Problems' && <Link href="/problems">Open problem register →</Link>}{name === 'Changes' && <Link href="/changes">Open change register →</Link>}{name === 'People' && <Link href="/people">Manage people →</Link>}{name === 'Knowledge' && <Link href="/knowledge">Open knowledge →</Link>}{name === 'Reports' && <Link href="/reports">Open reports →</Link>}</article>)}</section>
     {current?.membership.role === 'admin' && <p><Link href="/settings/recovery">Manage administrator recovery email →</Link></p>}
     <footer><span>Relay</span><span>Private workspace · company-scoped access</span></footer>
   </main>;

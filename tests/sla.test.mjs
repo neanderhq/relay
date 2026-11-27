@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { businessMinutesBetween, businessSecondsBetween, calculateSlaProgress, defaultWorkingHours, isWorkingMinute } from '../lib/sla/service.ts';
+import { businessDueAt, businessMinutesBetween, businessSecondsBetween, calculateSlaProgress, defaultWorkingHours, isWorkingMinute } from '../lib/sla/service.ts';
+
+test('business due times begin inside working hours and skip weekends', () => {
+  const due = businessDueAt(new Date('2026-11-20T16:00:00Z'), 2 * 3600, 'UTC', defaultWorkingHours);
+  assert.equal(due.toISOString(), '2026-11-23T10:00:00.000Z');
+});
 
 test('business time excludes weekends and configured holidays', () => {
   const hours = { ...defaultWorkingHours, '1': [{ start: '09:00', end: '17:00' }] };

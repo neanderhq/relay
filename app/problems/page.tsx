@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type Person = { id: string; name: string; role: Role };
@@ -83,12 +84,12 @@ export default function ProblemsPage() {
   const isStaff = !!me && staff.includes(me.role);
   const linkedIds = new Set(detail?.tickets.map((ticket) => ticket.id) ?? []);
 
-  return <main>
+  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link>
     <h1>Problems</h1>
     <p>Track recurring issues, linked tickets, workarounds, and resolution history.</p>
     {message && <p role="status" aria-live="polite">{message}</p>}
 
-    {isStaff && <section aria-labelledby="create-problem-heading">
+    {isStaff && <section className="ticketPanel" aria-labelledby="create-problem-heading">
       <h2 id="create-problem-heading">Create a problem</h2>
       <form action={createProblem}>
         <label>Problem number <input name="number" required /></label>
@@ -99,14 +100,14 @@ export default function ProblemsPage() {
       </form>
     </section>}
 
-    <section aria-labelledby="problem-list-heading">
+    <section className="ticketPanel" aria-labelledby="problem-list-heading">
       <h2 id="problem-list-heading">Problem records</h2>
       {problems.length === 0 ? <p>No problems found.</p> : <ul>{problems.map((problem) => <li key={problem.id}>
         <button type="button" aria-current={selectedId === problem.id ? 'true' : undefined} onClick={() => { setSelectedId(problem.id); void load(problem.id); }}>{problem.number}: {problem.title} ({problem.status})</button>
       </li>)}</ul>}
     </section>
 
-    {detail && <section aria-labelledby="problem-detail-heading">
+    {detail && <section className="ticketPanel" aria-labelledby="problem-detail-heading">
       <h2 id="problem-detail-heading">{detail.problem.number}: {detail.problem.title}</h2>
       <p>{detail.problem.description}</p>
       {isStaff && <form action={updateProblem}>
