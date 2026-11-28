@@ -160,12 +160,14 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
           const [company] = await tx.select({ slug: companies.slug }).from(companies).where(eq(companies.id, companyId));
           const inbound = process.env.MAIL_INBOUND_ADDRESS?.trim() ?? '';
           const at = inbound.lastIndexOf('@');
-          if (at < 1 || at === inbound.length - 1 || /\s/.test(inbound) || inbound.indexOf('@') !== at) throw new ConfigurationError('Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address');
+          const inboundConfigured = Boolean(inbound) && at > 0 && at < inbound.length - 1 && !/\s/.test(inbound) && inbound.indexOf('@') === at;
+          if (inbound && !inboundConfigured) throw new ConfigurationError('Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address');
           if (!company) throw new ConfigurationError('Mail configuration error: company reply address is unavailable');
-          const replyTo = `${inbound.slice(0, at)}+${company.slug}@${inbound.slice(at + 1)}`.toLowerCase();
-          const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || inbound.slice(at + 1);
+          const replyTo = inboundConfigured ? `${inbound.slice(0, at)}+${company.slug}@${inbound.slice(at + 1)}`.toLowerCase() : undefined;
+          const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || (inboundConfigured ? inbound.slice(at + 1) : 'relay.local');
           const messageId = `<${randomUUID()}@${fromDomain}>`;
-          const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, { email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`, text: clean, messageId, ticketId, companySlug: company.slug, replyTo });
+          const text = replyTo ? clean : `${clean}\n\nPlease reply in Relay to continue this conversation.`;
+          const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, { email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`, text, messageId, ticketId, companySlug: company.slug, ...(replyTo ? { replyTo } : {}) });
           if (queued) await tx.update(deliveryJobs).set({ outboundMessageId: messageId, ticketId }).where(eq(deliveryJobs.id, queued.id));
         }
       }

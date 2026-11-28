@@ -40,31 +40,24 @@ test('ticket replies follow requester and inbound email configuration rules', as
     assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${selfTicket.id} and kind='ticket_reply'`)[0].n, 0);
   });
 
-  await t.test('requires a valid inbound address before queueing a staff reply', async () => {
+  await t.test('queues a public staff reply without inbound email and falls back to Relay', async () => {
     const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('Missing reply address'));
-    for (const address of [undefined, '', 'not-an-address', 'relay @example.invalid']) {
-      if (address === undefined) delete process.env.MAIL_INBOUND_ADDRESS;
-      else process.env.MAIL_INBOUND_ADDRESS = address;
-      await assert.rejects(() => addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public'), /Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address/);
-    }
-    process.env.MAIL_INBOUND_ADDRESS = 'relay@example.invalid';
-    assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${ticket.id} and kind='ticket_reply'`)[0].n, 0);
-    assert.equal((await sql`select count(*)::int as n from ticket_messages where ticket_id=${ticket.id}`)[0].n, 0);
+    delete process.env.MAIL_INBOUND_ADDRESS;
+    const message = await addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public');
+    assert.equal(message.body, 'Staff response');
+    assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${ticket.id} and kind='ticket_reply'`)[0].n, 1);
+    const [{ payload }] = await sql`select payload from delivery_jobs where ticket_id=${ticket.id} and kind='ticket_reply'`;
+    const { unseal } = await import('../lib/jobs/queue.ts');
+    const queued = unseal(payload);
+    assert.equal(queued.replyTo, undefined);
+    assert.match(queued.text, /Please reply in Relay/);
   });
 
-  await t.test('raises the explicit configuration error when MAIL_INBOUND_ADDRESS is missing', async () => {
-    const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('Missing inbound address'));
-    const configuredAddress = process.env.MAIL_INBOUND_ADDRESS;
-    delete process.env.MAIL_INBOUND_ADDRESS;
-    try {
-      await assert.rejects(
-        () => addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public'),
-        { message: 'Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address' },
-      );
-    } finally {
-      if (configuredAddress === undefined) delete process.env.MAIL_INBOUND_ADDRESS;
-      else process.env.MAIL_INBOUND_ADDRESS = configuredAddress;
-    }
+  await t.test('rejects a malformed configured inbound address without changing the reply', async () => {
+    const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('Malformed reply address'));
+    process.env.MAIL_INBOUND_ADDRESS = 'relay @example.invalid';
+    await assert.rejects(() => addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public'), /Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address/);
+    assert.equal((await sql`select count(*)::int as n from ticket_messages where ticket_id=${ticket.id}`)[0].n, 0);
   });
 
   await t.test('keeps route error statuses specific', async () => {
@@ -100,7 +93,7 @@ test('ticket replies follow requester and inbound email configuration rules', as
     delete process.env.MAIL_INBOUND_ADDRESS;
     try {
       const missingMailConfig = await messageRequest(managerSession, { body: 'Staff response' });
-      assert.equal(missingMailConfig.status, 500, 'missing mail configuration is a server error');
+      assert.equal(missingMailConfig.status, 201, 'a reply succeeds without inbound mail configured');
     } finally {
       if (configuredAddress === undefined) delete process.env.MAIL_INBOUND_ADDRESS;
       else process.env.MAIL_INBOUND_ADDRESS = configuredAddress;
