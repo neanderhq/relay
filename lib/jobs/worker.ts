@@ -3,11 +3,11 @@ import { getDb } from '../../db/client.ts';
 import { deliveryAttempts, deliveryJobs } from '../../db/schema.ts';
 import { unseal } from './queue.ts';
 
-export type MailPayload = { toAddress?: string; email?: string; subject: string; body?: string; text?: string; messageId?: string; ticketId?: string; replyTo?: string };
+export type MailPayload = { toAddress?: string; email?: string; subject: string; body?: string; text?: string; messageId?: string; ticketId?: string; replyTo?: string; actionUrl?: string; actionLabel?: string };
 export type MailTransport = typeof fetch;
 type ClaimedJob = { id: string; kind: string; payload: string; attempts: number; event_key: string };
 const escapeHtml=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-export function renderEmail(subject:string, text:string) { const safe=escapeHtml(text).replaceAll('\n','<br>'); return { text:`Relay\n\n${subject}\n\n${text}`, html:`<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937"><p style="font-weight:bold">Relay</p><h1>${escapeHtml(subject)}</h1><p>${safe}</p><small>Sent by Relay.</small></body></html>` }; }
+export function renderEmail(subject:string, text:string, actionUrl?:string, actionLabel?:string) { const safe=escapeHtml(text).replaceAll('\n','<br>'); let action=''; if(actionUrl&&actionLabel){try{const url=new URL(actionUrl);if(['http:','https:'].includes(url.protocol))action=`<p><a href="${escapeHtml(url.toString())}" style="display:inline-block;padding:12px 18px;background:#1f4d5a;color:#fff;text-decoration:none;border-radius:4px">${escapeHtml(actionLabel)}</a></p>`;}catch{/* Ignore malformed action links. */}} const textAction=action?`\n\n${actionLabel}: ${actionUrl}`:''; return { text:`Relay\n\n${subject}\n\n${text}${textAction}`, html:`<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937"><p style="font-weight:bold">Relay</p><h1>${escapeHtml(subject)}</h1><p>${safe}</p>${action}<small>Sent by Relay.</small></body></html>` }; }
 
 export function mailConfigured() {
   return process.env.EMAIL_DISPATCH_ENABLED === '1' && Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
@@ -18,7 +18,7 @@ export async function providerSend(payload: MailPayload, eventKey: string, trans
   if (!toAddress.includes('@') || !payload.subject || !body) return { status: 'failed' as const, detail: 'Mail payload is incomplete' };
   if (/\.test$/i.test(toAddress.split('@').at(-1) ?? '')) return { status: 'qa_blocked', detail: 'Recipient uses a reserved .test domain' };
   if (!mailConfigured()) return { status: 'not_configured', detail: 'Email dispatch is disabled or provider settings are missing' };
-  const rendered=renderEmail(payload.subject,body);
+  const rendered=renderEmail(payload.subject,body,payload.actionUrl,payload.actionLabel);
   try {
     const response = await transport('https://api.resend.com/emails', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),

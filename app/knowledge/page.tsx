@@ -32,8 +32,7 @@ export default function Knowledge() {
         readJson(await fetch(`/api/people/directory?companyId=${encodeURIComponent(user.companyId)}`)),
       ]);
       setArticles(articleData.articles ?? []);
-      // Owner and reviewer pickers only offer IT staff; the server enforces the same rule.
-      setPeople(((peopleData.people ?? []) as Person[]).filter((person) => staff.includes(person.role)));
+      setPeople((peopleData.people ?? []) as Person[]);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load knowledge articles.');
     }
@@ -83,10 +82,11 @@ export default function Knowledge() {
       {articles.length === 0 ? <p>No articles found.</p> : <ul>{articles.map((article) => {
         const isOwner = article.ownerId === me?.id;
         const isReviewer = article.reviewerId === me?.id && !isOwner;
-        const reviewers = people.filter((person) => person.id !== article.ownerId);
+        const reviewers = people.filter((person) => staff.includes(person.role) && person.id !== article.ownerId);
         return <li key={article.id}>
           <h3>{article.title}</h3>
           <p>{article.visibility === 'it_only' ? 'IT only' : 'Employees'} · {article.status} · version {article.version}</p>
+          {isStaff && <p>Owner: {people.find((person) => person.id === article.ownerId)?.name ?? 'Unknown user'} · Reviewer: {article.reviewerId ? people.find((person) => person.id === article.reviewerId)?.name ?? 'Unknown user' : 'Unassigned'}</p>}
           <p>{article.body}</p>
           {isStaff && isOwner && article.status === 'draft' && <>
             <details>

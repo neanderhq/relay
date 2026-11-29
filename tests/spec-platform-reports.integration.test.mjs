@@ -227,6 +227,9 @@ test('platform, people, mail jobs, reports and recovery requirements run against
     assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'CSV starts with a UTF-8 BOM');
     const csv = bytes.toString('utf8');
     for (const subject of ['Open new', 'Open old', 'Resolved']) assert.match(csv, new RegExp(subject));
+    assert.match(csv, /assigneeName/);
+    assert.doesNotMatch(csv.split('\r\n', 1)[0], /assigneeId/);
+    assert.match(csv, /Report technician/);
     assert.deepEqual({ ...(await sql`select report_type, row_count, actor_user_id from report_exports where company_id=${reportCompany}`)[0] }, { report_type: 'tickets', row_count: 3, actor_user_id: manager.id });
     assert.equal((await call(reportExportRoute, `/api/reports/export?companyId=${reportCompany}`, reporterSession)).status, 403);
 
@@ -235,6 +238,9 @@ test('platform, people, mail jobs, reports and recovery requirements run against
     const auditCsv = await audit.text();
     assert.match(auditCsv, new RegExp(done.id));
     assert.match(auditCsv, /ticket\.created/);
+    assert.match(auditCsv.split('\r\n', 1)[0], /actorName/);
+    assert.doesNotMatch(auditCsv.split('\r\n', 1)[0], /actorUserId/);
+    assert.match(auditCsv, /Report manager/);
   });
 
   await t.test('requesters submit one bounded satisfaction rating and approval reports count real decisions', async () => {

@@ -37,8 +37,7 @@ export default function ChangesPage() {
       ]);
       setRows(changeData.changes ?? []);
       setTemplates(changeData.templates ?? []);
-      // Owner and reviewer pickers only offer IT staff; the server enforces the same rule.
-      setPeople(((peopleData.people ?? []) as Person[]).filter((person) => staff.includes(person.role)));
+      setPeople((peopleData.people ?? []) as Person[]);
       setTemplateId((current) => current || changeData.templates?.[0]?.id || '');
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load changes.');
@@ -108,7 +107,7 @@ export default function ChangesPage() {
           <label>Change number <input name="number" required /></label>
           <label>Title <input name="title" required /></label>
           <label>Description <textarea name="description" required /></label>
-          <label>Owner <select name="ownerId" defaultValue=""><option value="">Me</option>{people.filter((person) => person.id !== me?.id).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+          <label>Owner <select name="ownerId" defaultValue=""><option value="">Me</option>{people.filter((person) => staff.includes(person.role) && person.id !== me?.id).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
           <button disabled={busy || !templates.length}>Create change</button>
         </form>
       </section>
@@ -135,6 +134,7 @@ export default function ChangesPage() {
         return <li key={change.id}>
           <h3>{change.number}: {change.title}</h3>
           <p>{change.type} · {change.status.replaceAll('_', ' ')} · version {change.version}</p>
+          <p>Requested by {people.find((person) => person.id === change.requesterId)?.name ?? 'Unknown user'} · Owner {people.find((person) => person.id === change.ownerId)?.name ?? 'Unknown user'}</p>
           {canDecide && <div>
             <button disabled={busy} onClick={() => void submit(`/api/changes/${change.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { decision: 'approved', version: change.version }, 'Change approved.')}>Approve</button>{' '}
             <button disabled={busy} onClick={() => void submit(`/api/changes/${change.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { decision: 'rejected', version: change.version }, 'Change rejected.')}>Reject</button>
