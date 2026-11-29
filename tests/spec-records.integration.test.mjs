@@ -140,7 +140,7 @@ test('ticket, catalog, routing, asset, problem, change and knowledge requirement
     assert.equal(requesterView.status, 200);
     const { history } = await requesterView.json();
     assert.deepEqual(history.map((row) => row.action), ['catalog.request_created', 'catalog.approval_reassigned', 'catalog.manager_approved']);
-    assert.ok(history.every((row) => Object.keys(row).sort().join(',') === 'action,createdAt,id'), 'requesters do not see approval details');
+    assert.ok(history.every((row) => Object.keys(row).sort().join(',') === 'action,actorName,createdAt,id'), 'requesters see history actor display names without approval details');
   });
 
   await t.test('managers configure a form service owner who then receives the second approval', async () => {

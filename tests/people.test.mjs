@@ -44,6 +44,19 @@ test('catalog approval reassignment is manager-only and excludes the actor', asy
   const page = await readFile(new URL('../app/catalog/[requestId]/page.tsx', import.meta.url), 'utf8');
   assert.match(page, /\['admin','it_manager'\]\.includes\(role\).*Reassign/s);
   assert.match(page, /p\.id !== actor/);
+  assert.match(page, /a\.approverName \?\? 'Unknown user'/);
+  assert.doesNotMatch(page, /\?\? a\.approverId/);
+  const peoplePage = await readFile(new URL('../app/people/page.tsx', import.meta.url), 'utf8');
+  assert.match(peoplePage, /Saved\. The invitation email is queued for delivery\./);
+  assert.match(peoplePage, /path === '\/invitations'/);
+  assert.doesNotMatch(peoplePage, /remain queued until a mail worker is configured/);
+});
+
+test('person ID displays use names with an Unknown user fallback', async () => {
+  for (const path of ['../app/catalog/[requestId]/page.tsx', '../app/changes/page.tsx', '../app/problems/page.tsx', '../app/knowledge/page.tsx', '../app/assets/page.tsx', '../app/reports/page.tsx']) {
+    const page = await readFile(new URL(path, import.meta.url), 'utf8');
+    assert.match(page, /Unknown user/, path);
+  }
 });
 
 test('CSV formula guards cover tab and carriage-return prefixes', () => {

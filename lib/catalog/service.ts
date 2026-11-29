@@ -1,8 +1,8 @@
-import { and, asc, eq, exists, or } from 'drizzle-orm';
+import { and, asc, eq, exists, inArray, or } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { catalogApprovals, catalogAudit, catalogForms, catalogRequests, catalogTasks, memberships, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
-import { queueMail } from '../jobs/queue.ts';
+import { publicOrigin, queueMail } from '../jobs/queue.ts';
 import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 
 export type CatalogItemType = 'laptop' | 'software' | 'starter' | 'leaver';
@@ -113,7 +113,12 @@ export async function getCatalogRequest(companyId: string, actorUserId: string, 
     getDb().select().from(catalogTasks).where(eq(catalogTasks.requestId, requestId)).orderBy(asc(catalogTasks.createdAt)),
     getDb().select().from(catalogAudit).where(and(eq(catalogAudit.companyId, companyId), eq(catalogAudit.requestId, requestId))).orderBy(asc(catalogAudit.createdAt)),
   ]);
-  return { request, approvals, tasks: isStaff(actorRole) ? tasks : tasks.filter((task) => task.status === 'completed'), history: isStaff(actorRole) ? history : history.map(({ id, action, createdAt }) => ({ id, action, createdAt })) };
+  const personIds = [...new Set([...approvals.flatMap(({ approverId, decisionBy }) => [approverId, decisionBy]), ...history.map(({ actorUserId }) => actorUserId)].filter((id): id is string => !!id))];
+  const people = personIds.length ? await getDb().select({ id: users.id, name: users.name, active: users.active, membershipActive: memberships.active }).from(users).innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.companyId, companyId))).where(and(eq(memberships.companyId, companyId), inArray(users.id, personIds))) : [];
+  const names = new Map(people.map((person) => [person.id, `${person.name}${person.active && person.membershipActive ? '' : ' (inactive)'}`]));
+  const namedApprovals = approvals.map((approval) => ({ ...approval, approverName: names.get(approval.approverId) ?? 'Unknown user', ...(approval.decisionBy && approval.decisionBy !== approval.approverId ? { decisionByName: names.get(approval.decisionBy) ?? 'Unknown user' } : {}) }));
+  const namedHistory = history.map((entry) => ({ ...entry, actorName: names.get(entry.actorUserId) ?? 'Unknown user' }));
+  return { request, approvals: namedApprovals, tasks: isStaff(actorRole) ? tasks : tasks.filter((task) => task.status === 'completed'), history: isStaff(actorRole) ? namedHistory : namedHistory.map(({ id, action, createdAt, actorName }) => ({ id, action, createdAt, actorName })) };
 }
 
 export async function decideCatalogApproval(companyId: string, actorUserId: string, actorRole: Role, requestId: string, stage: ApprovalStage, decision: ApprovalDecision, revision: number, comment?: string, idempotencyKey?: string) {
@@ -196,7 +201,8 @@ export async function updateCatalogTask(companyId: string, actorUserId: string, 
 async function queueApproval(tx: DatabaseExecutor, request: typeof catalogRequests.$inferSelect, approverId: string, stage: ApprovalStage) {
   const candidate = await activeUser(tx, request.companyId, approverId);
   // An approval notice contains no ticket note or attachment data.
-  await queueMail(tx, request.companyId, 'approval', `approval:${request.id}:${stage}:${request.revision}:${approverId}`, { email: candidate.user.email, subject: 'Relay approval required', text: `Review the ${request.itemType} request in Relay.`, requestId: request.id, revision: request.revision, stage, approverId });
+  const reviewUrl = `${publicOrigin()}/catalog/${request.id}`;
+  await queueMail(tx, request.companyId, 'approval', `approval:${request.id}:${stage}:${request.revision}:${approverId}`, { email: candidate.user.email, subject: 'Relay approval required', text: `Review the ${request.itemType} request in Relay.`, actionUrl: reviewUrl, actionLabel: 'Review request', requestId: request.id, revision: request.revision, stage, approverId });
 }
 export async function setCatalogOwner(companyId: string, actorRole: Role, formId: string, ownerId: string) {
   if (!['admin', 'it_manager'].includes(actorRole)) throw new ForbiddenError('Only managers may configure service owners');

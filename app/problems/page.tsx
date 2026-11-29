@@ -41,8 +41,7 @@ export default function ProblemsPage() {
       const problemRows = problemData.problems ?? [];
       setProblems(problemRows);
       setTickets(ticketData.tickets ?? []);
-      // Owner and reviewer pickers only offer IT staff; the server enforces the same rule.
-      setPeople(((peopleData.people ?? []) as Person[]).filter((person) => staff.includes(person.role)));
+      setPeople((peopleData.people ?? []) as Person[]);
       const targetId = problemId && problemRows.some((problem: Problem) => problem.id === problemId) ? problemId : problemRows[0]?.id ?? '';
       setSelectedId(targetId);
       if (targetId) setDetail(await readJson(await fetch(`/api/problems/${targetId}?companyId=${companyId}`)) as Detail);
@@ -95,7 +94,7 @@ export default function ProblemsPage() {
         <label>Problem number <input name="number" required /></label>
         <label>Title <input name="title" required /></label>
         <label>Description <textarea name="description" required /></label>
-        <label>Owner <select name="ownerId" defaultValue=""><option value="">Unassigned</option>{people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+        <label>Owner <select name="ownerId" defaultValue=""><option value="">Unassigned</option>{people.filter((person) => staff.includes(person.role)).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
         <button disabled={busy}>Create problem</button>
       </form>
     </section>}
@@ -103,20 +102,21 @@ export default function ProblemsPage() {
     <section className="ticketPanel" aria-labelledby="problem-list-heading">
       <h2 id="problem-list-heading">Problem records</h2>
       {problems.length === 0 ? <p>No problems found.</p> : <ul>{problems.map((problem) => <li key={problem.id}>
-        <button type="button" aria-current={selectedId === problem.id ? 'true' : undefined} onClick={() => { setSelectedId(problem.id); void load(problem.id); }}>{problem.number}: {problem.title} ({problem.status})</button>
+        <button type="button" aria-current={selectedId === problem.id ? 'true' : undefined} onClick={() => { setSelectedId(problem.id); void load(problem.id); }}>{problem.number}: {problem.title} ({problem.status}) · Owner {problem.ownerId ? people.find((person) => person.id === problem.ownerId)?.name ?? 'Unknown user' : 'Unassigned'}</button>
       </li>)}</ul>}
     </section>
 
     {detail && <section className="ticketPanel" aria-labelledby="problem-detail-heading">
       <h2 id="problem-detail-heading">{detail.problem.number}: {detail.problem.title}</h2>
       <p>{detail.problem.description}</p>
+      {isStaff && <p>Owner: {detail.problem.ownerId ? people.find((person) => person.id === detail.problem.ownerId)?.name ?? 'Unknown user' : 'Unassigned'}</p>}
       {isStaff && <form action={updateProblem}>
         <label>Status <select name="status" defaultValue={detail.problem.status}><option value="draft">Draft</option><option value="open">Open</option><option value="known_error">Known error</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></label>
         <label>Root cause <textarea name="rootCause" defaultValue={detail.problem.rootCause ?? ''} /></label>
         <label>Workaround <textarea name="workaround" defaultValue={detail.problem.workaround ?? ''} /></label>
         <label>Known error <textarea name="knownError" defaultValue={detail.problem.knownError ?? ''} /></label>
         <label>Resolution (required when resolving) <textarea name="resolution" defaultValue={detail.problem.resolution ?? ''} /></label>
-        <label>Owner <select name="ownerId" defaultValue={detail.problem.ownerId ?? ''}><option value="">Unassigned</option>{people.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
+        <label>Owner <select name="ownerId" defaultValue={detail.problem.ownerId ?? ''}><option value="">Unassigned</option>{people.filter((person) => staff.includes(person.role)).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
         <button disabled={busy}>Save problem</button>
       </form>}
 

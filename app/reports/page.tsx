@@ -78,7 +78,7 @@ export default function Reports() {
             <h2>Workload</h2>
             <h3>By assignee</h3>
             <ul className="ticketList">
-              {Object.entries(data.workload).map(([key, value]) => <li key={key}>{key === 'unassigned' ? 'Unassigned' : data.assigneeNames[key] ?? 'Unknown assignee'}: {value}</li>)}
+              {Object.entries(data.workload).map(([key, value]) => <li key={key}>{key === 'unassigned' ? 'Unassigned' : data.assigneeNames[key] ?? 'Unknown user'}: {value}</li>)}
             </ul>
             <h3>By group</h3>
             <ul className="ticketList">
