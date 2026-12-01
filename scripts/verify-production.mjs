@@ -32,7 +32,7 @@ try {
   await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:'test-results/mobile.png',fullPage:true});assert.deepEqual(errors,[]);
   execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Work clearly. Resolve reliably.'}).waitFor();
-  console.log('PASS: built-container health/404, rendered shell, static JS, restart and mobile-width smoke. Product features are not implemented or certified.');
+  console.log('PASS: built-container health/404, rendered shell, static JS, restart and mobile-width smoke. Seeded product behavior is covered separately by test:template.');
 } finally {
   await browser?.close();const result=spawnSync('docker',['rm','--force',name],{stdio:'pipe'});
   if(result.status!==0)throw new Error('Container cleanup failed: '+name);

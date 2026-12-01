@@ -12,13 +12,16 @@
     "start": "node .next/standalone/server.js",
     "check": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "node --test \"tests/!(*.integration).test.mjs\"",
-    "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
+    "test": "node scripts/run-tests.mjs",
+    "test:policy": "python3 scripts/check_repository.py",
     "db:migrate": "node scripts/migrate.mjs",
     "db:generate": "drizzle-kit generate",
     "test:integration": "node --test --test-concurrency=1 tests/*.integration.test.mjs",
     "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
-    "test:production": "node scripts/verify-production.mjs"
+    "test:production": "node scripts/verify-production.mjs",
+    "test:unit": "node --test \"tests/!(*.integration).test.mjs\"",
+    "db:seed:template": "node --env-file-if-exists=.env.local scripts/seed-template.mjs",
+    "test:template": "node scripts/verify-template.mjs"
   },
   "dependencies": {
     "drizzle-orm": "0.45.4",
@@ -39,5 +42,6 @@
     "eslint-config-next": "16.4.6",
     "typescript": "6.0.3"
   },
-  "type": "module"
+  "type": "module",
+  "license": "MIT"
 }

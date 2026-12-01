@@ -1,135 +1,60 @@
 # Relay
 
-Private Relay repository initialized from Neander App Starter.
-The current slice provides a PostgreSQL-backed identity foundation, company-scoped
-People administration, a ticket/portal foundation, and a workspace shell that labels
-future ITSM modules honestly.
+Relay is an open-source IT service-desk application for employee requests, incident queues, approvals, assets and shared knowledge. It has its own branding and implementation.
 
-## Development
+![Relay workspace](.neander/thumbnail.png)
 
-Use Node **24.22.3** and pnpm **11.18.0** (`mise.toml`).
+## Use with Neander
+
+Relay is a reusable [Neander](https://neander.ai) template. Selecting it seeds an ordinary project from a pinned source revision with fresh Git history. Normal Publish uses a verified application image, runs PostgreSQL migrations and initializes fictional sample data. Continue by prompting Neander to edit your project, then republish normally.
+
+This public repository contains the app, publishing recipe, sample data and credential-free CI. Neander's private publisher verifies committed source, scans the built image and registers completed releases. Images are stored in Artifact Registry and release metadata/gallery assets in Cloud Storage; source remains on GitHub. No provider account or live company data is included.
+
+## Run locally
+
+Install [mise](https://mise.jdx.dev), Docker and PostgreSQL client tools. Node **24.22.3** and pnpm **11.18.0** are pinned.
 
 ```sh
-pnpm install --frozen-lockfile
+mise trust
+mise install
+mise exec -- pnpm install --frozen-lockfile --ignore-scripts
 docker compose -f .neander/compose.local.yaml up -d postgres
-DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm db:migrate
-pnpm dev
+cp .env.example .env.local
 ```
 
-Open http://localhost:3000. Application source is in `app/`; the display name is in
-`project.json`. No credentials or external services are needed for the shell.
-Put real local environment values in ignored `.env.local`.
+Set independent stable random values of at least 32 characters for `RELAY_QUEUE_SECRET`, `RELAY_BACKUP_SIGNING_KEY`, `RELAY_RECOVERY_SECRET`, `COMPANY_SETUP_KEY`, `MAIL_INGEST_TOKEN`, `JOB_TICK_SECRET` and `DEMO_PASSWORD` in ignored `.env.local`. Generate each with `node -p "require('crypto').randomBytes(32).toString('hex')"`. Never commit them. The queue key encrypts private mail links and must remain stable.
 
-On a fresh installation, open `/setup` to create the first company and administrator.
-Set `COMPANY_SETUP_KEY` in the deployment environment before setup; it is a required
-secret supplied by the deployment owner. Relay does not generate or recover it. The
-setup page is available only while the database has no company. Keep the key in a
-secret manager.
-Returning users sign in at `/login`; password recovery is available from that page.
+```sh
+DATABASE_URL=postgresql://relay:relay_local_only@127.0.0.1:18945/relay mise exec -- pnpm db:migrate
+mise exec -- pnpm db:seed:template
+mise exec -- pnpm dev
+```
 
-Identity and People development uses the local PostgreSQL service above. Run its
-integration tests with `DATABASE_URL=postgres://relay:relay@127.0.0.1:5432/relay pnpm test:integration`;
-the migration integration test creates and drops a temporary empty database, so the
-configured PostgreSQL user needs database-creation privileges. `pnpm test` runs only
-the database-free unit tests.
-People administration is available to signed-in company admins and IT managers at
-`/api/people?companyId=...`; updates are non-destructive, preserve audit history,
-and revoke sessions when access is deactivated. Employee CSV imports use the
-`type=import` POST body as a validation preview; they reject bad headers, duplicate
-emails, and formula-like values before any persistence is attempted.
+Open [localhost:3000](http://localhost:3000). Sign in using your generated `DEMO_PASSWORD` and the reserved fictional account `admin@relay.test`. Other demo accounts are `manager`, `technician`, `approver`, `jordan` and `alex` at `relay.test`. Juniper Studio includes six realistic tickets, equipment, knowledge and a pending laptop request. Re-running the seed preserves edits and password hashes. It never runs inside an ordinary HTTP request.
 
-Tickets are available at `/tickets` and through `/api/tickets?companyId=...` for
-incidents and service requests. Requesters see their own records and public replies;
-technicians, IT managers, and admins see their company queue and may add private notes,
-tasks, links, assignments, and lifecycle updates. Attachments currently store validated
-metadata and visibility only; binary storage, search, saved views, and bulk actions are
-follow-on work.
-
-The service catalog is available at `/catalog` and `/api/catalog?companyId=...` for
-laptop, software, starter, and leaver requests. Forms are versioned per company and
-validated on the server. Each request records manager then service-owner approvals;
-requesters cannot approve themselves, duplicate or stale decisions are rejected, and
-fulfillment checklist tasks cannot start until both approvals are complete. Rejection,
-cancellation, material-edit reapproval, inactive-approver reassignment, and audit history
-are included. Email delivery, scheduler automation, and external fulfillment integrations
-remain follow-on work.
-
-SLA administration is available at `/settings/sla` and through
-`/api/sla/policies?companyId=...`. Policies define timezone, working hours,
-holidays, pause states, and P1-P4 response/resolution targets. Ticket creation
-stores a policy snapshot and routing keeps reassignment from resetting clocks;
-human public replies record first response while private notes and auto-receipts
-do not. Reminder/escalation events are idempotent records for a future scheduler;
-production scheduler and email evidence are not included.
-
-Assets, services, problems, and changes are available from `/assets`, `/problems`,
-and `/changes` and their company-scoped APIs. Asset custody changes require an
-expected current custodian and record transfer/return history; CSV import is a
-validation preview that rejects unsafe formula-like values. Problems link only to
-company tickets. Change templates and records enforce approval transitions and
-invalidate approvals after material plan edits. Deployment execution, scanning,
-and production integration evidence remain out of scope for this slice.
+To start empty, omit the seed and use `/setup` with your own setup key. The large performance seed is separate and unnecessary for normal template use.
 
 ## Checks
 
-```sh
-pnpm verify
-pnpm audit --prod --audit-level high
-pnpm exec playwright install chromium
-docker build -f .neander/Dockerfile -t neander-app-starter:ci .
-python3 scripts/test_entrypoint.py
-pnpm test:production
-```
-
-CI runs `policy`, `app` and `production` on pull requests and main pushes. These
-cover types, lint, the health contract, repository policy, production build,
-container entrypoint and browser smoke tests. See [coverage](docs/testing.md).
-See [performance measurements](docs/performance.md) for the guarded synthetic
-pagination seed and local timing limits, and [recovery notes](docs/recovery.md)
-for account, draft-retention, and backup-recovery boundaries. The current
-[delivery matrix](docs/delivery-matrix.md) and [bug sheet](docs/bug-sheet.md)
-record checked requirements and unresolved product or platform evidence.
-Add tests for application behavior as it is implemented.
-
-## Deployment and contributions
-
-`.neander/compose.yaml` and `.neander/Dockerfile` define normal Neander Publish.
-Work in feature branches and submit PRs; `main` requires passing CI and maintainer
-review. Neander's current Publish flow can push to `main`, so verify it works from
-an approved main revision without bypassing branch protection.
-
-This repository remains private. Public release is a maintainer action after
-acceptance; see [release procedure](docs/acceptance.md).
-
-## Layout
-
-- `app/`: workspace shell and API routes, including `/api/people` and `/api/health`.
-- `db/`, `drizzle/`, `lib/people/`: Drizzle schema, SQL migrations, and People authorization/data access.
-- `.github/`: CI, CODEOWNERS and PR checklist.
-- `.neander/`: deployment recipe, Dockerfile and entrypoint.
-- `scripts/`, `tests/`: verification and repository setup tools.
-- `docs/`: technical setup, verification, source provenance, and the [offer evidence matrix](docs/relay-spec.md).
-
-Third-party packages retain their licenses. No open-source license is supplied
-for this private repository; review licensing before public release. Source
-provenance is recorded in [starter-provenance.json](docs/starter-provenance.json).
-
-## Create a private project
-
-From this starter checkout, a maintainer with GitHub access and a configured Git
-identity runs:
+The app runs with Node/PostgreSQL. Repository policy checks additionally use Python 3.12 and a public pinned YAML parser:
 
 ```sh
-python3 scripts/repository.py create \
-  --repo neanderhq/your-project \
-  --title 'Your Project'
+python3.12 -m venv .venv
+.venv/bin/python -m pip install PyYAML==6.0.3
+export PATH="$PWD/.venv/bin:$PATH"
+NEANDER_TEMPLATE_TEST_DATABASE_URL=postgresql://relay:relay_local_only@127.0.0.1:18945/relay mise exec -- pnpm verify
 ```
 
-The tool creates a private repository, initializes its name/provenance and applies
-required CI settings with no required approvals or automatic review assignments. It does not invite collaborators. Verify green CI and
-the intended account's Neander repository access before handoff. See
-[technical kickoff](docs/kickoff.md). The reusable starter itself stays private.
+`pnpm test` creates and removes its own uniquely named local test database and runs all unit and database integration suites, including the existing mobile setup/login checks. It installs pinned Chromium for browser coverage. Never point tests at a live app database. Public CI also audits the complete lockfile, runs extended CodeQL and scans/verifies the actual production image.
 
-Knowledge, mailbox, reporting, and exports are now available as company-scoped foundations. Knowledge articles support employee-visible or IT-only visibility and draft/published/review ownership checks. Inbound mail is deduplicated by message ID, matches `[ticket:<uuid>]` subjects, and creates tickets only for active company members; generated/Relay-loop messages are suppressed. Outbound messages are queued idempotently with bounded retry state and explicit failure records, then delivered when email dispatch, provider settings, and the mail worker are configured. Inbound replies require a configured inbound address. Reports expose backlog, aging, workload, and resolved counts; authorized IT roles can download formula-safe ticket CSV with an export audit record. Satisfaction, approval-specific metrics, archive/restore, and verified backup recovery still need data/workflows that are not present.
+`.neander/compose.yaml` owns normal Publish requirements. `.neander/template.yaml` owns catalog metadata, gallery paths and seed/verification commands. See [testing](docs/testing.md), [limitations](docs/limitations.md), [recovery](docs/recovery.md) and [security](SECURITY.md).
 
-Recovery and reporting extensions are available locally. Authorized IT managers and admins can archive and restore tickets with a reason and conflict protection; attachment content may be persisted as base64 with a SHA-256 checksum so bytes can be verified during recovery. Requesters can submit one 1–5 satisfaction rating per ticket, and authorized IT roles can read satisfaction and catalog-approval summaries. Backup manifests record database, attachment, or configuration record sets and checksums; they are verification records, not a hosted backup service. Operators still need an approved `pg_dump`/restore process, durable attachment storage, encrypted configuration secret handling, and a scheduler/runbook before production recovery can be claimed.
+## Optional email and background work
+
+Outbound delivery requires your own Resend credentials, verified `EMAIL_FROM` sender and `EMAIL_DISPATCH_ENABLED=1`. Inbound email requires a verified provider/forwarder, an owner-configured `MAIL_INBOUND_ADDRESS` and the generated `MAIL_INGEST_TOKEN`. The current inbound endpoint accepts plain-text email without inbound attachments. Do not expose its token in client code.
+
+Jobs run while the app has CPU. Reliable reminders and delivery need an always-on runtime or an authenticated external caller of `POST /api/jobs/tick` using `JOB_TICK_SECRET`. No scheduler, provider account or mail domain is provisioned here. Manual ticket and approval flows work without those integrations.
+
+## License
+
+[MIT](LICENSE). Third-party packages retain their licenses. Starter provenance is recorded in [docs/starter-provenance.json](docs/starter-provenance.json).
