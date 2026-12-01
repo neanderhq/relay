@@ -1,7 +1,5 @@
 ## Change
-Describe the resulting behavior and relevant context.
+Describe the resulting behavior.
 
 ## Validation
-List the checks run and any limitations.
-
-Maintainer review and passing CI are required before merge.
+List checks and any remaining limitations. Required CI/security checks and conversation resolution apply; no mandatory human approvals.

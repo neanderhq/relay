@@ -1,4 +1,3 @@
-# Dependency installation scripts are enabled for Neander project development.
-dangerouslyAllowAllBuilds: true
 overrides:
   source-map-js: '1.2.2'
+  esbuild: '0.28.2'

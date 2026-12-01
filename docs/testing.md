@@ -1,18 +1,7 @@
-# Verification coverage
+# Verification
 
-| Check | What it establishes |
-| --- | --- |
-| TypeScript and ESLint | Framework code/type/style checks |
-| Health unit test | Public JSON health contract without credentials |
-| Repository operator tests | Private creation payload; required checks/reviews; publication rejection for changed SHA, absent acceptance or a newer failed CI attempt |
-| Production image test | Real Docker build, non-root entrypoint literal values, HTTP health/404/static assets, rendered shell, container restart and390px overflow smoke |
+Run the README's standalone local setup. `pnpm test` runs all existing unit and database integration tests against an owned disposable PostgreSQL database, with no skipped database coverage. `pnpm verify` adds typecheck, lint, repository policy and build.
 
-No authentication, database, business behavior, multi-user/company authorization,
-backup/recovery or product-specific mobile usability is implemented or certified.
-Add feature tests as the approved scope is implemented. There are no fake tests
-claiming those requirements pass. Browser artifacts are synthetic shell captures.
+Public CI uses pinned Actions and read-only permissions. It runs the app suite, complete dependency audit/review, extended CodeQL, literal environment entrypoint checks and the actual runtime image's vulnerability/secret scan. The template smoke uses PostgreSQL, real HTTPS, seeded roles, tenant and Origin refusals, token callbacks, browser captures and edit/reseed/restart persistence.
 
-CI uses Linux/amd64 GitHub-hosted runners and read-only repository permissions.
-No private publisher, cloud credentials or real email/service accounts are used.
-Local container tests prove local behavior; CI validates native Linux/amd64.
-Neither proves managed Neon, Cloud Run or the desktop Neander Publish workflow.
+Reports and runtime outputs stay outside committed source. No live company, provider or delivery account is used. Review `docs/limitations.md` before claiming external mail or scheduler behavior.

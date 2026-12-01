@@ -1,0 +1,34 @@
+contract_version: 1
+id: relay
+title: Relay
+description: |
+  **Give every request a clear path to resolution.**
+
+  Relay is a company-scoped IT service desk with incidents, service requests, ordered approvals, assets and shared knowledge. Organize a team queue, track public replies and private notes, manage equipment custody and review service-desk reports.
+
+  The template includes a fictional studio with six teammates, realistic tickets, a pending laptop request, an asset register and useful knowledge articles. Generated credentials and PostgreSQL migrations initialize a fresh project. Optional email delivery and inbound forwarding require the owner's provider configuration; inbound processing is plain text and does not import attachments. Reliable background work needs an always-on runtime or authenticated external ticks.
+category: IT Service Management
+best_for: Internal IT teams managing employee requests and shared equipment
+features:
+  - Incidents, service requests and company-isolated queues
+  - Public replies, private notes, assignments and ticket history
+  - Service catalog with manager and service-owner approvals
+  - SLA policies, asset custody, problems and change records
+  - Knowledge articles, reports and signed recovery records
+included:
+  - Relay service-desk application and responsive workspace
+  - PostgreSQL migrations and session authentication
+  - Fictional teammates, tickets, assets and knowledge
+  - Local setup, security and optional mail/scheduling guides
+thumbnail: .neander/thumbnail.png
+screenshots:
+  - .neander/screenshots/tickets.png
+  - .neander/screenshots/assets.png
+  - .neander/screenshots/knowledge.png
+commands:
+  install: [pnpm, install, --frozen-lockfile, --ignore-scripts]
+  check: [pnpm, run, check]
+  test: [pnpm, run, test]
+  verify: [pnpm, run, test:template]
+seed:
+  command: [pnpm, run, db:seed:template]
