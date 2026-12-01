@@ -49,7 +49,7 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const failed=await updateChange(companyId,userId,'admin',failedChange.id,{version:failedState.version,status:'failed',outcome:'Validation failed; restored previous release'});
   assert.equal(failed.status,'failed');assert.match(failed.outcome,/restored previous release/);
   process.env.RELAY_RECOVERY_SECRET='isolated-break-glass-secret-for-integration-tests';
-  process.env.RELAY_PUBLIC_URL='https://relay.example.invalid';
+  process.env.RELAY_PUBLIC_URL='https://relay.example.test';
   const missingOwner=await breakGlassRoute(new Request('http://localhost/api/auth/recovery/break-glass',{method:'POST',headers:{authorization:`Bearer ${process.env.RELAY_RECOVERY_SECRET}`,'content-type':'application/json'},body:JSON.stringify({companyId})}));
   assert.equal(missingOwner.status,404);assert.equal((await missingOwner.json()).error,'No recoverable owner email is configured for this company');
   const ownerSession=await createSession(userId);
