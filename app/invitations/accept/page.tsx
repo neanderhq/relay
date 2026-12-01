@@ -2,6 +2,9 @@
 
 import { Suspense, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { Button } from '../../../components/ui/button';
+import { Input } from '../../../components/ui/input';
 
 function InvitationAcceptanceForm() {
   const searchParams = useSearchParams();
@@ -22,8 +25,8 @@ function InvitationAcceptanceForm() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, name, password }),
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? 'Unable to accept invitation');
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(result?.error ?? 'Unable to accept the invitation. Try again.');
       router.replace('/');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to accept invitation');
@@ -32,12 +35,21 @@ function InvitationAcceptanceForm() {
     }
   }
 
-  return <main><h1>Accept your Relay invitation</h1>{token ? <form onSubmit={submit}>
-    <label>Name <input name="name" autoComplete="name" required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
-    <label>Password <input name="password" type="password" autoComplete="new-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-    <button type="submit" disabled={submitting}>{submitting ? 'Accepting…' : 'Accept invitation'}</button>
-    {error && <p role="alert">{error}</p>}
-  </form> : <p role="alert">This invitation link is missing its token.</p>}</main>;
+  return <main className="authPage"><section className="authCard">
+    <Link className="brandMark" href="/" aria-label="Relay home">Relay</Link>
+    <h1>Accept your Relay invitation</h1>
+    {token ? <>
+      <p className="authIntro">Join your company’s service desk using the account from your invitation.</p>
+      <form className="authForm" onSubmit={submit}>
+        <label>Name<Input name="name" autoComplete="name" required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
+        <label>Password<Input name="password" type="password" autoComplete="new-password" required value={password} aria-describedby="invite-password-hint" onChange={(event) => setPassword(event.target.value)} /></label>
+        <p id="invite-password-hint" className="fieldHint">Use your current Relay password if you have an account. Otherwise choose at least 12 characters.</p>
+        <Button type="submit" disabled={submitting}>{submitting ? 'Accepting…' : 'Accept invitation'}</Button>
+        {error && <p role="alert" className="authError">{error}</p>}
+      </form>
+    </> : <p role="alert" className="authError">Open the full link from your invitation email. Ask the sender for a new invitation if the link is missing.</p>}
+    <nav className="authLinks"><Link href="/login">Back to sign in</Link></nav>
+  </section></main>;
 }
 
 export default function AcceptInvitationPage() {

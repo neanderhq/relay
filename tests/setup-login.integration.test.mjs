@@ -66,8 +66,16 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   children.push(child);
   await waitReady(serverOrigin, () => child.exitCode !== null);
   browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({ viewport: { width: 375, height: 844 } });
   const page = await context.newPage();
+  await page.goto(serverOrigin);
+  const setupLink = page.getByRole('link', { name: 'Set up Relay', exact: true });
+  assert.equal(await setupLink.getAttribute('data-slot'), 'button');
+  await setupLink.press('Enter');
+  await page.getByRole('heading', { name: 'Set up Relay' }).waitFor();
+  assert.equal(await page.getByLabel('Setup key').getAttribute('data-slot'), 'input');
+  assert.match(await page.locator('#setup-key-hint').innerText(), /project owner/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.goto(`${serverOrigin}/login`);
   assert.equal(await page.getByRole('link', { name: 'First time here? Set up Relay' }).count(), 1);
   await page.goto(`${serverOrigin}/setup`);
@@ -94,6 +102,8 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   assert.equal(denied.status, 403);
   assert.equal((await sql`select count(*)::int as count from companies`).at(0).count, 1);
 
+  await page.goto(serverOrigin);
+  assert.equal(await page.getByRole('link', { name: 'Set up Relay', exact: true }).count(), 0);
   await page.goto(`${serverOrigin}/login`);
   assert.equal(await page.getByRole('heading', { name: 'Welcome back' }).count(), 1);
   assert.equal(await page.getByLabel('Email address').count(), 1);

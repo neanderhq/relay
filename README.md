@@ -53,7 +53,7 @@ NEANDER_TEMPLATE_TEST_DATABASE_URL=postgresql://relay:relay_local_only@127.0.0.1
 
 Outbound delivery requires your own Resend credentials, verified `EMAIL_FROM` sender and `EMAIL_DISPATCH_ENABLED=1`. Inbound email requires a verified provider/forwarder, an owner-configured `MAIL_INBOUND_ADDRESS` and the generated `MAIL_INGEST_TOKEN`. The current inbound endpoint accepts plain-text email without inbound attachments. Do not expose its token in client code.
 
-Jobs run while the app has CPU. Reliable reminders and delivery need an always-on runtime or an authenticated external caller of `POST /api/jobs/tick` using `JOB_TICK_SECRET`. No scheduler, provider account or mail domain is provisioned here. Manual ticket and approval flows work without those integrations.
+The Neander Compose recipe requests managed scheduling. Relay registers a one-minute EventBridge schedule in the provisioned group and uses its declared function to call the protected jobs route. In isolated runs without the binding, the existing process timer runs only while the app has CPU. Manual ticket and approval flows remain available. Outbound and inbound mail still require the configuration above.
 
 ## License
 

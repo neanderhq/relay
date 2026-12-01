@@ -6,7 +6,7 @@ description: |
 
   Relay is a company-scoped IT service desk with incidents, service requests, ordered approvals, assets and shared knowledge. Organize a team queue, track public replies and private notes, manage equipment custody and review service-desk reports.
 
-  The template includes a fictional studio with six teammates, realistic tickets, a pending laptop request, an asset register and useful knowledge articles. Generated credentials and PostgreSQL migrations initialize a fresh project. Optional email delivery and inbound forwarding require the owner's provider configuration; inbound processing is plain text and does not import attachments. Reliable background work needs an always-on runtime or authenticated external ticks.
+  The template includes a fictional studio with six teammates, realistic tickets, a pending laptop request, an asset register and useful knowledge articles. Generated credentials and PostgreSQL migrations initialize a fresh project. Optional email delivery and inbound forwarding require the owner's provider configuration; inbound processing is plain text and does not import attachments. The publishing recipe declares managed scheduling for recurring jobs.
 category: IT Service Management
 best_for: Internal IT teams managing employee requests and shared equipment
 features:
