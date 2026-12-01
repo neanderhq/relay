@@ -8,6 +8,7 @@ import pg from 'pg';
 import postgres from 'postgres';
 import { getSql } from '../db/client.ts';
 import { tokenDigest } from '../lib/auth/crypto.ts';
+import { managedIdentity } from '../lib/auth/managed-identity.ts';
 import { createFirstCompany } from '../lib/auth/setup.ts';
 import { acceptInvitation, createSession, getSession, requestBreakGlassRecovery, requestRecovery, resetPassword, revokeSession, signIn } from '../lib/auth/service.ts';
 import { updatePerson } from '../lib/people/service.ts';
@@ -51,6 +52,8 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   connection.pathname = '/' + database;
   process.env.DATABASE_URL = connection.href;
   process.env.RELAY_QUEUE_SECRET = 'isolated-relay-identity-fixture-with-no-external-credentials';
+  process.env.RELAY_PUBLIC_URL = 'https://relay.example.invalid';
+  assert.throws(() => managedIdentity(), /temporarily unavailable/);
   process.env.RELAY_PUBLIC_URL = 'http://127.0.0.1:3000';
   process.env.FIREBASE_AUTH_EMULATOR_HOST = emulator;
   process.env.NEANDER_AUTH_PROJECT_ID = project;

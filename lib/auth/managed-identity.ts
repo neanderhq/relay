@@ -36,7 +36,7 @@ export function managedIdentity() {
   const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
   const providers = process.env.NEANDER_AUTH_PROVIDERS;
   if (!projectId && !tenantId && !apiKey && !providers && !process.env.NEANDER_AUTH_DOMAIN && !emulator &&
-      (process.env.NODE_ENV !== 'production' || process.env.RELAY_LOCAL_IDENTITY_FIXTURE === '1' && fixtureOrigin())) return null;
+      fixtureOrigin() && (process.env.NODE_ENV !== 'production' || process.env.RELAY_LOCAL_IDENTITY_FIXTURE === '1')) return null;
   if (!projectId || !tenantId || !apiKey || !providers?.split(',').includes('password')) throw new IdentityUnavailable();
   if (emulator && (!fixtureOrigin() || !/^(127\.0\.0\.1|localhost|host\.docker\.internal):\d{1,5}$/.test(emulator))) throw new IdentityUnavailable();
 
