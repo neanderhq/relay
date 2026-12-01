@@ -50,7 +50,12 @@ export async function requestRecovery(email: string) {
   await getDb().transaction(async (tx) => {
     const [recovery] = await tx.insert(recoveryTokens).values({ userId: user.id, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) }).returning();
     const member = (await tx.select().from(memberships).where(and(eq(memberships.userId,user.id),eq(memberships.active,true))).limit(1))[0];
-    if(member) await queueMail(tx,member.companyId,'password_reset',`password-reset:${recovery.id}`,{email:user.email,subject:'Reset your Relay password',text:`Reset your password: ${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,recoveryId:recovery.id});
+    if (member) await queueMail(tx, member.companyId, 'password_reset', `password-reset:${recovery.id}`, {
+      email: user.email, subject: 'Reset your Relay password', preview: 'Choose a new password for your account.',
+      text: `Use this link to reset your Relay password. It expires in ${TOKEN_HOURS} hours.\n\nIf you didn’t request a reset, you can ignore this email.`,
+      actionUrl: `${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,
+      actionLabel: 'Reset password', recoveryId: recovery.id,
+    });
   });
   return token;
 }
@@ -74,7 +79,12 @@ export async function requestBreakGlassRecovery(companyId: string) {
     const [recovery] = await tx.insert(recoveryTokens).values({ userId: owner.userId, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) }).returning();
     await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, owner.userId), isNull(sessions.revokedAt)));
     await tx.insert(peopleAudit).values({ companyId, actorUserId: owner.userId, targetUserId: owner.userId, action: 'recovery.break_glass_requested', details: { recoveryTokenId: recovery.id, expiresAt: recovery.expiresAt.toISOString() } });
-    await queueMail(tx, companyId, 'password_reset', `break-glass:${recovery.id}`, { email: owner.email, subject: 'Relay administrator recovery', text: `Reset your administrator password: ${publicOrigin()}/reset?token=${encodeURIComponent(token)}`, recoveryId: recovery.id });
+    await queueMail(tx, companyId, 'password_reset', `break-glass:${recovery.id}`, {
+      email: owner.email, subject: 'Relay administrator recovery', preview: 'Recover access to your administrator account.',
+      text: `Use this link to reset your Relay administrator password. It expires in ${TOKEN_HOURS} hours.`,
+      actionUrl: `${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,
+      actionLabel: 'Reset administrator password', recoveryId: recovery.id,
+    });
     return true;
   });
 }

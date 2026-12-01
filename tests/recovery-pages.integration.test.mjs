@@ -47,7 +47,7 @@ test('password recovery request handler issues a usable token accepted by reset 
   const [job] = await sql`select payload from delivery_jobs where event_key like 'password-reset:%' order by created_at desc limit 1`;
   assert.ok(job, 'request handler should queue a reset email');
   const message = unseal(job.payload);
-  const resetUrl = new URL(message.text.match(/https?:\/\/[^\s]+/)[0]);
+  const resetUrl = new URL(message.actionUrl);
   assert.equal(resetUrl.pathname, '/reset');
   const token = resetUrl.searchParams.get('token');
   assert.ok(token, 'queued reset link should contain an opaque token');

@@ -11,8 +11,14 @@ import { previewEmployeeCsv } from './csv.ts';
 
 export async function inviteInTransaction(tx: DatabaseExecutor, companyId: string, actorUserId: string, email: string, role: Role, key: string) {
   const token = newOpaqueToken();
-  const [invitation] = await tx.insert(invitations).values({ companyId, email, role, invitedBy: actorUserId, tokenHash: tokenDigest(token), expiresAt: new Date(Date.now() + 48 * 3600000) }).returning();
-  await queueMail(tx, companyId, 'invitation', key, { email, subject: 'Invitation to Relay', text: `Join Relay: ${publicOrigin()}/invitations/accept?token=${encodeURIComponent(token)}`, invitationId: invitation.id, tokenHash: invitation.tokenHash });
+  const invitationHours = 48;
+  const [invitation] = await tx.insert(invitations).values({ companyId, email, role, invitedBy: actorUserId, tokenHash: tokenDigest(token), expiresAt: new Date(Date.now() + invitationHours * 3600000) }).returning();
+  await queueMail(tx, companyId, 'invitation', key, {
+    email, subject: 'Invitation to Relay', preview: 'Accept your invitation to the service desk.',
+    text: `You’ve been invited to join Relay. This invitation expires in ${invitationHours} hours.`,
+    actionUrl: `${publicOrigin()}/invitations/accept?token=${encodeURIComponent(token)}`,
+    actionLabel: 'Accept invitation', invitationId: invitation.id, tokenHash: invitation.tokenHash,
+  });
   await tx.insert(peopleAudit).values({ companyId, actorUserId, action: 'invitation.queued', details: { invitationId: invitation.id, email, role } });
   return { id: invitation.id, email, role, expiresAt: invitation.expiresAt, delivery: 'queued' };
 }

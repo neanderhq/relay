@@ -7,7 +7,7 @@ import { assertCanWork, visibleTicket, staffRoles } from './access.ts';
 export { staffRoles } from './access.ts';
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 import { businessDueAt, ensureTicketSla, getTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
-import { queueMail } from '../jobs/queue.ts';
+import { publicOrigin, queueMail } from '../jobs/queue.ts';
 
 export type TicketType = 'incident' | 'service_request';
 export type TicketStatus = 'open' | 'in_progress' | 'pending' | 'resolved' | 'closed' | 'reopened' | 'cancelled';
@@ -167,7 +167,11 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
           const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || (inboundConfigured ? inbound.slice(at + 1) : 'relay.local');
           const messageId = `<${randomUUID()}@${fromDomain}>`;
           const text = replyTo ? clean : `${clean}\n\nPlease reply in Relay to continue this conversation.`;
-          const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, { email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`, text, messageId, ticketId, companySlug: company.slug, ...(replyTo ? { replyTo } : {}) });
+          const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, {
+            email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`,
+            preview: 'The service desk replied to your ticket.', text, messageId, ticketId, companySlug: company.slug,
+            ...(replyTo ? { replyTo } : { actionUrl: `${publicOrigin()}/tickets/${ticketId}`, actionLabel: 'Open ticket' }),
+          });
           if (queued) await tx.update(deliveryJobs).set({ outboundMessageId: messageId, ticketId }).where(eq(deliveryJobs.id, queued.id));
         }
       }
