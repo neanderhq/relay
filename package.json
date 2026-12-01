@@ -28,6 +28,7 @@
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "drizzle-orm": "0.45.4",
+    "firebase-admin": "14.5.1",
     "next": "16.4.6",
     "pg": "8.23.1",
     "postgres": "4.1.1",

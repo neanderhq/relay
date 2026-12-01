@@ -8,6 +8,8 @@ Relay is an open-source IT service-desk application for employee requests, incid
 
 Relay is a reusable [Neander](https://neander.ai) template. Selecting it seeds an ordinary project from a pinned source revision with fresh Git history. Normal Publish uses a verified application image, runs PostgreSQL migrations and initializes fictional sample data. Continue by prompting Neander to edit your project, then republish normally.
 
+Neander provisions a Google Identity Platform tenant for Relay. It verifies passwords and binds sign-in to that tenant. Relay keeps each existing user ID, company membership, role and session. Seeded and earlier local accounts prove their existing password once to enroll. After enrollment, their local hash is cleared. The app still owns invitation and recovery links and permissions.
+
 This public repository contains the app, publishing recipe, sample data and credential-free CI. Neander's private publisher verifies committed source, scans the built image and registers completed releases. Images are stored in Artifact Registry and release metadata/gallery assets in Cloud Storage; source remains on GitHub. No provider account or live company data is included.
 
 ## Run locally
@@ -22,7 +24,7 @@ docker compose -f .neander/compose.local.yaml up -d postgres
 cp .env.example .env.local
 ```
 
-Set independent stable random values of at least 32 characters for `RELAY_QUEUE_SECRET`, `RELAY_BACKUP_SIGNING_KEY`, `RELAY_RECOVERY_SECRET`, `COMPANY_SETUP_KEY`, `MAIL_INGEST_TOKEN`, `JOB_TICK_SECRET` and `DEMO_PASSWORD` in ignored `.env.local`. Generate each with `node -p "require('crypto').randomBytes(32).toString('hex')"`. Never commit them. The queue key encrypts private mail links and must remain stable.
+Set independent stable random values of at least 32 characters for `RELAY_QUEUE_SECRET`, `RELAY_BACKUP_SIGNING_KEY`, `RELAY_RECOVERY_SECRET`, `COMPANY_SETUP_KEY`, `MAIL_INGEST_TOKEN`, `JOB_TICK_SECRET` and `DEMO_PASSWORD` in ignored `.env.local`. Generate each with `node -p "require('crypto').randomBytes(32).toString('hex')"`. Never commit them. The queue key encrypts private mail links and keeps interrupted identity enrollment retryable. Keep it stable.
 
 ```sh
 DATABASE_URL=postgresql://relay:relay_local_only@127.0.0.1:18945/relay mise exec -- pnpm db:migrate

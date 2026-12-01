@@ -2,7 +2,8 @@ import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
-import { assertPassword, hashPassword, newOpaqueToken, tokenDigest, verifyPassword } from './crypto.ts';
+import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
+import { authenticatePassword, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
 
@@ -23,7 +24,7 @@ export async function getSession(token: string | undefined, companyId?: string) 
     .from(sessions).innerJoin(users, eq(users.id, sessions.userId)).innerJoin(memberships, eq(memberships.userId, users.id))
     .where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()), eq(users.active, true), eq(memberships.active, true), companyId ? eq(memberships.companyId, companyId) : undefined));
   const row = rows[0];
-  if (!row || row.user.passwordChangedAt > row.session.createdAt) return null;
+  if (!row || row.user.passwordChangedAt > row.session.createdAt || !await linkedSessionIsCurrent(row.user, row.session.createdAt)) return null;
   return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
 }
 
@@ -36,11 +37,22 @@ export async function revokeSession(token: string | undefined) {
 }
 
 export async function signIn(email: string, password: string) {
-  const row = (await getDb().select().from(users).where(eq(users.email, normalizedEmail(email))))[0];
-  if (!row || !row.active || !(await verifyPassword(password, row.passwordHash))) return null;
-  const membership = (await getDb().select().from(memberships).where(and(eq(memberships.userId, row.id), eq(memberships.active, true))))[0];
-  if (!membership) return null;
-  return { token: await createSession(row.id), user: safeUser(row, membership as { companyId: string; role: Role }) };
+  if (!password || password.length > 200) return null;
+  const identity = managedIdentity();
+  const address = normalizedEmail(email);
+  return getDb().transaction(async (tx) => {
+    if (identity) await lockIdentity(tx, address);
+    const [user] = await tx.select().from(users).where(eq(users.email, address)).for('update');
+    if (!user?.active) return null;
+    const [membership] = await tx.select().from(memberships).where(and(eq(memberships.userId, user.id), eq(memberships.active, true)));
+    if (!membership) return null;
+    const credentials = await authenticatePassword(identity, user, password);
+    if (!credentials) return null;
+    if (credentials.managedIdentity !== user.managedIdentity) await tx.update(users).set(credentials).where(eq(users.id, user.id));
+    const token = newOpaqueToken();
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
+    return { token, user: safeUser(user, membership as { companyId: string; role: Role }) };
+  });
 }
 
 export async function requestRecovery(email: string) {
@@ -84,11 +96,16 @@ export async function resetPassword(token: string, password: string) {
   const result = await getDb().transaction(async (tx) => {
     const row = (await tx.select({ recovery: recoveryTokens, user: users }).from(recoveryTokens).innerJoin(users, eq(users.id, recoveryTokens.userId)).where(and(eq(recoveryTokens.tokenHash, tokenDigest(token)), isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, new Date()))).for('update', { of: recoveryTokens }))[0];
     if (!row) return false;
-    const now = new Date();
+    const identity = managedIdentity();
+    if (identity) await lockIdentity(tx, row.user.email);
+    const [user] = await tx.select().from(users).where(eq(users.id, row.user.id)).for('update');
+    if (!user) return false;
     const [breakGlass] = await tx.select({ companyId: peopleAudit.companyId }).from(peopleAudit).where(and(eq(peopleAudit.action, 'recovery.break_glass_requested'), eq(peopleAudit.targetUserId, row.user.id), sql`${peopleAudit.details}->>'recoveryTokenId' = ${row.recovery.id}`));
-    if (!row.user.active && !breakGlass) return false;
+    if (!user.active && !breakGlass) return false;
+    const credentials = await replacePassword(identity, user, password);
+    const now = new Date();
     await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.id, row.recovery.id), isNull(recoveryTokens.usedAt)));
-    await tx.update(users).set({ passwordHash: await hashPassword(password), passwordChangedAt: now }).where(eq(users.id, row.user.id));
+    await tx.update(users).set({ ...credentials, passwordChangedAt: now }).where(eq(users.id, row.user.id));
     if (breakGlass) {
       await tx.update(users).set({ active: true }).where(eq(users.id, row.user.id));
       await tx.update(memberships).set({ active: true, role: 'admin' }).where(and(eq(memberships.userId, row.user.id), eq(memberships.companyId, breakGlass.companyId)));
@@ -105,14 +122,25 @@ export async function acceptInvitation(token: string, name: string, password: st
   return getDb().transaction(async (tx) => {
     const row = (await tx.select({ invitation: invitations, company: companies }).from(invitations).innerJoin(companies, eq(companies.id, invitations.companyId)).where(and(eq(invitations.tokenHash, tokenDigest(token)), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date()), eq(companies.active, true))).for('update', { of: invitations }))[0];
     if (!row) return null;
-    const now = new Date();
-    const existing = (await tx.select().from(users).where(eq(users.email, normalizedEmail(row.invitation.email))).for('update'))[0];
+    const email = normalizedEmail(row.invitation.email);
+    const identity = managedIdentity();
+    if (identity) await lockIdentity(tx, email);
+    const [existing] = await tx.select().from(users).where(eq(users.email, email)).for('update');
     const imported = existing && (await tx.select().from(peopleAudit).where(and(eq(peopleAudit.companyId, row.invitation.companyId), eq(peopleAudit.targetUserId, existing.id), eq(peopleAudit.action, 'person.awaiting_invitation'))))[0];
-    // An invitation grants a membership; it never resets an existing account's credentials, so the holder must prove the current password.
-    if (existing && (!existing.active || (!imported && !(await verifyPassword(password, existing.passwordHash))))) throw new Error('Sign in with your existing Relay password to accept this invitation');
-    if (!existing || imported) { assertPassword(password); if (!name.trim() || name.length > 200) throw new Error('Name is required'); }
-    if (imported && existing) { await tx.update(users).set({ passwordHash: await hashPassword(password), passwordChangedAt: now }).where(eq(users.id, existing.id)); await tx.update(peopleAudit).set({ action: 'person.invitation_activated' }).where(eq(peopleAudit.id, imported.id)); }
-    const user = existing ?? (await tx.insert(users).values({ email: normalizedEmail(row.invitation.email), name: name.trim(), passwordHash: await hashPassword(password) }).returning())[0];
+    // An invitation grants a membership. It cannot replace an existing account's credentials.
+    if (existing && !existing.active) throw new Error('Sign in with your existing Relay password to accept this invitation');
+    const enrolling = !existing || Boolean(imported && !existing.managedIdentity);
+    if (enrolling && (!name.trim() || name.length > 200)) throw new Error('Name is required');
+    const credentials = enrolling
+      ? await initializePassword(identity, existing ?? { email, name: name.trim(), managedIdentity: null }, password)
+      : await authenticatePassword(identity, existing, password);
+    if (!credentials) throw new Error('Sign in with your existing Relay password to accept this invitation');
+    const now = new Date();
+    if (existing && (imported || credentials.managedIdentity !== existing.managedIdentity)) {
+      await tx.update(users).set(imported ? { ...credentials, passwordChangedAt: now } : credentials).where(eq(users.id, existing.id));
+      if (imported) await tx.update(peopleAudit).set({ action: 'person.invitation_activated' }).where(eq(peopleAudit.id, imported.id));
+    }
+    const user = existing ?? (await tx.insert(users).values({ email, name: name.trim(), ...credentials }).returning())[0];
     const [claimed] = await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt))).returning(); if (!claimed) return null;
     await tx.insert(memberships).values({ userId: user.id, companyId: row.invitation.companyId, role: row.invitation.role }).onConflictDoUpdate({ target: [memberships.userId, memberships.companyId], set: { role: row.invitation.role, active: true } });
     const session = newOpaqueToken();

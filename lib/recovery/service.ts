@@ -65,7 +65,7 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
     for (const table of ['companies', ...tableOrder]) {
       const rows=await tx.unsafe(`SELECT to_jsonb(r) AS row FROM "${table}" r WHERE ${scopes[table]}`, [companyId]) as Array<{row:BackupRow}>;
       tables[table]=rows.map((r)=>{
-        if(table==='users'){const safe={...r.row};delete safe.password_hash;return safe;}
+        if(table==='users'){const safe={...r.row};delete safe.password_hash;delete safe.managed_identity;return safe;}
         if(table==='invitations'){const safe={...r.row};delete safe.token_hash;return safe;}
         return r.row;
       });
@@ -76,7 +76,7 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
     const memberUsers=new Set((tables.memberships??[]).map((row)=>row.user_id).filter((id):id is string=>typeof id==='string'));
     for(const id of referencedUsers) if(!memberUsers.has(id)) {
       const [user]=await tx.unsafe('SELECT to_jsonb(u) AS row FROM users u WHERE u.id=$1',[id]) as Array<{row:BackupRow}>;
-      if(user) { const safe={...user.row};delete safe.password_hash;tables.users.push(safe); }
+      if(user) { const safe={...user.row};delete safe.password_hash;delete safe.managed_identity;tables.users.push(safe); }
     }
     const files=await tx.unsafe(`SELECT a.id,a.filename,b.content,b.sha256,octet_length(decode(b.content,'base64')) AS bytes FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1 ORDER BY a.id`,[companyId]) as Array<{id:string;filename:string;content:string;sha256:string;bytes:number}>;
     for(const file of files) if(createHash('sha256').update(Buffer.from(file.content,'base64')).digest('hex')!==file.sha256) throw new Error('Attachment integrity mismatch before backup');
@@ -110,7 +110,7 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
     for(const table of ['companies',...tableOrder]) for(const original of manifest.tables[table]??[]){
       if(table==='users'&&typeof original.email==='string'){const found=await tx.unsafe('SELECT id FROM users WHERE email=$1',[original.email]);if(found.length)continue;}
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
-      if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();}
+      if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
       if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;}
       if(table==='ticket_attachments')row.storage_key=`recovery/${companyId}/${String(row.id)}`;

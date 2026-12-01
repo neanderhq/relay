@@ -127,6 +127,13 @@
       "when": 1795450800000,
       "tag": "0018_company_timezone",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1795450900000,
+      "tag": "0019_managed_identity",
+      "breakpoints": true
     }
   ]
 }

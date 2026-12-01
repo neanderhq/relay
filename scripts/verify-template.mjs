@@ -31,7 +31,7 @@ async function main(){
   await new Promise((resolve,reject)=>{proxy.once('error',reject);proxy.listen(0,'127.0.0.1',resolve);});const origin=`https://127.0.0.1:${proxy.address().port}`;
   const runtimeDatabase=new URL(database);if(process.platform==='darwin')runtimeDatabase.hostname='host.docker.internal';
   const keys=['RELAY_QUEUE_SECRET','RELAY_BACKUP_SIGNING_KEY','RELAY_RECOVERY_SECRET','COMPANY_SETUP_KEY','MAIL_INGEST_TOKEN','JOB_TICK_SECRET'];for(const key of keys)assert.ok(process.env[key]?.length>=32,'Supply generated '+key);
-  const bundle=join(directory,'environment');await writeFile(bundle,`DATABASE_URL=${runtimeDatabase.href}\nRELAY_PUBLIC_URL=${origin}\nMAIL_INBOUND_ADDRESS=support@relay.test\nEMAIL_DISPATCH_ENABLED=0\n`+keys.map(key=>key+'='+process.env[key]+'\n').join(''),{mode:0o644});
+  const bundle=join(directory,'environment');await writeFile(bundle,`DATABASE_URL=${runtimeDatabase.href}\nRELAY_PUBLIC_URL=${origin}\nMAIL_INBOUND_ADDRESS=support@relay.test\nEMAIL_DISPATCH_ENABLED=0\nRELAY_LOCAL_IDENTITY_FIXTURE=1\n`+keys.map(key=>key+'='+process.env[key]+'\n').join(''),{mode:0o644});
   const networking=process.platform==='linux'?['--network','host','--env',`PORT=${hostPort}`]:['--publish','127.0.0.1::8080'];
   await exec('docker',['run','--detach','--name',name,'--mount',`type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`,...networking,image],{timeout:60000});started=true;await ready();
   assert.equal((await exec('docker',['exec',name,'id','-u'])).stdout.trim(),'1000');
