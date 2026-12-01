@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import type { DatabaseExecutor } from '../../db/client.ts';
 import { deliveryJobs } from '../../db/schema.ts';
+import { RELAY_EMAIL_V2 } from './email.ts';
 
 function key() {
   const secret = process.env.RELAY_QUEUE_SECRET;
@@ -20,7 +21,8 @@ export function unseal(payload: string): unknown {
   return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString());
 }
 export async function queueMail(tx: DatabaseExecutor, companyId: string, kind: string, eventKey: string, payload: Record<string, unknown>) {
-  return tx.insert(deliveryJobs).values({ companyId, kind, eventKey, payload: seal(payload) }).onConflictDoNothing({ target: [deliveryJobs.companyId, deliveryJobs.eventKey] }).returning({ id: deliveryJobs.id });
+  // Persist the format before the first attempt so a retry can reproduce its request.
+  return tx.insert(deliveryJobs).values({ companyId, kind, eventKey, payload: seal({ ...payload, emailFormat: RELAY_EMAIL_V2 }) }).onConflictDoNothing({ target: [deliveryJobs.companyId, deliveryJobs.eventKey] }).returning({ id: deliveryJobs.id });
 }
 export function publicOrigin() {
   const url = new URL(process.env.RELAY_PUBLIC_URL ?? 'http://localhost:3000');

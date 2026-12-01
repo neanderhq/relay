@@ -70,7 +70,7 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   assert.deepEqual((await sql`select active from users where id=${userId}`)[0].active,false);
   assert.deepEqual((await sql`select active,role from memberships where company_id=${companyId} and user_id=${userId}`)[0],{active:false,role:'requester'});
   const [recoveryJob]=await sql`select payload from delivery_jobs where company_id=${companyId} and event_key like 'break-glass:%' order by created_at desc limit 1`;
-  const resetToken=new URL(unseal(recoveryJob.payload).text.match(/https:\/\/[^\s]+/)[0]).searchParams.get('token');
+  const resetToken=new URL(unseal(recoveryJob.payload).actionUrl).searchParams.get('token');
   assert.equal(await resetPassword(resetToken,'NewSafePass123!'),true);
   assert.deepEqual((await sql`select users.active as user_active,memberships.active as membership_active,memberships.role from users join memberships on memberships.user_id=users.id where users.id=${userId} and memberships.company_id=${companyId}`)[0],{user_active:true,membership_active:true,role:'admin'});
   assert.equal(await resetPassword(resetToken,'AnotherSafePass123!'),false);

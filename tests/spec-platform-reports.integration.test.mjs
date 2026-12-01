@@ -128,7 +128,7 @@ test('platform, people, mail jobs, reports and recovery requirements run against
     const email = `invite-${companyId}@example.test`;
     await sendInvitation(companyId, userId, 'it_manager', email, 'technician');
     const [job] = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='invitation' order by created_at desc limit 1`;
-    const token = new URL(/https?:\/\/\S+/.exec(unseal(job.payload).text)[0]).searchParams.get('token');
+    const token = new URL(unseal(job.payload).actionUrl).searchParams.get('token');
     const accepted = await call(acceptInvitationRoute, '/api/auth/invitations/accept', undefined, { method: 'POST', body: { token, name: 'Invited technician', password } });
     assert.equal(accepted.status, 200, await accepted.clone().text());
     assert.deepEqual(await accepted.json(), { companyId });

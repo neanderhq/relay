@@ -3,7 +3,7 @@ import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { assets, changeApprovals, changeAssets, changeAudit, changeServices, changeTemplates, changes, memberships, services, users } from '../../db/schema.ts';
 import { ConflictError, enumValue, ForbiddenError, NotFoundError, optionalDate, optionalString } from '../validation.ts';
 import type { Role } from '../auth/authorization.ts';
-import { queueMail } from '../jobs/queue.ts';
+import { publicOrigin, queueMail } from '../jobs/queue.ts';
 import { assertActiveStaff } from '../people/staff.ts';
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 const required = (v: unknown, field: string) => { if (typeof v !== 'string' || !v.trim()) throw new Error(`${field} is required`); return v.trim(); };
@@ -80,7 +80,12 @@ export async function updateChange(companyId: string, actorUserId: string, actor
     }
     if((reapprove||resubmit)&&updated.status==='pending_approval'){
       const approvers=await tx.select({userId:memberships.userId,email:users.email}).from(memberships).innerJoin(users,eq(users.id,memberships.userId)).where(and(eq(memberships.companyId,companyId),eq(memberships.active,true),eq(users.active,true),inArray(memberships.role,current.type==='emergency'?['admin']:['admin','it_manager'])));
-      for(const approver of approvers)if(approver.userId!==updated.requesterId&&approver.userId!==updated.ownerId)await queueMail(tx,companyId,'change_approval',`change-approval:${updated.id}:${updated.version}:${approver.userId}`,{email:approver.email,subject:`Approval required for ${updated.number}`,text:`Review change ${updated.number}: ${updated.title}.`});
+      for(const approver of approvers)if(approver.userId!==updated.requesterId&&approver.userId!==updated.ownerId)await queueMail(tx,companyId,'change_approval',`change-approval:${updated.id}:${updated.version}:${approver.userId}`,{
+        email: approver.email, subject: `Approval required for ${updated.number}`,
+        preview: 'A service change is ready for your review.',
+        text: `Review change ${updated.number}: ${updated.title}.`,
+        actionUrl: `${publicOrigin()}/changes#change-list-heading`, actionLabel: 'Open change approvals',
+      });
     }
     if (material) await tx.update(changeApprovals).set({ state: 'invalidated' }).where(and(eq(changeApprovals.changeId, changeId), inArray(changeApprovals.state, ['pending', 'approved'])));     await tx.insert(changeAudit).values({ companyId, changeId, actorUserId, action: material ? 'change.material_edit' : 'change.updated', details: input }); return updated;
   });
