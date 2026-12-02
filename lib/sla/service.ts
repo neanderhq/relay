@@ -149,7 +149,7 @@ export async function tickSla(now = new Date()) {
           else if (ticket.groupId) recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), eq(memberships.groupId, ticket.groupId), inArray(memberships.role, staffRoles))).orderBy(asc(users.id))).map((row) => row.email);
           else recipients = (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, ticket.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1)).map((row) => row.email);
           const kind = threshold === 100 ? 'sla_escalation' : 'sla_reminder';
-          for (const email of recipients) await queueMail(tx, ticket.companyId, kind, recipients.length > 1 ? `${eventKey}:${email}` : eventKey, { email, subject: `Relay ${clock.name} SLA ${threshold === 100 ? 'escalation' : 'reminder'}`, text: `Ticket ${ticket.id} has reached the ${threshold}% ${clock.name} service target.`, ticketId: ticket.id });
+          for (const email of recipients) await queueMail(tx, ticket.companyId, kind, recipients.length > 1 ? `${eventKey}:${email}` : eventKey, { email, subject: `Relay ${clock.name} SLA ${threshold === 100 ? 'escalation' : 'reminder'}`, preview: 'The service target changed for a ticket in your queue.', text: `Ticket ${ticket.id} has reached the ${threshold}% ${clock.name} service target.`, ticketId: ticket.id });
           await tx.update(slaEvents).set({ status: 'processed', processedAt: now }).where(and(eq(slaEvents.id, inserted[0].id), eq(slaEvents.status, 'pending')));
         }
       }
@@ -162,7 +162,7 @@ export async function tickSla(now = new Date()) {
       const owner = asset.serviceId ? (await tx.select({ email: users.email }).from(assets).innerJoin(services, eq(services.id, assets.serviceId)).innerJoin(memberships, and(eq(memberships.companyId, asset.companyId), eq(memberships.userId, services.ownerId), eq(memberships.active, true))).innerJoin(users, and(eq(users.id, memberships.userId), eq(users.active, true))).where(eq(assets.id, asset.id)).limit(1))[0] : undefined;
       const recipient = owner ?? (await tx.select({ email: users.email }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, asset.companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, ['admin', 'it_manager']))).orderBy(asc(users.id)).limit(1))[0];
       if (!recipient) continue;
-      await queueMail(tx, asset.companyId, 'asset_alert', `asset-alert:${asset.id}:${kind}:${date}`, { email: recipient.email, subject: `Asset ${kind} due soon`, text: `${asset.assetTag} ${kind} is due on ${date}.`, assetId: asset.id });
+      await queueMail(tx, asset.companyId, 'asset_alert', `asset-alert:${asset.id}:${kind}:${date}`, { email: recipient.email, subject: `Asset ${kind} due soon`, preview: `An asset ${kind} is due soon.`, text: `${asset.assetTag} ${kind} is due on ${date}.`, assetId: asset.id });
     }
     return { locked: true, tickets: candidates.length, reminders };
   });

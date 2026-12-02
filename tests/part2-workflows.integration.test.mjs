@@ -36,7 +36,7 @@ test('Part 2 items 1–4 workflows use isolated PostgreSQL records', async (t) =
     f.trackUser(person.id);
     const jobs = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='invitation'`;
     assert.equal(jobs.length, 1); assert.ok(jobs[0].payload.startsWith('v1.'));
-    const payload = unseal(jobs[0].payload); const link = payload.text.split(' ').at(-1); const invitationUrl = new URL(link); assert.equal(invitationUrl.pathname, '/invitations/accept'); const token = invitationUrl.searchParams.get('token');
+    const payload = unseal(jobs[0].payload); const link = payload.actionUrl; const invitationUrl = new URL(link); assert.equal(invitationUrl.pathname, '/invitations/accept'); const token = invitationUrl.searchParams.get('token');
     const accepted = await acceptInvitation(token, 'Ana', 'GoodPassword123!');
     assert.ok(accepted.token); assert.equal((await getSession(accepted.token, companyId)).user.id, person.id);
     assert.equal(await acceptInvitation(token, 'Ana', 'GoodPassword123!'), null);

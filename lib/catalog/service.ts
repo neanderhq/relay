@@ -202,7 +202,7 @@ async function queueApproval(tx: DatabaseExecutor, request: typeof catalogReques
   const candidate = await activeUser(tx, request.companyId, approverId);
   // An approval notice contains no ticket note or attachment data.
   const reviewUrl = `${publicOrigin()}/catalog/${request.id}`;
-  await queueMail(tx, request.companyId, 'approval', `approval:${request.id}:${stage}:${request.revision}:${approverId}`, { email: candidate.user.email, subject: 'Relay approval required', text: `Review the ${request.itemType} request in Relay.`, actionUrl: reviewUrl, actionLabel: 'Review request', requestId: request.id, revision: request.revision, stage, approverId });
+  await queueMail(tx, request.companyId, 'approval', `approval:${request.id}:${stage}:${request.revision}:${approverId}`, { email: candidate.user.email, subject: 'Relay approval required', preview: 'A service request is ready for your review.', text: `Review the ${request.itemType} request in Relay.`, actionUrl: reviewUrl, actionLabel: 'Review request', requestId: request.id, revision: request.revision, stage, approverId });
 }
 export async function setCatalogOwner(companyId: string, actorRole: Role, formId: string, ownerId: string) {
   if (!['admin', 'it_manager'].includes(actorRole)) throw new ForbiddenError('Only managers may configure service owners');
