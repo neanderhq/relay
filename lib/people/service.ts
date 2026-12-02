@@ -1,7 +1,7 @@
 import { and, asc, eq, isNull, ne, notInArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { assetHistory, assets, catalogRequests, departments, groups, memberships, peopleAudit, recoveryTokens, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
-import { hashPassword } from '../auth/crypto.ts';
+import { initializePassword, lockIdentity, managedIdentity } from '../auth/managed-identity.ts';
 import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
 import { reassignInactiveApprovalsInTransaction } from '../catalog/service.ts';
@@ -54,9 +54,12 @@ export async function createPerson(companyId: string, actorUserId: string, actor
   if (!email || !input.name.trim() || !input.password) throw new Error('Email, name, password, and role are required');
   return getDb().transaction(async (tx) => {
     await validateReferences(tx, companyId, input);
+    const identity = managedIdentity();
+    if (identity) await lockIdentity(tx, email);
     const existing = (await tx.select().from(users).where(eq(users.email, email)))[0];
     if (existing) throw new Error('Email is already in use');
-    const user = (await tx.insert(users).values({ email, name: input.name.trim(), passwordHash: await hashPassword(input.password) }).returning())[0];
+    const credentials = await initializePassword(identity, { email, name: input.name.trim(), managedIdentity: null }, input.password);
+    const user = (await tx.insert(users).values({ email, name: input.name.trim(), ...credentials }).returning())[0];
     await tx.insert(memberships).values({ userId: user.id, companyId, role: input.role, departmentId: input.departmentId, siteId: input.siteId, groupId: input.groupId });
     await audit(tx, companyId, actorUserId, 'person.created', { role: input.role }, user.id);
     return { id: user.id, email: user.email, name: user.name, active: true, role: input.role, departmentId: input.departmentId ?? null, siteId: input.siteId ?? null, groupId: input.groupId ?? null };

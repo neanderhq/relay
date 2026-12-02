@@ -3,8 +3,18 @@ export async function register() {
   const timerKey = Symbol.for('relay.periodic-jobs.timer');
   const runtime = globalThis as typeof globalThis & { [key: symbol]: unknown };
   if (runtime[timerKey]) return;
+  const { registerManagedSchedule } = await import('./lib/jobs/schedule.ts');
+  try {
+    if (await registerManagedSchedule()) {
+      runtime[timerKey] = true;
+      return;
+    }
+  } catch {
+    console.error('Relay could not register its managed job schedule. Verify the Neander scheduling binding.');
+  }
   const { tickSla } = await import('./lib/sla/service.ts');
   const { runJobs } = await import('./lib/jobs/worker.ts');
-  const run = async () => { try { await tickSla(); await runJobs(); } catch { console.error('Relay periodic job tick failed'); } };
+  const { pollManagedInbox } = await import('./lib/mail/inbox.ts');
+  const run = async () => { try { await Promise.all([tickSla().then(() => runJobs()), pollManagedInbox()]); } catch { console.error('Relay periodic job tick failed'); } };
   runtime[timerKey] = setInterval(() => { void run(); }, 60_000);
 }

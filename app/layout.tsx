@@ -1,3 +1,4 @@
+import "./foundation.css";
 import "./style.css";
 import type { ReactNode } from "react";
 import project from '../project.json';
