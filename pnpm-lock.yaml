@@ -16,6 +16,15 @@ importers:
       '@aws-sdk/client-scheduler':
         specifier: 3.1175.0
         version: 3.1175.0
+      '@aws-sdk/credential-provider-node':
+        specifier: 3.972.99
+        version: 3.972.99
+      '@smithy/core':
+        specifier: 3.41.1
+        version: 3.41.1
+      '@smithy/signature-v4':
+        specifier: 5.7.5
+        version: 5.7.5
       class-variance-authority:
         specifier: 0.7.1
         version: 0.7.1

@@ -134,6 +134,13 @@
       "when": 1795450900000,
       "tag": "0019_managed_identity",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1795451000000,
+      "tag": "0020_managed_mail",
+      "breakpoints": true
     }
   ]
 }

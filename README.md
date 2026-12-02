@@ -24,7 +24,7 @@ docker compose -f .neander/compose.local.yaml up -d postgres
 cp .env.example .env.local
 ```
 
-Set independent stable random values of at least 32 characters for `RELAY_QUEUE_SECRET`, `RELAY_BACKUP_SIGNING_KEY`, `RELAY_RECOVERY_SECRET`, `COMPANY_SETUP_KEY`, `MAIL_INGEST_TOKEN`, `JOB_TICK_SECRET` and `DEMO_PASSWORD` in ignored `.env.local`. Generate each with `node -p "require('crypto').randomBytes(32).toString('hex')"`. Never commit them. The queue key encrypts private mail links and keeps interrupted identity enrollment retryable. Keep it stable.
+Set independent stable random values of at least 32 characters for `RELAY_QUEUE_SECRET`, `RELAY_BACKUP_SIGNING_KEY`, `RELAY_RECOVERY_SECRET`, `COMPANY_SETUP_KEY`, `JOB_TICK_SECRET` and `DEMO_PASSWORD` in ignored `.env.local`. Generate each with `node -p "require('crypto').randomBytes(32).toString('hex')"`. Never commit them. The queue key encrypts private mail links and keeps interrupted identity enrollment retryable. Keep it stable.
 
 ```sh
 DATABASE_URL=postgresql://relay:relay_local_only@127.0.0.1:18945/relay mise exec -- pnpm db:migrate
@@ -51,11 +51,13 @@ NEANDER_TEMPLATE_TEST_DATABASE_URL=postgresql://relay:relay_local_only@127.0.0.1
 
 `.neander/compose.yaml` owns normal Publish requirements. `.neander/template.yaml` owns catalog metadata, gallery paths and seed/verification commands. See [testing](docs/testing.md), [limitations](docs/limitations.md), [recovery](docs/recovery.md) and [security](SECURITY.md).
 
-## Optional email and background work
+## Email and background work
 
-Outbound delivery requires your own Resend credentials, verified `EMAIL_FROM` sender and `EMAIL_DISPATCH_ENABLED=1`. Inbound email requires a verified provider/forwarder, an owner-configured `MAIL_INBOUND_ADDRESS` and the generated `MAIL_INGEST_TOKEN`. The current inbound endpoint accepts plain-text email without inbound attachments. Do not expose its token in client code.
+Neander supplies the managed email API and a published inbox address. Relay’s administrator can see the address on the home page. Active company members can email plain-text requests to that address and reply to public ticket notifications. Attachments are handled in Relay. Preview supports outbound receipts and app replies.
 
-The Neander Compose recipe requests managed scheduling. Relay registers a one-minute EventBridge schedule in the provisioned group and uses its declared function to call the protected jobs route. In isolated runs without the binding, the existing process timer runs only while the app has CPU. Manual ticket and approval flows remain available. Outbound and inbound mail still require the configuration above.
+Relay stores a stable send key and the request it submitted. A queued receipt records the platform job. An accepted receipt records SES acceptance. An uncertain result can resolve later. Neander may submit an uncertain email once more, so a recipient can see two copies. Historical attempts with an unknown outcome require reconciliation under their original provider evidence.
+
+Neander supplies the recurring schedule. Relay registers a one-minute tick that checks delivery receipts, reads the published inbox, and runs its existing SLA and asset work. An inbox scan checkpoints progress across ticks and starts a new sweep at the end.
 
 ## License
 

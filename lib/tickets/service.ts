@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { attachmentBlobs, companies, deliveryJobs, groups, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
+import { attachmentBlobs, deliveryJobs, groups, memberships, ticketAttachments, ticketAudit, ticketLinks, ticketMessages, ticketTasks, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
 import { assertCanWork, visibleTicket, staffRoles } from './access.ts';
 export { staffRoles } from './access.ts';
 import { ConfigurationError, ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 import { businessDueAt, ensureTicketSla, getTicketSla, recordHumanResponse, recordTicketChange, routeTicket } from '../sla/service.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
+import { ticketReplyAddress } from '../mail/managed.ts';
 
 export type TicketType = 'incident' | 'service_request';
 export type TicketStatus = 'open' | 'in_progress' | 'pending' | 'resolved' | 'closed' | 'reopened' | 'cancelled';
@@ -66,24 +67,29 @@ async function validateGroup(tx: DatabaseExecutor, companyId: string, actorUserI
   }
 }
 
-export async function createTicket(companyId: string, actorUserId: string, actorRole: Role, input: { type: TicketType; subject: string; description: string; impact: number; urgency: number; assigneeId?: string | null; groupId?: string | null }) {
+type CreateTicketInput = { type: TicketType; subject: string; description: string; impact: number;
+  urgency: number; assigneeId?: string | null; groupId?: string | null };
+
+export async function createTicket(companyId: string, actorUserId: string, actorRole: Role, input: CreateTicketInput) {
+  return getDb().transaction((tx) => createTicketInTransaction(tx, companyId, actorUserId, actorRole, input));
+}
+
+export async function createTicketInTransaction(tx: DatabaseExecutor, companyId: string, actorUserId: string, actorRole: Role, input: CreateTicketInput) {
   if (input.type !== 'incident' && input.type !== 'service_request') throw new Error('Invalid ticket type');
   const subject = textValue(input.subject, 'Subject', 200); const description = textValue(input.description, 'Description'); level(input.impact); level(input.urgency);
-  return getDb().transaction(async (tx) => {
-    await companyUser(tx, companyId, actorUserId);
-    let assigneeId = input.assigneeId ?? null;
-    if (assigneeId) { const assignee = await companyUser(tx, companyId, assigneeId); if (!isStaff(assignee.membership.role as Role)) throw new Error('Assignee must be a technician or manager'); }
-    if (assigneeId && !isStaff(actorRole)) throw new ForbiddenError('Only staff may assign tickets');
-    await validateGroup(tx, companyId, actorUserId, actorRole, input.groupId);
-    const priority = derivePriority(input.impact, input.urgency);
-    const draft = { groupId: input.groupId ?? null, companyId, type: input.type, subject, description, requesterId: actorUserId, assigneeId, impact: input.impact, urgency: input.urgency, priority };
-    assigneeId = await routeTicket(tx, companyId, draft);
-    if (assigneeId) await assertCanWork(tx, companyId, assigneeId, draft.groupId);
-    const [ticket] = await tx.insert(tickets).values({ ...draft, assigneeId }).returning();
-    await ensureTicketSla(tx, companyId, ticket);
-    await audit(tx, companyId, ticket.id, actorUserId, 'ticket.created', { type: input.type, priority: ticket.priority });
-    return serializeTicket(ticket, actorRole);
-  });
+  await companyUser(tx, companyId, actorUserId);
+  let assigneeId = input.assigneeId ?? null;
+  if (assigneeId) { const assignee = await companyUser(tx, companyId, assigneeId); if (!isStaff(assignee.membership.role as Role)) throw new Error('Assignee must be a technician or manager'); }
+  if (assigneeId && !isStaff(actorRole)) throw new ForbiddenError('Only staff may assign tickets');
+  await validateGroup(tx, companyId, actorUserId, actorRole, input.groupId);
+  const priority = derivePriority(input.impact, input.urgency);
+  const draft = { groupId: input.groupId ?? null, companyId, type: input.type, subject, description, requesterId: actorUserId, assigneeId, impact: input.impact, urgency: input.urgency, priority };
+  assigneeId = await routeTicket(tx, companyId, draft);
+  if (assigneeId) await assertCanWork(tx, companyId, assigneeId, draft.groupId);
+  const [ticket] = await tx.insert(tickets).values({ ...draft, assigneeId }).returning();
+  await ensureTicketSla(tx, companyId, ticket);
+  await audit(tx, companyId, ticket.id, actorUserId, 'ticket.created', { type: input.type, priority: ticket.priority });
+  return serializeTicket(ticket, actorRole);
 }
 
 export async function listTickets(companyId: string, actorUserId: string, actorRole: Role, status?: TicketStatus) {
@@ -157,22 +163,16 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
           .innerJoin(users, eq(users.id, memberships.userId))
           .where(and(eq(memberships.companyId, companyId), eq(memberships.userId, ticket.requesterId), eq(memberships.active, true), eq(users.active, true)));
         if (requester) {
-          const [company] = await tx.select({ slug: companies.slug }).from(companies).where(eq(companies.id, companyId));
-          const inbound = process.env.MAIL_INBOUND_ADDRESS?.trim() ?? '';
-          const at = inbound.lastIndexOf('@');
-          const inboundConfigured = Boolean(inbound) && at > 0 && at < inbound.length - 1 && !/\s/.test(inbound) && inbound.indexOf('@') === at;
-          if (inbound && !inboundConfigured) throw new ConfigurationError('Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address');
-          if (!company) throw new ConfigurationError('Mail configuration error: company reply address is unavailable');
-          const replyTo = inboundConfigured ? `${inbound.slice(0, at)}+${company.slug}@${inbound.slice(at + 1)}`.toLowerCase() : undefined;
-          const fromDomain = process.env.EMAIL_FROM?.split('@').at(-1) || (inboundConfigured ? inbound.slice(at + 1) : 'relay.local');
-          const messageId = `<${randomUUID()}@${fromDomain}>`;
+          let replyTo: string | undefined;
+          try { replyTo = ticketReplyAddress(ticketId); }
+          catch { throw new ConfigurationError('The Neander inbox address is invalid'); }
           const text = replyTo ? clean : `${clean}\n\nPlease reply in Relay to continue this conversation.`;
           const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, {
             email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`,
-            preview: 'The service desk replied to your ticket.', text, messageId, ticketId, companySlug: company.slug,
+            preview: 'The service desk replied to your ticket.', text, ticketId,
             ...(replyTo ? { replyTo } : { actionUrl: `${publicOrigin()}/tickets/${ticketId}`, actionLabel: 'Open ticket' }),
           });
-          if (queued) await tx.update(deliveryJobs).set({ outboundMessageId: messageId, ticketId }).where(eq(deliveryJobs.id, queued.id));
+          if (queued) await tx.update(deliveryJobs).set({ ticketId }).where(eq(deliveryJobs.id, queued.id));
         }
       }
     }

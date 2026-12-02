@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { tickSla } from '../../../../lib/sla/service.ts';
 import { runJobs } from '../../../../lib/jobs/worker.ts';
+import { pollManagedInbox } from '../../../../lib/mail/inbox.ts';
 import { scheduleToken } from '../../../../lib/jobs/schedule.ts';
 
 export async function POST(request: Request) {
@@ -14,7 +15,13 @@ export async function POST(request: Request) {
   if (!secret || secret.length < 32 || !(matches(secret) || matches(scheduleToken()))) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
   }
-  try { return Response.json({ sla: await tickSla(), mail: await runJobs() }); }
+  try {
+    const [outbound, inbox] = await Promise.all([
+      (async () => ({ sla: await tickSla(), mail: await runJobs() }))(),
+      pollManagedInbox(),
+    ]);
+    return Response.json({ ...outbound, inbox });
+  }
   catch { return Response.json({ error: 'Unable to process jobs tick' }, { status: 500 }); }
 }
 

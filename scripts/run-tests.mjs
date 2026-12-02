@@ -10,7 +10,7 @@ const name = 'relay_test_template_' + randomBytes(6).toString('hex');
 const adminUrl = new URL(base); adminUrl.pathname = '/postgres';
 const target = new URL(base); target.pathname = '/' + name;
 const admin = new Pool({ connectionString: adminUrl.href });
-const env = { ...process.env, DATABASE_URL: target.href, RELAY_PUBLIC_URL: 'http://localhost:3000', MAIL_INBOUND_ADDRESS: 'support@relay.test', EMAIL_DISPATCH_ENABLED: '0', RESEND_API_KEY: '' };
+const env = { ...process.env, DATABASE_URL: target.href, RELAY_PUBLIC_URL: 'http://localhost:3000', NEANDER_EMAIL_INBOUND_ADDRESS: 'support@relay.test', NEANDER_EMAIL_API_URL: '' };
 function run(args) { const result = spawnSync('pnpm', args, { env, stdio: 'inherit' }); if (result.status !== 0) throw new Error('Relay checks failed: ' + args.join(' ')); }
 try {
   await admin.query(`CREATE DATABASE "${name}"`);

@@ -19,7 +19,7 @@ included:
   - Relay service-desk application and responsive workspace
   - PostgreSQL migrations, managed sign-in and company-scoped sessions
   - Fictional teammates, tickets, assets and knowledge
-  - Local setup, security and optional mail/scheduling guides
+  - Local setup, security and managed email and scheduling guides
 thumbnail: .neander/thumbnail.png
 screenshots:
   - .neander/screenshots/tickets.png

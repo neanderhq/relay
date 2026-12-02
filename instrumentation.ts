@@ -14,6 +14,7 @@ export async function register() {
   }
   const { tickSla } = await import('./lib/sla/service.ts');
   const { runJobs } = await import('./lib/jobs/worker.ts');
-  const run = async () => { try { await tickSla(); await runJobs(); } catch { console.error('Relay periodic job tick failed'); } };
+  const { pollManagedInbox } = await import('./lib/mail/inbox.ts');
+  const run = async () => { try { await Promise.all([tickSla().then(() => runJobs()), pollManagedInbox()]); } catch { console.error('Relay periodic job tick failed'); } };
   runtime[timerKey] = setInterval(() => { void run(); }, 60_000);
 }

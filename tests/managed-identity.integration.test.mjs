@@ -130,7 +130,7 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   assert.equal(await requestBreakGlassRecovery(owner.company.id), true);
   assert.equal(await getSession(owner.token, owner.company.id), null);
   const [delivery] = await sql`select payload from delivery_jobs where event_key like 'break-glass:%' limit 1`;
-  const resetLink = new URL(unseal(delivery.payload).text.split(' ').at(-1));
+  const resetLink = new URL(unseal(delivery.payload).actionUrl);
   await sql`update users set active=false where id=${owner.user.id}`;
   await sql`update memberships set active=false where company_id=${owner.company.id} and user_id=${owner.user.id}`;
   assert.equal(await resetPassword(resetLink.searchParams.get('token'), nextPassword), true);

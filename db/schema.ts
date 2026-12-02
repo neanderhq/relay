@@ -161,6 +161,15 @@ export const knowledgeArticles = pgTable('knowledge_articles', {
 export const mailboxMessages = pgTable('mailbox_messages', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), messageId: text('message_id').notNull(), sender: text('sender').notNull(), subject: text('subject').notNull(), body: text('body').notNull(), ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }), loopSuppressed: boolean('loop_suppressed').default(false).notNull(), receivedAt: timestamp('received_at', { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [uniqueIndex('mailbox_messages_company_message_idx').on(t.companyId, t.messageId)]);
+export const managedMailReceipts = pgTable('managed_mail_receipts', {
+  receiptId: text('receipt_id').primaryKey(),
+  result: text('result').notNull(),
+  processedAt: timestamp('processed_at', { withTimezone: true }).defaultNow().notNull(),
+});
+export const managedMailInbox = pgTable('managed_mail_inbox', {
+  address: text('address').primaryKey(),
+  cursor: text('cursor'),
+});
 export const outboundEmails = pgTable('outbound_emails', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }), toAddress: text('to_address').notNull(), subject: text('subject').notNull(), body: text('body').notNull(), idempotencyKey: text('idempotency_key').notNull(), state: text('state').default('queued').notNull(), attempts: integer('attempts').default(0).notNull(), nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }), lastError: text('last_error'), messageId: text('message_id'), createdAt: createdAt(), updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [uniqueIndex('outbound_emails_company_idempotency_idx').on(t.companyId, t.idempotencyKey)]);
@@ -194,7 +203,11 @@ export const deliveryJobs = pgTable('delivery_jobs', {
   eventKey: text('event_key').notNull(), payload: text('payload').notNull(), outboundMessageId: text('outbound_message_id'), ticketId: uuid('ticket_id').references(() => tickets.id, { onDelete: 'set null' }), status: text('status').default('pending').notNull(),
   attempts: integer('attempts').default(0).notNull(), nextAt: timestamp('next_at', { withTimezone: true }).defaultNow().notNull(),
   lastError: text('last_error'), providerId: text('provider_id'), createdAt: createdAt(),
-}, (t) => [uniqueIndex('delivery_jobs_event_key_idx').on(t.companyId, t.eventKey), index('delivery_jobs_outbound_message_idx').on(t.companyId, t.outboundMessageId)]);
+  managedRequest: text('managed_request'), managedReceiptSeen: boolean('managed_receipt_seen').default(false).notNull(),
+  managedClaim: uuid('managed_claim'),
+}, (t) => [uniqueIndex('delivery_jobs_event_key_idx').on(t.companyId, t.eventKey),
+  index('delivery_jobs_outbound_message_idx').on(t.companyId, t.outboundMessageId),
+  index('delivery_jobs_provider_id_idx').on(t.companyId, t.providerId)]);
 export const deliveryAttempts = pgTable('delivery_attempts', { id: id(), jobId: uuid('job_id').notNull().references(() => deliveryJobs.id, { onDelete: 'cascade' }), status: text('status').notNull(), detail: text('detail').notNull(), createdAt: createdAt() });
 
 export const assetImports = pgTable('asset_imports', {

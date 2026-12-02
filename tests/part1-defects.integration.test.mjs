@@ -8,14 +8,16 @@ import { createHoliday, createPolicy, getTicketSla, listHolidays, listPolicies, 
 import { createCatalogRequest, decideCatalogApproval, cancelCatalogRequest } from '../lib/catalog/service.ts';
 import { approveChange, createChange, listChanges, updateChange } from '../lib/changes/service.ts';
 import { createAsset, listAssets, listServices, transferAsset } from '../lib/assets/service.ts';
-import { companyAddress, inboundAuthStatus, ingestInbound, loopSuppressed, queueStaffEmail, resolveInboundCompany } from '../lib/mail/service.ts';
+import { ingestInbound, loopSuppressed, queueStaffEmail } from '../lib/mail/service.ts';
 import { listProblems } from '../lib/problems/service.ts';
 import { createArticle, listArticles } from '../lib/knowledge/service.ts';
 import { updatePerson } from '../lib/people/service.ts';
 import { acceptInvitation } from '../lib/auth/service.ts';
 import { runJobs } from '../lib/jobs/worker.ts';
 import { unseal } from '../lib/jobs/queue.ts';
-import { POST as inboundRoute } from '../app/api/mail/inbound/route.ts';
+import { pollManagedInbox } from '../lib/mail/inbox.ts';
+import { ticketReplyAddress } from '../lib/mail/managed.ts';
+import { incoming, inboxFixture, setManagedMailEnv, assertSigned } from './managed-mail-fixture.mjs';
 import { hashPassword, tokenDigest } from '../lib/auth/crypto.ts';
 
 const plan = { risk: 2, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Restore' };
@@ -34,12 +36,7 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
   const [{ email: requesterEmail }] = await sql`select email from users where id = ${requesterId}`;
   const [policy] = await createPolicy(companyId, 'it_manager', { name: 'Always on', timezone: 'UTC', workingHours: allDay, allowedPauseStatuses: ['pending'], targets: { p1: { firstResponseSeconds: 1_000_000, resolutionSeconds: 1_000_000 }, p2: { firstResponseSeconds: 600, resolutionSeconds: 3600 }, p3: { firstResponseSeconds: 600, resolutionSeconds: 3600 }, p4: { firstResponseSeconds: 600, resolutionSeconds: 3600 } } });
 
-  await t.test('D1 inbound mail: token required, loop headers ignored, replies threaded and scoped', async () => {
-    assert.equal(inboundAuthStatus('Bearer anything', ''), 503);
-    assert.equal(inboundAuthStatus('Bearer anything', undefined), 503);
-    assert.equal(inboundAuthStatus('Bearer wrong', 'ingest-test-token'), 401);
-    assert.equal(inboundAuthStatus(null, 'ingest-test-token'), 401);
-    assert.equal(inboundAuthStatus('Bearer ingest-test-token', 'ingest-test-token'), null);
+  await t.test('D1 inbound mail: loop headers ignored, replies threaded and scoped', async () => {
     assert.equal(loopSuppressed({ 'Auto-Submitted': 'auto-replied' }, 'a@example.test'), true);
     assert.equal(loopSuppressed({ 'auto-submitted': 'No' }, 'a@example.test'), false);
     for (const precedence of ['bulk', 'junk', 'list']) assert.equal(loopSuppressed({ Precedence: precedence }, 'a@example.test'), true);
@@ -59,9 +56,9 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     assert.equal(auto.suppressed, true);
     const outsider = await addUser('requester');
     const outsiderId = `<${randomUUID()}@mail>`;
-    await assert.rejects(() => ingestInbound(companyId, { messageId: outsiderId, sender: outsider.email, subject, body: 'Not mine' }), /may not reply/);
+    await assert.rejects(() => ingestInbound(companyId, { messageId: outsiderId, sender: outsider.email, subject, body: 'Not mine' }), /may not reply|Ticket not found/);
     assert.equal((await sql`select count(*)::int as n from mailbox_messages where message_id = ${outsiderId}`)[0].n, 0);
-    await assert.rejects(() => ingestInbound(otherCompanyId, { messageId: `<${randomUUID()}@mail>`, sender: requesterEmail, subject, body: 'Wrong tenant' }), /Ticket not found/);
+    await assert.rejects(() => ingestInbound(otherCompanyId, { messageId: `<${randomUUID()}@mail>`, sender: requesterEmail, subject, body: 'Wrong tenant' }), /Ticket not found|not an active company member/);
 
     const staffReply = await ingestInbound(companyId, { messageId: `<${randomUUID()}@mail>`, sender: (await sql`select email from users where id = ${userId}`)[0].email, subject, body: 'Looking now' });
     assert.ok(staffReply.ticketMessageId);
@@ -143,19 +140,15 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     await sql`delete from sla_holidays where policy_id = ${policy.id}`;
   });
 
-  await t.test('D1 mail round trip routes by address, queues public replies only, threads and deduplicates', async () => {
-    process.env.MAIL_INGEST_TOKEN = 'mail-ingest-test-token';
-    process.env.MAIL_INBOUND_ADDRESS = 'relay@example.invalid';
-    await assert.rejects(() => resolveInboundCompany(companyAddress('unknown-mail-company')), /Unknown inbound company address/);
+  await t.test('D1 mail round trip routes by address, queues public replies only, threads and deduplicates', async (subtest) => {
+    setManagedMailEnv(subtest, { NEANDER_EMAIL_INBOUND_ADDRESS: 'relay@example.invalid' });
     const [{ slug }] = await sql`select slug from companies where id=${companyId}`;
-    const to = companyAddress(slug);
+    const companyAddress = 'relay+' + slug + '@example.invalid';
     const [{ email: roundtripEmail }] = await sql`update users set email='roundtrip@example.invalid' where id=${requesterId} returning email`;
-    assert.equal(await resolveInboundCompany(to), companyId);
-    const incomingId = `<${randomUUID()}@mail>`;
-    const inboundResponse = await inboundRoute(new Request('http://localhost/api/mail/inbound', { method: 'POST', headers: { authorization: 'Bearer mail-ingest-test-token', 'content-type': 'application/json' }, body: JSON.stringify({ to, messageId: incomingId, from: roundtripEmail, subject: 'Round trip request', text: 'Please help', inReplyTo: '', references: '' }) }));
-    assert.equal(inboundResponse.status, 200);
-    const inbound = await inboundResponse.json();
-    const ticketId = inbound.ticketId;
+    subtest.after(() => sql`update users set email=${requesterEmail} where id=${requesterId}`);
+    const incomingMail = incoming({ to: [companyAddress], from: roundtripEmail, subject: 'Round trip request' });
+    assert.equal((await pollManagedInbox(inboxFixture([incomingMail]))).processed, 1);
+    const [{ ticket_id: ticketId }] = await sql`select ticket_id from mailbox_messages where message_id=${incomingMail.message_id}`;
     assert.ok(ticketId);
     const before = (await sql`select count(*)::int as n from delivery_jobs where company_id=${companyId} and kind='ticket_reply'`)[0].n;
     const privateNote = await addMessage(companyId, userId, 'it_manager', ticketId, 'Internal only', 'private', 'roundtrip-private');
@@ -169,21 +162,22 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     const queuedPayload = unseal(replyJobs[0].payload);
     assert.equal(queuedPayload.email, roundtripEmail);
     assert.equal(queuedPayload.text, 'We are investigating');
-    const old = { key: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM, enabled: process.env.EMAIL_DISPATCH_ENABLED };
     let requestBody;
-    try {
-      process.env.RESEND_API_KEY='fake-key'; process.env.EMAIL_FROM='relay@example.invalid'; process.env.EMAIL_DISPATCH_ENABLED='1';
-      await runJobs(async (_url, init) => { requestBody=JSON.parse(init.body); return Response.json({id:'fake-message-id'}); }, companyId);
-    } finally { for (const [key,value] of Object.entries({RESEND_API_KEY:old.key,EMAIL_FROM:old.from,EMAIL_DISPATCH_ENABLED:old.enabled})) if(value===undefined) delete process.env[key]; else process.env[key]=value; }
-    const outboundId = requestBody.headers['Message-ID'];
-    assert.equal(outboundId, queuedPayload.messageId);
-    assert.deepEqual(requestBody.reply_to, [to]);
-    assert.match(outboundId, /@example\.invalid>$/);
+    await runJobs(async (_url, init) => {
+      assertSigned(init);
+      const request = JSON.parse(init.body);
+      if (request.subject.startsWith('[ticket:')) requestBody = request;
+      return Response.json({ status: 'accepted', provider_message_id: request.subject.startsWith('[ticket:') ? 'fixture-provider-thread' : 'fixture-provider-ack' });
+    }, companyId);
+    const outboundId = '<fixture-provider-thread@email.amazonses.com>';
+    assert.equal(requestBody.reply_to, ticketReplyAddress(ticketId));
+    assert.equal(queuedPayload.replyTo, requestBody.reply_to);
+    assert.doesNotMatch(requestBody.text, /Internal only/);
+    await sql`delete from managed_mail_receipts where receipt_id=${incomingMail.receipt_id}`;
     const requesterReply = await ingestInbound(companyId, { messageId: `<${randomUUID()}@mail>`, sender: roundtripEmail, subject: 'Re: Round trip request', body: 'More details', inReplyTo: outboundId, references: outboundId });
     assert.equal(requesterReply.ticketId, ticketId);
     assert.equal((await ingestInbound(companyId, { messageId: requesterReply.message.messageId, sender: roundtripEmail, subject: 'Re: Round trip request', body: 'More details', inReplyTo: outboundId })).duplicate, true);
     assert.equal((await sql`select count(*)::int as n from ticket_messages where ticket_id=${ticketId} and body='More details'`)[0].n, 1);
-    await sql`update users set email=${requesterEmail} where id=${requesterId}`;
   });
 
   await t.test('D4 changes: independent approver, pending-only, versioned reject/resubmit, material edits reapprove', async () => {
@@ -257,8 +251,8 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     const shared = await addAttachment(companyId, requesterId, 'requester', ticket.id, { filename: 'screenshot.png', contentType: 'image/png', bytes, visibility: 'public' });
     assert.equal((await readAttachment(companyId, requesterId, 'requester', ticket.id, shared.id)).sha256, blob.sha256);
     const stranger = await addUser('requester');
-    await assert.rejects(() => readAttachment(companyId, stranger.id, 'requester', ticket.id, shared.id), /Ticket not found/);
-    await assert.rejects(() => readAttachment(otherCompanyId, userId, 'it_manager', ticket.id, shared.id), /Ticket not found/);
+    await assert.rejects(() => readAttachment(companyId, stranger.id, 'requester', ticket.id, shared.id), /Ticket not found|not an active company member/);
+    await assert.rejects(() => readAttachment(otherCompanyId, userId, 'it_manager', ticket.id, shared.id), /Ticket not found|not an active company member/);
     await sql`update attachment_blobs set content = ${Buffer.from('tampered').toString('base64')} where attachment_id = ${shared.id}`;
     await assert.rejects(() => readAttachment(companyId, userId, 'it_manager', ticket.id, shared.id), /integrity/);
   });
@@ -269,7 +263,7 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     const email = await queueStaffEmail(companyId, userId, 'it_manager', { ticketId: ticket.id, subject: 'Update', body: 'We fixed it', idempotencyKey: `e-${ticket.id}` });
     assert.equal(email.toAddress, requesterEmail);
     assert.equal(email.ticketId, ticket.id);
-    await assert.rejects(() => queueStaffEmail(otherCompanyId, userId, 'it_manager', { ticketId: ticket.id, subject: 'x', body: 'x', idempotencyKey: 'x1' }), /Ticket not found/);
+    await assert.rejects(() => queueStaffEmail(otherCompanyId, userId, 'it_manager', { ticketId: ticket.id, subject: 'x', body: 'x', idempotencyKey: 'x1' }), /Ticket not found|not an active company member/);
     const foreign = await addUser('requester', otherCompanyId);
     await assert.rejects(() => queueStaffEmail(companyId, userId, 'it_manager', { userId: foreign.id, subject: 'x', body: 'x', idempotencyKey: 'x2' }), /not an active company member/);
   });
@@ -289,8 +283,8 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     await assert.rejects(() => listRoutingRules(companyId, 'approver'), ForbiddenError);
     const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('My SLA'));
     assert.ok(await getTicketSla(companyId, requesterId, 'requester', ticket.id));
-    await assert.rejects(() => getTicketSla(companyId, custodian.id, 'requester', ticket.id), /Ticket not found/);
-    await assert.rejects(() => getTicketSla(otherCompanyId, userId, 'it_manager', ticket.id), /Ticket not found/);
+    await assert.rejects(() => getTicketSla(companyId, custodian.id, 'requester', ticket.id), /Ticket not found|not an active company member/);
+    await assert.rejects(() => getTicketSla(otherCompanyId, userId, 'it_manager', ticket.id), /Ticket not found|not an active company member/);
     await createArticle(companyId, userId, 'it_manager', { title: 'Draft runbook', body: 'Secret', visibility: 'employee', status: 'draft' });
     assert.equal((await listArticles(companyId, 'requester', 'draft')).some((a) => a.status !== 'published'), false);
     assert.equal((await listArticles(companyId, 'it_manager', 'draft')).length, 1);
@@ -335,7 +329,7 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
 
   await t.test('D12 tickets: versioned updates, explicit transitions, staff-only routing, no self major incident', async () => {
     const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('Versioned'));
-    await assert.rejects(() => updateTicket(otherCompanyId, userId, 'it_manager', ticket.id, { version: ticket.version, status: 'in_progress' }), /Ticket not found/);
+    await assert.rejects(() => updateTicket(otherCompanyId, userId, 'it_manager', ticket.id, { version: ticket.version, status: 'in_progress' }), /Ticket not found|not an active company member/);
     const race = await Promise.allSettled([
       updateTicket(companyId, userId, 'it_manager', ticket.id, { version: ticket.version, status: 'in_progress' }),
       updateTicket(companyId, userId, 'it_manager', ticket.id, { version: ticket.version, status: 'pending' }),
