@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { randomUUID, createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { after, test } from 'node:test';
+import { getDb, getSql } from '../db/client.ts';
+import { queueMail, seal, unseal } from '../lib/jobs/queue.ts';
+import { retryJob, runJobs } from '../lib/jobs/worker.ts';
+import { pollManagedInbox } from '../lib/mail/inbox.ts';
+import { ticketReplyAddress } from '../lib/mail/managed.ts';
+import { addMessage, createTicket } from '../lib/tickets/service.ts';
+import { fixture } from './integration-support.mjs';
+import { assertSigned, incoming, inboxFixture, setManagedMailEnv } from './managed-mail-fixture.mjs';
+
+test('managed mail retries one immutable request after lost acknowledgement and reconciles receipts', async (t) => {
+  const { sql, companyId } = await fixture(t);
+  setManagedMailEnv(t);
+  const job = async label => (await getDb().transaction(tx => queueMail(tx, companyId, 'ticket_reply', label, {
+    email: 'member@example.invalid', subject: label, text: 'Original body',
+  })))[0];
+  const delayed = await job('Lost acknowledgement');
+  const rejected = await job('Rejected');
+  const expired = await job('Expired');
+  const unknown = await job('Uncertain');
+  const submissions = new Map();
+  const send = async (url, init) => {
+    const key = assertSigned(init).get('idempotency-key');
+    assert.equal(new URL(url).pathname, '/v1/send');
+    assert.equal(init.method, 'POST');
+    assert.ok(!submissions.has(key));
+    submissions.set(key, init.body);
+    if (key === delayed.id) throw new Error('Response lost after saving the managed job');
+    if (key === rejected.id) return Response.json({ status: 'rejected', error_code: 'MessageRejected' });
+    if (key === unknown.id) return Response.json({ status: 'uncertain', retry_at: 1796200000 });
+    assert.equal(key, expired.id);
+    return Response.json({ status: 'expired' });
+  };
+  await Promise.all([runJobs(send, companyId), runJobs(send, companyId)]);
+  assert.equal(submissions.size, 4);
+  const states = async () => Object.fromEntries((await sql`select id,status from delivery_jobs where company_id=${companyId}`)
+    .map(row => [row.id, row.status]));
+  assert.deepEqual(await states(), { [delayed.id]: 'retry', [rejected.id]: 'rejected', [expired.id]: 'expired', [unknown.id]: 'uncertain' });
+  for (const id of [rejected.id, expired.id, unknown.id]) await assert.rejects(retryJob(companyId, id));
+
+  const [persisted] = await sql`select managed_request from delivery_jobs where id=${delayed.id}`;
+  assert.equal(unseal(persisted.managed_request), submissions.get(delayed.id));
+  assert.ok(!persisted.managed_request.includes('Original body'));
+  await sql`update delivery_jobs set status='processing', managed_claim=${randomUUID()}, next_at=now()-interval '1 second',
+    payload=${seal({ email: 'different@example.invalid', subject: 'Changed source', text: 'Changed body' })}
+    where id=${delayed.id}`;
+  const checkHash = createHash('sha256').update(submissions.get(delayed.id)).digest('hex');
+  const restartedProcess = `
+    import assert from 'node:assert/strict';
+    import { createHash } from 'node:crypto';
+    import { runJobs } from './lib/jobs/worker.ts';
+    import { getSql } from './db/client.ts';
+    const { JOB_ID, COMPANY_ID, EXPECTED_BODY_HASH } = process.env;
+    try {
+      const outcome = await runJobs(async (url, init) => {
+        assert.equal(new URL(url).pathname, '/v1/send');
+        assert.equal(init.method, 'POST');
+        assert.equal(new Headers(init.headers).get('idempotency-key'), JOB_ID);
+        assert.equal(createHash('sha256').update(init.body).digest('hex'), EXPECTED_BODY_HASH);
+        return Response.json({ status: 'queued' });
+      }, COMPANY_ID);
+      assert.deepEqual(outcome, { processed: 1, accepted: 0 });
+    } finally { await getSql().end(); }
+  `;
+  await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', restartedProcess], {
+    env: { ...process.env, JOB_ID: delayed.id, COMPANY_ID: companyId, EXPECTED_BODY_HASH: checkHash },
+  });
+  assert.equal((await states())[delayed.id], 'queued');
+
+  await sql`update delivery_jobs set next_at=now() where id in ${sql([delayed.id, unknown.id])}`;
+  const reads = new Set();
+  const lookup = async (url, init) => {
+    const id = new URL(url).pathname.split('/').at(-1);
+    assertSigned(init);
+    assert.equal(init.method, 'GET');
+    assert.equal(init.body, undefined);
+    reads.add(id);
+    if (id === unknown.id) return Response.json({ error: 'Unknown send attempt' }, { status: 404 });
+    return Response.json({ status: 'accepted', provider_message_id: 'ses-accepted-fixture' });
+  };
+  await runJobs(lookup, companyId);
+  assert.deepEqual(reads, new Set([delayed.id, unknown.id]));
+  const [accepted] = await sql`select status, provider_id from delivery_jobs where id=${delayed.id}`;
+  assert.deepEqual({ ...accepted }, { status: 'accepted', provider_id: 'ses-accepted-fixture' });
+  assert.equal((await states())[unknown.id], 'uncertain', 'missing receipt does not authorize a new send');
+});
+
+test('managed inbox atomically links existing and new tickets and refuses unauthorized envelope and sender', async (t) => {
+  const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
+  setManagedMailEnv(t, { NEANDER_EMAIL_INBOUND_ADDRESS: 'mailbox@example.invalid' });
+  await sql`update companies set active=false where id=${otherCompanyId}`;
+  const [{ email: member }] = await sql`update users set email='relay-member@example.invalid' where id=${requesterId} returning email`;
+  const stranger = await addUser('requester');
+  const old = await createTicket(companyId, requesterId, 'requester', {
+    type: 'incident', subject: 'Historical ticket', description: 'Original issue', impact: 3, urgency: 3,
+  });
+  const legacyMessageId = '<existing-outbound@example.invalid>';
+  await sql`insert into delivery_jobs(company_id,kind,event_key,payload,status,ticket_id,outbound_message_id)
+    values(${companyId},'ticket_reply','old-thread',${seal({})},'sent',${old.id},${legacyMessageId})`;
+  const fresh = incoming({ from: member, subject: 'New mailbox request' });
+  const history = incoming({ from: member, in_reply_to: legacyMessageId, subject: 'Changed reply subject', text: 'Historical thread still matches' });
+  const strangerReply = incoming({ from: stranger.email, to: [ticketReplyAddress(old.id)], text: 'Do not attach' });
+  const wrongProject = incoming({ from: member, to: ['another-project@example.invalid'] });
+  const failedDmarc = incoming({ from: member, sender_authenticated: false });
+  const auto = incoming({ from: member, headers: { 'Auto-Submitted': 'auto-replied' } });
+  const receiptIds = [fresh, history, strangerReply, wrongProject, failedDmarc, auto].map(row => row.receipt_id);
+  t.after(async () => {
+    const clean = getSql();
+    await clean.query('delete from managed_mail_receipts where receipt_id = any($1::text[])', [receiptIds]);
+  });
+  await assert.rejects(pollManagedInbox(async () => new Response(null, { status: 403 })), { status: 403 });
+
+  const next = randomUUID().replaceAll('-', '');
+  const cursors = [];
+  const pages = async (url, init) => {
+    assertSigned(init);
+    const cursor = new URL(url).searchParams.get('cursor');
+    cursors.push(cursor);
+    return Response.json(cursor ? {
+      messages: [fresh, history, strangerReply, wrongProject, failedDmarc, auto], cursor: null,
+    } : { messages: [], cursor: next });
+  };
+  const results = await Promise.all([pollManagedInbox(pages), pollManagedInbox(pages)]);
+  assert.equal(cursors.filter(value => value === next).length, 1);
+  assert.equal(results.reduce((sum, result) => sum + result.processed, 0), 2);
+  assert.equal(results.reduce((sum, result) => sum + result.rejected, 0), 3);
+  assert.equal(results.reduce((sum, result) => sum + result.suppressed, 0), 1);
+
+  const [{ ticket_id: newTicket }] = await sql`select ticket_id from mailbox_messages where message_id=${fresh.message_id}`;
+  assert.ok(newTicket && newTicket !== old.id);
+  const [oldMessage] = await sql`select ticket_id from mailbox_messages where message_id=${history.message_id}`;
+  assert.equal(oldMessage.ticket_id, old.id);
+  assert.equal((await sql`select count(*)::int as n from mailbox_messages where company_id=${companyId}`)[0].n, 2);
+  const note = await addMessage(companyId, userId, 'it_manager', newTicket, 'Public staff update', 'public');
+  const [job] = await sql`select id from delivery_jobs where event_key=${'reply:' + note.id}`;
+  const outboundRequests = new Map();
+  await runJobs(async (_url, init) => {
+    const key = assertSigned(init).get('idempotency-key');
+    outboundRequests.set(key, JSON.parse(init.body));
+    return Response.json({ status: 'queued' }, { status: 202 });
+  }, companyId);
+  const alias = outboundRequests.get(job.id).reply_to;
+  assert.equal(alias, ticketReplyAddress(newTicket));
+  const reply = incoming({ from: member, to: [alias], in_reply_to: '<ses-new-id@email.amazonses.com>',
+    subject: 'Different subject without Relay marker', text: 'Reply before provider acceptance is polled' });
+  const repeatedRfcId = incoming({ ...reply, receipt_id: randomUUID().replaceAll('-', '') });
+  receiptIds.push(reply.receipt_id, repeatedRfcId.receipt_id);
+  const completed = await pollManagedInbox(inboxFixture([reply, repeatedRfcId]));
+  assert.deepEqual(completed, { processed: 1, duplicate: 1, rejected: 0, suppressed: 0 });
+  const [{ n }] = await sql`select count(*)::int as n from ticket_messages where ticket_id=${newTicket} and author_user_id=${requesterId}`;
+  assert.equal(n, 1);
+
+  const restart = `
+    import assert from 'node:assert/strict';
+    import { pollManagedInbox } from './lib/mail/inbox.ts';
+    import { getSql } from './db/client.ts';
+    try {
+      const result = await pollManagedInbox(async () => Response.json({ messages: [JSON.parse(process.env.FIXTURE_INBOUND)], cursor: null }));
+      assert.deepEqual(result, { processed: 0, duplicate: 1, rejected: 0, suppressed: 0 });
+    } finally { await getSql().end(); }
+  `;
+  await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', restart], {
+    env: { ...process.env, FIXTURE_INBOUND: JSON.stringify(reply) },
+  });
+
+  const transient = incoming({ from: member, subject: 'Rollback on queue error' });
+  receiptIds.push(transient.receipt_id);
+  const queueKey = process.env.RELAY_QUEUE_SECRET;
+  delete process.env.RELAY_QUEUE_SECRET;
+  try { await assert.rejects(pollManagedInbox(inboxFixture([transient])), /RELAY_QUEUE_SECRET/); }
+  finally { process.env.RELAY_QUEUE_SECRET = queueKey; }
+  assert.equal((await sql`select count(*)::int as n from managed_mail_receipts where receipt_id=${transient.receipt_id}`)[0].n, 0);
+  assert.equal((await sql`select count(*)::int as n from tickets where company_id=${companyId} and subject=${transient.subject}`)[0].n, 0);
+  assert.equal((await pollManagedInbox(inboxFixture([transient]))).processed, 1);
+});
+
+test('bounded inbox polling resumes after a process restart and starts a fresh sweep', async (t) => {
+  const { sql, companyId, requesterId, otherCompanyId } = await fixture(t);
+  const address = 'bounded-mailbox@example.invalid';
+  setManagedMailEnv(t, { NEANDER_EMAIL_INBOUND_ADDRESS: address });
+  await sql`update companies set active=false where id=${otherCompanyId}`;
+  const [{ email }] = await sql`select email from users where id=${requesterId}`;
+  const later = incoming({ from: email, to: [address], subject: 'Mail after the third page' });
+  const lateInsert = incoming({ from: email, to: [address], subject: 'Mail inserted behind the saved cursor' });
+  t.after(() => getSql().query('delete from managed_mail_receipts where receipt_id=any($1::text[])', [[later.receipt_id, lateInsert.receipt_id]]));
+  t.after(() => getSql().query('delete from managed_mail_inbox where address=$1', [address]));
+
+  const cursors = ['0000000000000001', '0000000000000002', '0000000000000003'];
+  let page = 0;
+  const first = await pollManagedInbox(async (url, init) => {
+    assertSigned(init);
+    assert.equal(new URL(url).searchParams.get('cursor'), page ? cursors[page - 1] : null);
+    return Response.json({ messages: [], cursor: cursors[page++] });
+  });
+  assert.equal(page, 3);
+  assert.equal(first.processed, 0);
+  assert.equal((await sql`select cursor from managed_mail_inbox where address=${address}`)[0].cursor, cursors[2]);
+
+  const restart = `
+    import assert from 'node:assert/strict';
+    import { pollManagedInbox } from './lib/mail/inbox.ts';
+    import { getSql } from './db/client.ts';
+    try {
+      const out = await pollManagedInbox(async url => {
+        assert.equal(new URL(url).searchParams.get('cursor'), process.env.FIXTURE_CURSOR);
+        return Response.json({ messages: [JSON.parse(process.env.FIXTURE_INBOUND)], cursor: null });
+      });
+      assert.equal(out.processed, 1);
+    } finally { await getSql().end(); }
+  `;
+  await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', restart], {
+    env: { ...process.env, FIXTURE_CURSOR: cursors[2], FIXTURE_INBOUND: JSON.stringify(later) },
+  });
+  assert.equal((await sql`select cursor from managed_mail_inbox where address=${address}`)[0].cursor, null);
+  const next = await pollManagedInbox(async (url, init) => {
+    assertSigned(init);
+    assert.equal(new URL(url).searchParams.has('cursor'), false);
+    return Response.json({ messages: [later, lateInsert], cursor: null });
+  });
+  assert.deepEqual(next, { processed: 1, duplicate: 1, rejected: 0, suppressed: 0 });
+  assert.equal((await sql`select count(*)::int as n from tickets where company_id=${companyId}`)[0].n, 2);
+});
+
+after(() => getSql().end());

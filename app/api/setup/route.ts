@@ -1,4 +1,5 @@
 import { setSessionCookie, text } from '../../../lib/auth/http.ts';
+import { identityErrorResponse } from '../../../lib/auth/managed-identity.ts';
 import { createFirstCompany, setupKeyMatches, SetupInputError } from '../../../lib/auth/setup.ts';
 import { jsonBody } from '../../../lib/auth/http.ts';
 import { publicOrigin } from '../../../lib/jobs/queue.ts';
@@ -18,6 +19,8 @@ export async function POST(request: Request) {
     return response;
   } catch (error) {
     if (error instanceof SetupInputError) return Response.json({ error: error.message }, { status: 400 });
+    const response = identityErrorResponse(error);
+    if (response) return response;
     throw error;
   }
 }

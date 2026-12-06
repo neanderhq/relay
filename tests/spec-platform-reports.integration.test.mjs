@@ -8,6 +8,7 @@ import { updatePerson } from '../lib/people/service.ts';
 import { sendInvitation } from '../lib/people/workflows.ts';
 import { unseal } from '../lib/jobs/queue.ts';
 import { runJobs } from '../lib/jobs/worker.ts';
+import { assertSigned, managedMailSettings } from './managed-mail-fixture.mjs';
 import { addMessage, createTicket, getTicket, updateTicket } from '../lib/tickets/service.ts';
 import { createCatalogRequest, decideCatalogApproval } from '../lib/catalog/service.ts';
 import { createPolicy } from '../lib/sla/service.ts';
@@ -139,9 +140,9 @@ test('platform, people, mail jobs, reports and recovery requirements run against
     assert.equal(replay.status, 400);
   });
 
-  await t.test('outbound mail is queued by staff only and failed deliveries retry with backoff before failing', async () => {
+  await t.test('outbound mail is queued by staff only and uncertain submissions back off and cannot be replayed manually', async () => {
     const recipient = await addUser('requester', companyId, 'Mail recipient');
-    await sql`update users set email=${`recipient-${recipient.id}@example.com`} where id=${recipient.id}`;
+    await sql`update users set email=${`recipient-${recipient.id}@example.invalid`} where id=${recipient.id}`;
     const denied = await call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, requesterSession, { method: 'POST', body: { userId: recipient.id, subject: 'Hi', body: 'Body', idempotencyKey: 'denied' } });
     assert.equal(denied.status, 403);
     const queued = await call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, managerSession, { method: 'POST', body: { userId: recipient.id, subject: 'Retry check', body: 'Body', idempotencyKey: 'retry-check' } });
@@ -152,31 +153,47 @@ test('platform, people, mail jobs, reports and recovery requirements run against
     assert.ok(job, 'outbound email is queued as a pending delivery job');
 
     let calls = 0;
-    const unavailable = async () => { calls++; return new Response(JSON.stringify({ message: 'Provider unavailable' }), { status: 503 }); };
-    await withEnv({ EMAIL_DISPATCH_ENABLED: '1', RESEND_API_KEY: 'test-key', EMAIL_FROM: 'relay@example.com' }, async () => {
+    const unavailable = async (_url, init) => { assertSigned(init); calls++; return new Response(JSON.stringify({ message: 'Provider unavailable' }), { status: 503 }); };
+    await withEnv(managedMailSettings, async () => {
       await runJobs(unavailable, companyId);
       const [first] = await sql`select status, attempts, next_at, last_error from delivery_jobs where id=${job.id}`;
-      assert.deepEqual({ status: first.status, attempts: first.attempts, lastError: first.last_error }, { status: 'retry', attempts: 1, lastError: 'Provider unavailable' });
+      assert.deepEqual({ status: first.status, attempts: first.attempts, lastError: first.last_error }, { status: 'retry', attempts: 1, lastError: 'Managed queue acknowledgement unavailable; retrying the same key and request' });
       assert.ok(new Date(first.next_at).getTime() > Date.now() + 60_000, 'retry is delayed with backoff');
       await runJobs(unavailable, companyId);
       assert.equal(calls, 1, 'a delayed retry is not resent early');
       await sql`update delivery_jobs set attempts=4, next_at=now() where id=${job.id}`;
       await runJobs(unavailable, companyId);
       const [last] = await sql`select status, attempts from delivery_jobs where id=${job.id}`;
-      assert.deepEqual({ ...last }, { status: 'failed', attempts: 5 });
+      assert.deepEqual({ ...last }, { status: 'uncertain', attempts: 5 });
+      const refused = await call(retryJobRoute, '/api/jobs?companyId=' + companyId, managerSession, { method: 'POST', body: { jobId: job.id } });
+      assert.equal(refused.status, 409, 'an ambiguous send cannot be manually replayed');
     });
     assert.equal((await sql`select count(*)::int as n from delivery_attempts where job_id=${job.id}`)[0].n, 2);
 
     const listed = await call(listJobsRoute, `/api/jobs?companyId=${companyId}`, managerSession);
     assert.equal(listed.status, 200);
-    assert.ok((await listed.json()).jobs.some((row) => row.id === job.id && row.status === 'failed'));
+    assert.ok((await listed.json()).jobs.some((row) => row.id === job.id && row.status === 'uncertain'));
     assert.equal((await call(retryJobRoute, `/api/jobs?companyId=${companyId}`, requesterSession, { method: 'POST', body: { jobId: job.id } })).status, 403);
-    const retried = await call(retryJobRoute, `/api/jobs?companyId=${companyId}`, managerSession, { method: 'POST', body: { jobId: job.id } });
+    // A definite validation failure remains manually recoverable under the same managed key.
+    const other = await call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, managerSession, {
+      method: 'POST', body: { userId: recipient.id, subject: 'Definite failure check', body: 'Body', idempotencyKey: 'definite-failure' },
+    });
+    assert.equal(other.status, 201);
+    const [definite] = await sql`select id from delivery_jobs where company_id=${companyId} and event_key='definite-failure'`;
+    await withEnv(managedMailSettings, () => runJobs(async (_url, init) => {
+      assert.equal(assertSigned(init).get('idempotency-key'), definite.id);
+      return Response.json({ error: 'Invalid email request' }, { status: 400 });
+    }, companyId));
+    assert.equal((await sql`select status from delivery_jobs where id=${definite.id}`)[0].status, 'failed');
+    const retried = await call(retryJobRoute, `/api/jobs?companyId=${companyId}`, managerSession, { method: 'POST', body: { jobId: definite.id } });
     assert.equal(retried.status, 200);
-    assert.deepEqual({ ...(await sql`select status, attempts from delivery_jobs where id=${job.id}`)[0] }, { status: 'pending', attempts: 0 });
-    assert.equal((await call(retryJobRoute, `/api/jobs?companyId=${companyId}`, managerSession, { method: 'POST', body: { jobId: job.id } })).status, 409);
-    await withEnv({ EMAIL_DISPATCH_ENABLED: '1', RESEND_API_KEY: 'test-key', EMAIL_FROM: 'relay@example.com' }, () => runJobs(async () => new Response(JSON.stringify({ id: 'provider-1' }), { status: 200 }), companyId));
-    assert.deepEqual({ ...(await sql`select status, provider_id from delivery_jobs where id=${job.id}`)[0] }, { status: 'sent', provider_id: 'provider-1' });
+    assert.deepEqual({ ...(await sql`select status, attempts from delivery_jobs where id=${definite.id}`)[0] }, { status: 'pending', attempts: 0 });
+    assert.equal((await call(retryJobRoute, `/api/jobs?companyId=${companyId}`, managerSession, { method: 'POST', body: { jobId: definite.id } })).status, 409);
+    await withEnv(managedMailSettings, () => runJobs(async (_url, init) => {
+      assert.equal(assertSigned(init).get('idempotency-key'), definite.id);
+      return Response.json({ status: 'accepted', provider_message_id: 'provider-1' });
+    }, companyId));
+    assert.deepEqual({ ...(await sql`select status, provider_id from delivery_jobs where id=${definite.id}`)[0] }, { status: 'accepted', provider_id: 'provider-1' });
   });
 
   await t.test('the scheduler tick endpoint requires its bearer secret', async () => {

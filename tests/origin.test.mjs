@@ -12,6 +12,7 @@ test('cookie mutations and sign-in refuse foreign and missing origins', () => {
       }
       assert.equal(proxy(new NextRequest('https://relay.example.test' + path, { method: 'POST', headers: { origin: 'https://relay.example.test' } })).status, 200);
     }
-    for (const path of ['/api/mail/inbound', '/api/jobs/tick', '/api/auth/recovery/break-glass']) assert.equal(proxy(new NextRequest('https://relay.example.test' + path, { method: 'POST' })).status, 200);
+    assert.equal(proxy(new NextRequest('https://relay.example.test/api/mail/inbound', { method: 'POST' })).status, 403);
+    for (const path of ['/api/jobs/tick', '/api/auth/recovery/break-glass']) assert.equal(proxy(new NextRequest('https://relay.example.test' + path, { method: 'POST' })).status, 200);
   } finally { if (previous === undefined) delete process.env.RELAY_PUBLIC_URL; else process.env.RELAY_PUBLIC_URL = previous; }
 });

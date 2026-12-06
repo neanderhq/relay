@@ -4,6 +4,7 @@ import * as schema from './schema.ts';
 
 type Database = ReturnType<typeof drizzle<typeof schema>>;
 export type DatabaseExecutor = Pick<Database, 'select' | 'insert' | 'update' | 'delete'>;
+export type DatabaseTransaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 let pool: pg.Pool | undefined;
 let database: Database | undefined;

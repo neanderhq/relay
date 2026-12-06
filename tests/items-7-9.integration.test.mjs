@@ -7,6 +7,7 @@ import { createArticle, publishArticle, submitArticleReview } from '../lib/knowl
 import { createChange, approveChange, updateChange } from '../lib/changes/service.ts';
 import { queueMail } from '../lib/jobs/queue.ts';
 import { runJobs } from '../lib/jobs/worker.ts';
+import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { unseal } from '../lib/jobs/queue.ts';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
@@ -49,7 +50,7 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const failed=await updateChange(companyId,userId,'admin',failedChange.id,{version:failedState.version,status:'failed',outcome:'Validation failed; restored previous release'});
   assert.equal(failed.status,'failed');assert.match(failed.outcome,/restored previous release/);
   process.env.RELAY_RECOVERY_SECRET='isolated-break-glass-secret-for-integration-tests';
-  process.env.RELAY_PUBLIC_URL='https://relay.example.invalid';
+  process.env.RELAY_PUBLIC_URL='https://relay.example.test';
   const missingOwner=await breakGlassRoute(new Request('http://localhost/api/auth/recovery/break-glass',{method:'POST',headers:{authorization:`Bearer ${process.env.RELAY_RECOVERY_SECRET}`,'content-type':'application/json'},body:JSON.stringify({companyId})}));
   assert.equal(missingOwner.status,404);assert.equal((await missingOwner.json()).error,'No recoverable owner email is configured for this company');
   const ownerSession=await createSession(userId);
@@ -77,15 +78,16 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   assert.equal((await sql`select count(*)::int as n from people_audit where company_id=${companyId} and action='recovery.break_glass_requested'`)[0].n,1);
 
   process.env.RELAY_QUEUE_SECRET='isolated-integration-test-queue-secret-32-characters';
-  const old={key:process.env.RESEND_API_KEY,from:process.env.EMAIL_FROM,enabled:process.env.EMAIL_DISPATCH_ENABLED};
-  try {
-    process.env.RESEND_API_KEY='fake-key';process.env.EMAIL_FROM='relay@example.invalid';process.env.EMAIL_DISPATCH_ENABLED='1';
-    await getDb().transaction(async(tx)=>queueMail(tx,companyId,'ticket_reply','jobs-once-test',{email:'safe@example.invalid',subject:'Test reply',text:'No private content'}));
-    const sentKeys=[];const fake=async(_url,init)=>{sentKeys.push(new Headers(init.headers).get('idempotency-key'));return Response.json({id:'local-fake'});};
-    await Promise.all([runJobs(fake),runJobs(fake,companyId),runJobs(fake,companyId)]);
-    assert.equal(sentKeys.filter((key)=>key==='jobs-once-test').length,1,JSON.stringify({sentKeys,jobs:await sql`select status,last_error from delivery_jobs where company_id=${companyId} and event_key='jobs-once-test'`}));
-    assert.equal((await sql`select count(*)::int as n from delivery_attempts a join delivery_jobs j on j.id=a.job_id where j.event_key='jobs-once-test' and a.status='sent'`)[0].n,1);
-  } finally { for(const [key,value] of Object.entries({RESEND_API_KEY:old.key,EMAIL_FROM:old.from,EMAIL_DISPATCH_ENABLED:old.enabled}))if(value===undefined)delete process.env[key];else process.env[key]=value; }
+  setManagedMailEnv(t);
+  const [queuedJob] = await getDb().transaction((tx) => queueMail(tx,companyId,'ticket_reply','jobs-once-test',{email:'safe@example.invalid',subject:'Test reply',text:'No private content'}));
+  const submittedKeys = [];
+  const fake = async (_url, init) => {
+    submittedKeys.push(assertSigned(init).get('idempotency-key'));
+    return Response.json({ status: 'accepted', provider_message_id: 'local-fake' });
+  };
+  await Promise.all([runJobs(fake,companyId),runJobs(fake,companyId),runJobs(fake,companyId)]);
+  assert.equal(submittedKeys.filter(key => key === queuedJob.id).length, 1);
+  assert.equal((await sql`select count(*)::int as n from delivery_attempts where job_id=${queuedJob.id} and status='accepted'`)[0].n, 1);
 
   const ticket=await createTicket(companyId,requesterId,'requester',{type:'incident',subject:'Restore fixture',description:'Attachment bytes',impact:2,urgency:2});
   const attachment=await addAttachment(companyId,userId,'it_manager',ticket.id,{filename:'proof.txt',contentType:'text/plain',bytes:Buffer.from('bytes-ok'),visibility:'private'});
