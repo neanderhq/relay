@@ -3,7 +3,8 @@ import { sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
 import { companies, memberships, sessions, users, slaPolicies } from '../../db/schema.ts';
 import { defaultTargets, defaultWorkingHours } from '../sla/service.ts';
-import { assertPassword, hashPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
+import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
+import { initializePassword, lockIdentity, managedIdentity } from './managed-identity.ts';
 
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 export class SetupInputError extends Error {}
@@ -32,6 +33,9 @@ export async function createFirstCompany(input: { companyName: string; timezone:
     // Serialize first-run attempts so two app instances cannot both claim an empty database.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(731904221)`);
     if ((await tx.select({ id: companies.id }).from(companies).limit(1)).length) return null;
+    const identity = managedIdentity();
+    if (identity) await lockIdentity(tx, email);
+    const credentials = await initializePassword(identity, { email, name: adminName, managedIdentity: null }, input.password);
     const [company] = await tx.insert(companies).values({
       name: companyName,
       slug: `${companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'relay'}-${randomUUID().slice(0, 8)}`,
@@ -39,10 +43,10 @@ export async function createFirstCompany(input: { companyName: string; timezone:
       ownerEmail: email,
     }).returning();
     await tx.insert(slaPolicies).values({ companyId: company.id, name: 'Business hours', timezone: input.timezone, targets: defaultTargets, workingHours: defaultWorkingHours, allowedPauseStatuses: ['pending'] });
-    const [user] = await tx.insert(users).values({ email, name: adminName, passwordHash: await hashPassword(input.password) }).returning();
+    const [user] = await tx.insert(users).values({ email, name: adminName, ...credentials }).returning();
     await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
     const token = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) });
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) });
     return { company, user, token };
   });
 }

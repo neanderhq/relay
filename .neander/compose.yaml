@@ -11,6 +11,18 @@ secrets:
   neander_environment:
     file: /run/neander/secrets/neander_environment
 x-neander:
+  contract_version: 2
+  managed_services:
+    web: [auth, email, scheduling]
+  functions:
+    jobs-tick:
+      source: lambda
+      runtime: nodejs22.x
+      handler: jobs-tick.handler
+      environment:
+        RELAY_TICK_URL:
+          binding: public_origin
+          path: /api/jobs/tick
   ingress:
     service: web
     port: 8080
@@ -52,37 +64,28 @@ x-neander:
       provider: null
       generator: opaque-random
     - service: web
-      name: MAIL_INGEST_TOKEN
-      required: true
-      source: generated
-      provider: null
-      generator: opaque-random
-    - service: web
       name: JOB_TICK_SECRET
       required: true
       source: generated
       provider: null
       generator: opaque-random
     - service: web
-      name: RESEND_API_KEY
-      required: false
-      source: user
-      provider: null
+      name: RELAY_TICK_FUNCTION_ARN
+      required: true
+      source: provisioned
+      provider: Neander
+      binding: function_arn
+      resource: jobs-tick
     - service: web
-      name: EMAIL_FROM
-      required: false
-      source: user
-      provider: null
+      name: NEANDER_EMAIL_API_URL
+      required: true
+      source: provisioned
+      provider: SES
     - service: web
-      name: EMAIL_DISPATCH_ENABLED
-      required: false
-      source: user
-      provider: null
-    - service: web
-      name: MAIL_INBOUND_ADDRESS
-      required: false
-      source: user
-      provider: null
+      name: NEANDER_EMAIL_INBOUND_ADDRESS
+      required: true
+      source: provisioned
+      provider: SES
     - service: web
       name: DEMO_PASSWORD
       required: true

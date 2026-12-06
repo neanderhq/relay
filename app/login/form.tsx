@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
+import { Button } from '../../components/ui/button';
+import { Input } from '../../components/ui/input';
 
 export default function LoginForm({ setupOpen }: { setupOpen: boolean }) {
   const [email, setEmail] = useState('');
@@ -26,9 +28,9 @@ export default function LoginForm({ setupOpen }: { setupOpen: boolean }) {
     <Link className="brandMark" href="/" aria-label="Relay home">Relay</Link>
     <p className="eyebrow">Your service desk</p><h1>Welcome back</h1><p className="authIntro">Sign in to your Relay workspace.</p>
     <form className="authForm" onSubmit={submit}>
-      <label>Email address<input name="email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-      <label>Password<input name="password" type="password" autoComplete="current-password" required /></label>
-      <button type="submit" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</button>
+      <label>Email address<Input name="email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+      <label>Password<Input name="password" type="password" autoComplete="current-password" required /></label>
+      <Button type="submit" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</Button>
       {error && <p role="alert" className="authError">{error}</p>}
     </form>
     <nav className="authLinks"><Link href="/forgot-password">Forgot your password?</Link>{setupOpen && <Link href="/setup">First time here? Set up Relay</Link>}</nav>

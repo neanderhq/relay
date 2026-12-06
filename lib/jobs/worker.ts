@@ -1,75 +1,175 @@
+import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
 import { deliveryAttempts, deliveryJobs } from '../../db/schema.ts';
-import { unseal } from './queue.ts';
+import { MailApiError, managedMailConfigured, readSendReceipt, ticketReplyAddress, type MailTransport } from '../mail/managed.ts';
+import { escapeEmailHtml as escapeHtml, RELAY_EMAIL_V2, renderFormattedEmail } from './email.ts';
+import { seal, unseal } from './queue.ts';
 
-export type MailPayload = { toAddress?: string; email?: string; subject: string; body?: string; text?: string; messageId?: string; ticketId?: string; replyTo?: string; actionUrl?: string; actionLabel?: string };
-export type MailTransport = typeof fetch;
-type ClaimedJob = { id: string; kind: string; payload: string; attempts: number; event_key: string };
-const escapeHtml=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-export function renderEmail(subject:string, text:string, actionUrl?:string, actionLabel?:string) { const safe=escapeHtml(text).replaceAll('\n','<br>'); let action=''; if(actionUrl&&actionLabel){try{const url=new URL(actionUrl);if(['http:','https:'].includes(url.protocol))action=`<p><a href="${escapeHtml(url.toString())}" style="display:inline-block;padding:12px 18px;background:#1f4d5a;color:#fff;text-decoration:none;border-radius:4px">${escapeHtml(actionLabel)}</a></p>`;}catch{/* Ignore malformed action links. */}} const textAction=action?`\n\n${actionLabel}: ${actionUrl}`:''; return { text:`Relay\n\n${subject}\n\n${text}${textAction}`, html:`<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937"><p style="font-weight:bold">Relay</p><h1>${escapeHtml(subject)}</h1><p>${safe}</p>${action}<small>Sent by Relay.</small></body></html>` }; }
+export type MailPayload = {
+  toAddress?: string; email?: string; subject: string; body?: string; text?: string;
+  messageId?: string; ticketId?: string; replyTo?: string; actionUrl?: string; actionLabel?: string;
+  preview?: string; emailFormat?: number;
+};
+type Job = {
+  id: string; kind: string; payload: string; attempts: number;
+  managed_request: string | null; managed_receipt_seen: boolean; ticket_id: string | null;
+};
+type JobResult = {
+  status: string; detail: string; nextAt?: Date; providerId?: string; receiptSeen?: boolean; noAttempt?: boolean;
+};
 
-export function mailConfigured() {
-  return process.env.EMAIL_DISPATCH_ENABLED === '1' && Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM);
+const done = new Date('9999-12-31T00:00:00Z');
+const after = (milliseconds: number) => new Date(Date.now() + milliseconds);
+
+export function renderEmail(subject: string, text: string, actionUrl?: string, actionLabel?: string) {
+  const safe = escapeHtml(text).replaceAll('\n', '<br>');
+  let action = '';
+  if (actionUrl && actionLabel) {
+    try {
+      const url = new URL(actionUrl);
+      if (['http:', 'https:'].includes(url.protocol)) {
+        action = `<p><a href="${escapeHtml(url.toString())}" style="display:inline-block;padding:12px 18px;background:#1f4d5a;color:#fff;text-decoration:none;border-radius:4px">${escapeHtml(actionLabel)}</a></p>`;
+      }
+    } catch { /* Preserve the original renderer's handling of malformed stored actions. */ }
+  }
+  const textAction = action ? `\n\n${actionLabel}: ${actionUrl}` : '';
+  return {
+    text: `Relay\n\n${subject}\n\n${text}${textAction}`,
+    html: `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937"><p style="font-weight:bold">Relay</p><h1>${escapeHtml(subject)}</h1><p>${safe}</p>${action}<small>Sent by Relay.</small></body></html>`,
+  };
 }
 
-export async function providerSend(payload: MailPayload, eventKey: string, transport: MailTransport = fetch) {
-  const toAddress=payload.toAddress??payload.email??''; const body=payload.body??payload.text??'';
-  if (!toAddress.includes('@') || !payload.subject || !body) return { status: 'failed' as const, detail: 'Mail payload is incomplete' };
-  if (/\.test$/i.test(toAddress.split('@').at(-1) ?? '')) return { status: 'qa_blocked', detail: 'Recipient uses a reserved .test domain' };
-  if (!mailConfigured()) return { status: 'not_configured', detail: 'Email dispatch is disabled or provider settings are missing' };
-  const rendered=renderEmail(payload.subject,body,payload.actionUrl,payload.actionLabel);
+export function prepareMail(payload: MailPayload, ticketId?: string | null):
+  { request: string } | { status: 'failed' | 'qa_blocked'; detail: string } {
+  const to = payload?.toAddress ?? payload?.email;
+  const body = payload?.body ?? payload?.text;
+  if (typeof to !== 'string' || !/^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(to) ||
+      typeof body !== 'string' || !body.trim() || typeof payload.subject !== 'string' ||
+      !payload.subject.trim() || payload.subject.length > 998 || /[\r\n]/.test(payload.subject)) {
+    return { status: 'failed', detail: 'Mail payload is incomplete' };
+  }
+  if (/\.test$/i.test(to)) return { status: 'qa_blocked', detail: 'Recipient uses a reserved .test domain' };
+  const rendered = payload.emailFormat === RELAY_EMAIL_V2
+    ? renderFormattedEmail({ subject: payload.subject, body, preview: payload.preview, actionUrl: payload.actionUrl, actionLabel: payload.actionLabel })
+    : renderEmail(payload.subject, body, payload.actionUrl, payload.actionLabel);
+  const thread = ticketId ?? payload.ticketId;
+  const replyTo = payload.replyTo && thread ? ticketReplyAddress(thread) : undefined;
+  return { request: JSON.stringify({ to: [to], subject: payload.subject, ...rendered, ...(replyTo ? { reply_to: replyTo } : {}) }) };
+}
+
+async function reconcile(job: Job, claim: string, transport: MailTransport): Promise<JobResult> {
+  if (job.kind.startsWith('asset.') && !job.payload.startsWith('v1.')) {
+    return { status: 'not_configured', detail: 'Asset reminder event has no notification recipient', noAttempt: true };
+  }
+  let request: string | undefined;
+  const receiptOnly = job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5);
+  if (!receiptOnly) {
+    if (job.managed_request) {
+      try {
+        const stored = unseal(job.managed_request);
+        if (typeof stored !== 'string') throw new Error('Invalid stored request');
+        request = stored;
+      } catch {
+        return { status: 'uncertain', detail: 'Frozen managed request is unavailable; review required', noAttempt: true };
+      }
+    } else {
+      let formatted: ReturnType<typeof prepareMail>;
+      try { formatted = prepareMail(unseal(job.payload) as MailPayload, job.ticket_id); }
+      catch { return { status: 'failed', detail: 'Unable to decrypt or validate mail payload', noAttempt: true }; }
+      if (!('request' in formatted)) return { status: formatted.status, detail: formatted.detail, noAttempt: true };
+      if (!managedMailConfigured()) {
+        return { status: 'not_configured', detail: 'Neander managed email is unavailable', noAttempt: true };
+      }
+      request = formatted.request;
+      const [owned] = await getDb().update(deliveryJobs).set({ managedRequest: seal(request) })
+        .where(and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.managedClaim, claim))).returning({ id: deliveryJobs.id });
+      if (!owned) return { status: 'retry', detail: 'Email claim changed', noAttempt: true };
+    }
+  }
+
   try {
-    const response = await transport('https://api.resend.com/emails', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
-      headers: { authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'content-type': 'application/json', 'idempotency-key': eventKey },
-      body: JSON.stringify({ from: `Relay <${process.env.EMAIL_FROM}>`, to: [toAddress], ...(payload.replyTo ? { reply_to: [payload.replyTo] } : {}), subject: payload.subject, text: rendered.text, html: rendered.html, headers: { 'X-Relay-Loop': 'true', ...(payload.messageId ? { 'Message-ID': payload.messageId } : {}) } }),
-    });
-    const result = await response.json().catch(() => ({})) as { id?: string; message?: string };
-    return response.ok ? { status: 'sent', detail: 'Accepted by Resend', providerId: result.id } : { status: 'retry' as const, detail: result.message ?? `Resend returned ${response.status}` };
-  } catch (error) { return { status: 'retry' as const, detail: error instanceof Error ? error.message : 'Provider request failed' }; }
+    const receipt = await readSendReceipt(job.id, request, transport);
+    switch (receipt.status) {
+      case 'queued':
+        return { status: 'queued', detail: 'Neander saved the send job', receiptSeen: true, nextAt: after(60_000) };
+      case 'accepted':
+        return { status: 'accepted', detail: 'Accepted by SES', receiptSeen: true, providerId: receipt.provider_message_id };
+      case 'rejected':
+        return { status: 'rejected', detail: receipt.error_code, receiptSeen: true };
+      case 'expired':
+        return { status: 'expired', detail: 'Initial SES submission expired', receiptSeen: true };
+      case 'uncertain':
+        return { status: 'uncertain', detail: receipt.retry_at ? 'SES acceptance is unresolved; Neander may submit again' : 'SES acceptance is unresolved',
+          receiptSeen: true, nextAt: receipt.retry_at ? after(60_000) : after(15 * 60_000) };
+    }
+  } catch (error) {
+    if (error instanceof MailApiError && error.status === 409) {
+      return { status: 'uncertain', detail: 'Managed send key conflicted with the frozen request; review required' };
+    }
+    if (receiptOnly) {
+      return { status: 'uncertain', detail: 'Saved managed receipt could not be read; checking again', nextAt: after(60_000) };
+    }
+    if (error instanceof MailApiError && [400, 413, 422].includes(error.status)) {
+      return { status: 'failed', detail: 'Managed email rejected the request format' };
+    }
+    if (job.attempts >= 4) {
+      return { status: 'uncertain', detail: 'Managed queue acknowledgement remains unavailable; checking the same key without submitting again', nextAt: after(60_000) };
+    }
+    return { status: 'retry', detail: 'Managed queue acknowledgement unavailable; retrying the same key and request',
+      nextAt: after(60_000 * 2 ** (job.attempts + 1)) };
+  }
 }
 
 export async function runJobs(transport: MailTransport = fetch, companyId?: string) {
-  const db = getDb(); let delivered = 0; let processed = 0;
-  // A claim is committed before the network call; a stale processing job is never resent automatically.
-  await db.update(deliveryJobs).set({ status: 'uncertain', lastError: 'Worker interrupted; reconcile with provider before any resend' }).where(and(eq(deliveryJobs.status, 'processing'), sql`${deliveryJobs.nextAt} < now()`, companyId ? eq(deliveryJobs.companyId, companyId) : undefined));
-  for (;;) {
-    const [job] = await db.transaction(async (tx) => {
-      const companyFilter = companyId ? sql`AND company_id = ${companyId}` : sql``;
-      const claimed = await tx.execute(sql`UPDATE delivery_jobs SET status='processing', next_at=now()+interval '10 minutes' WHERE id=(SELECT id FROM delivery_jobs WHERE status IN ('pending','retry') AND next_at<=now() AND attempts<5 ${companyFilter} ORDER BY next_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`);
-      return claimed.rows as unknown as ClaimedJob[];
-    });
+  const db = getDb();
+  const counts = { processed: 0, accepted: 0 };
+  const companyFilter = companyId ? sql`AND company_id = ${companyId}` : sql``;
+  const startedAt = Date.now();
+  // Leave time for the authenticated scheduler callback to return. Older due jobs
+  // continue on the next tick. A lost claim can only repeat the frozen request.
+  for (let count = 0; count < 50 && Date.now() - startedAt < 12_000; count++) {
+    const claim = randomUUID();
+    const claimed = await db.execute(sql`UPDATE delivery_jobs SET status='processing', managed_claim=${claim}, next_at=now()+interval '2 minutes'
+      WHERE id=(SELECT id FROM delivery_jobs WHERE next_at<=now() ${companyFilter}
+        AND (status='pending' OR (managed_request IS NOT NULL AND status IN ('retry','queued','uncertain'))
+             OR (status='processing' AND managed_claim IS NOT NULL))
+        ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+      RETURNING *`);
+    const [job] = claimed.rows as unknown as Job[];
     if (!job) break;
-    processed++;
-    try {
-      if(job.kind.startsWith('asset.')&&!job.payload.startsWith('v1.')){
-        await db.transaction(async(tx)=>{await tx.update(deliveryJobs).set({status:'not_configured',lastError:'Asset reminder event is recorded; no recipient notification is configured',nextAt:new Date('9999-12-31T00:00:00Z')}).where(eq(deliveryJobs.id,job.id));await tx.insert(deliveryAttempts).values({jobId:job.id,status:'not_configured',detail:'No asset alert recipient is configured'});});
-        continue;
-      }
-      const payload = unseal(job.payload) as MailPayload;
-      if (!payload || typeof (payload.toAddress??payload.email) !== 'string' || typeof payload.subject !== 'string' || typeof (payload.body??payload.text) !== 'string') throw new Error('Invalid mail job payload');
-      const result = await providerSend(payload, job.event_key, transport); const attempts = job.attempts + (result.status === 'not_configured' || result.status === 'qa_blocked' ? 0 : 1);
-      const status = result.status === 'retry' ? attempts >= 5 ? 'failed' : 'retry' : result.status;
-      await db.transaction(async (tx) => {
-        await tx.update(deliveryJobs).set({ status, attempts, lastError: status === 'sent' ? null : result.detail, providerId: 'providerId' in result ? result.providerId ?? null : null, nextAt: status === 'retry' ? new Date(Date.now() + Math.min(3_600_000, 60_000 * 2 ** attempts)) : new Date('9999-12-31T00:00:00Z') }).where(eq(deliveryJobs.id, job.id));
-        await tx.insert(deliveryAttempts).values({ jobId: job.id, status, detail: result.detail });
-      });
-      if (status === 'sent') delivered++;
-    } catch (error) {
-      await db.transaction(async (tx) => {
-        await tx.update(deliveryJobs).set({ status: 'failed', attempts: job.attempts + 1, lastError: error instanceof Error ? error.message : 'Unable to process mail job', nextAt: new Date('9999-12-31T00:00:00Z') }).where(eq(deliveryJobs.id, job.id));
-        await tx.insert(deliveryAttempts).values({ jobId: job.id, status: 'failed', detail: 'Unable to decrypt or validate mail payload' });
-      });
-    }
+    const result = await reconcile(job, claim, transport);
+    await db.transaction(async (tx) => {
+      const [updated] = await tx.update(deliveryJobs).set({
+        status: result.status, attempts: job.attempts + (result.noAttempt ? 0 : 1),
+        managedClaim: null, ...(result.receiptSeen ? { managedReceiptSeen: true } : {}),
+        lastError: ['accepted', 'queued'].includes(result.status) ? null : result.detail,
+        providerId: result.providerId, nextAt: result.nextAt ?? done,
+      }).where(and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.managedClaim, claim))).returning({ id: deliveryJobs.id });
+      if (!updated) return;
+      await tx.insert(deliveryAttempts).values({ jobId: job.id, status: result.status, detail: result.detail });
+      counts.processed++;
+      if (result.status === 'accepted') counts.accepted++;
+    });
   }
-  return { processed, delivered };
+  return counts;
 }
 
-export async function listJobs(companyId:string) {
-  const db=getDb();const rows=await db.select({ id:deliveryJobs.id,kind:deliveryJobs.kind,eventKey:deliveryJobs.eventKey,status:deliveryJobs.status,attempts:deliveryJobs.attempts,nextAt:deliveryJobs.nextAt,lastError:deliveryJobs.lastError,providerId:deliveryJobs.providerId,createdAt:deliveryJobs.createdAt }).from(deliveryJobs).where(eq(deliveryJobs.companyId,companyId));return Promise.all(rows.map(async job=>({...job,deliveryAttempts:await db.select({status:deliveryAttempts.status,detail:deliveryAttempts.detail,createdAt:deliveryAttempts.createdAt}).from(deliveryAttempts).where(eq(deliveryAttempts.jobId,job.id))})));
+export async function listJobs(companyId: string) {
+  const db = getDb();
+  const rows = await db.select({ id: deliveryJobs.id, kind: deliveryJobs.kind, eventKey: deliveryJobs.eventKey,
+    status: deliveryJobs.status, attempts: deliveryJobs.attempts, nextAt: deliveryJobs.nextAt,
+    lastError: deliveryJobs.lastError, providerId: deliveryJobs.providerId, createdAt: deliveryJobs.createdAt
+  }).from(deliveryJobs).where(eq(deliveryJobs.companyId, companyId));
+  return Promise.all(rows.map(async (job) => ({ ...job, deliveryAttempts: await db.select({
+    status: deliveryAttempts.status, detail: deliveryAttempts.detail, createdAt: deliveryAttempts.createdAt
+  }).from(deliveryAttempts).where(eq(deliveryAttempts.jobId, job.id)) })));
 }
-export async function retryJob(companyId:string,id:string) {
-  const [job]=await getDb().update(deliveryJobs).set({status:'pending',attempts:0,nextAt:new Date(),lastError:null}).where(and(eq(deliveryJobs.companyId,companyId),eq(deliveryJobs.id,id),sql`${deliveryJobs.status} IN ('failed','not_configured')`)).returning({id:deliveryJobs.id});
-  if(!job)throw new Error('Only failed or not-configured jobs may be retried'); return job;
+
+export async function retryJob(companyId: string, id: string) {
+  const [job] = await getDb().update(deliveryJobs).set({ status: 'pending', attempts: 0, nextAt: new Date(), lastError: null })
+    .where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.id, id), sql`${deliveryJobs.status} IN ('failed','not_configured')`))
+    .returning({ id: deliveryJobs.id });
+  if (!job) throw new Error('Only failed or not-configured jobs may be retried');
+  return job;
 }

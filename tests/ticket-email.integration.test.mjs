@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { fixture } from './integration-support.mjs';
 import { addMessage, createTicket } from '../lib/tickets/service.ts';
 import { createSession } from '../lib/auth/service.ts';
-import { companyAddress } from '../lib/mail/service.ts';
-import { POST as inboundRoute } from '../app/api/mail/inbound/route.ts';
+import { pollManagedInbox } from '../lib/mail/inbox.ts';
+import { incoming, inboxFixture, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { POST as messageRoute } from '../app/api/tickets/[ticketId]/messages/route.ts';
 import { GET as ticketRoute } from '../app/api/tickets/[ticketId]/route.ts';
 import { POST as archiveRoute } from '../app/api/tickets/[ticketId]/archive/route.ts';
@@ -15,14 +15,7 @@ test('ticket replies follow requester and inbound email configuration rules', as
   const { sql, companyId, otherCompanyId, userId, requesterId } = await fixture(t);
   const managerSession = await createSession(userId);
   const requesterSession = await createSession(requesterId);
-  const previousAddress = process.env.MAIL_INBOUND_ADDRESS;
-  const previousToken = process.env.MAIL_INGEST_TOKEN;
-  process.env.MAIL_INBOUND_ADDRESS = 'relay@example.invalid';
-  process.env.MAIL_INGEST_TOKEN = 'mail-array-test-token';
-  t.after(() => {
-    if (previousAddress === undefined) delete process.env.MAIL_INBOUND_ADDRESS; else process.env.MAIL_INBOUND_ADDRESS = previousAddress;
-    if (previousToken === undefined) delete process.env.MAIL_INGEST_TOKEN; else process.env.MAIL_INGEST_TOKEN = previousToken;
-  });
+  setManagedMailEnv(t, { NEANDER_ENEANDER_EMAIL_INBOUND_ADDRESS: 'relay@example.invalid' });
   // Snapshot the requester's account and memberships so a failed assertion cannot leak changed access into later tests.
   const snapshotRequester = async () => {
     const [{ active }] = await sql`select active from users where id=${requesterId}`;
@@ -42,7 +35,7 @@ test('ticket replies follow requester and inbound email configuration rules', as
 
   await t.test('queues a public staff reply without inbound email and falls back to Relay', async () => {
     const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('Missing reply address'));
-    delete process.env.MAIL_INBOUND_ADDRESS;
+    delete process.env.NEANDER_EMAIL_INBOUND_ADDRESS;
     const message = await addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public');
     assert.equal(message.body, 'Staff response');
     assert.equal((await sql`select count(*)::int as n from delivery_jobs where ticket_id=${ticket.id} and kind='ticket_reply'`)[0].n, 1);
@@ -55,8 +48,8 @@ test('ticket replies follow requester and inbound email configuration rules', as
 
   await t.test('rejects a malformed configured inbound address without changing the reply', async () => {
     const ticket = await createTicket(companyId, requesterId, 'requester', ticketInput('Malformed reply address'));
-    process.env.MAIL_INBOUND_ADDRESS = 'relay @example.invalid';
-    await assert.rejects(() => addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public'), /Mail configuration error: MAIL_INBOUND_ADDRESS must be a valid email address/);
+    process.env.NEANDER_EMAIL_INBOUND_ADDRESS = 'relay @example.invalid';
+    await assert.rejects(() => addMessage(companyId, userId, 'it_manager', ticket.id, 'Staff response', 'public'), /The Neander inbox address is invalid/);
     assert.equal((await sql`select count(*)::int as n from ticket_messages where ticket_id=${ticket.id}`)[0].n, 0);
   });
 
@@ -89,34 +82,29 @@ test('ticket replies follow requester and inbound email configuration rules', as
     }), { params: Promise.resolve({ ticketId: requesterTicket.id }) });
     assert.equal(requesterArchive.status, 403, 'requesters cannot archive tickets');
 
-    const configuredAddress = process.env.MAIL_INBOUND_ADDRESS;
-    delete process.env.MAIL_INBOUND_ADDRESS;
+    const configuredAddress = process.env.NEANDER_EMAIL_INBOUND_ADDRESS;
+    delete process.env.NEANDER_EMAIL_INBOUND_ADDRESS;
     try {
       const missingMailConfig = await messageRequest(managerSession, { body: 'Staff response' });
       assert.equal(missingMailConfig.status, 201, 'a reply succeeds without inbound mail configured');
     } finally {
-      if (configuredAddress === undefined) delete process.env.MAIL_INBOUND_ADDRESS;
-      else process.env.MAIL_INBOUND_ADDRESS = configuredAddress;
+      if (configuredAddress === undefined) delete process.env.NEANDER_EMAIL_INBOUND_ADDRESS;
+      else process.env.NEANDER_EMAIL_INBOUND_ADDRESS = configuredAddress;
     }
   });
 
-  await t.test('accepts recipient arrays and ignores malformed entries', async () => {
-  const [{ slug }] = await sql`select slug from companies where id=${companyId}`;
-  const [{ email }] = await sql`select email from users where id=${requesterId}`;
-  const response = await inboundRoute(new Request('http://localhost/api/mail/inbound', {
-    method: 'POST',
-    headers: { authorization: 'Bearer mail-array-test-token', 'content-type': 'application/json' },
-    body: JSON.stringify({ to: ['malformed', companyAddress(slug)], messageId: '<array-recipient@mail>', from: email, subject: 'Array recipient request', text: 'Please help', inReplyTo: '', references: '' }),
-  }));
-  assert.equal(response.status, 200, await response.clone().text());
-  assert.ok((await response.json()).ticketId);
-
-  const invalid = await inboundRoute(new Request('http://localhost/api/mail/inbound', {
-    method: 'POST',
-    headers: { authorization: 'Bearer mail-array-test-token', 'content-type': 'application/json' },
-    body: JSON.stringify({ to: ['malformed', 42], messageId: '<invalid-array@mail>', from: email, subject: 'Invalid recipient', text: 'Please help' }),
-  }));
-  assert.equal(invalid.status, 400);
+  await t.test('accepts the managed envelope and rejects malformed or cross-mailbox recipients', async (subtest) => {
+    subtest.after(() => { process.env.NEANDER_EMAIL_INBOUND_ADDRESS = 'relay@example.invalid'; });
+    process.env.NEANDER_EMAIL_INBOUND_ADDRESS = 'relay@example.invalid';
+    const [{ slug }] = await sql`select slug from companies where id=${companyId}`;
+    const [{ email }] = await sql`select email from users where id=${requesterId}`;
+    const valid = incoming({ to: ['relay+' + slug + '@example.invalid'], from: email, subject: 'Valid envelope' });
+    const invalid = incoming({ to: ['malformed', 'relay+' + slug + '@example.invalid'], from: email });
+    const foreign = incoming({ to: ['another-project@example.invalid'], from: email });
+    const result = await pollManagedInbox(inboxFixture([valid, invalid, foreign]));
+    assert.deepEqual(result, { processed: 1, duplicate: 0, rejected: 2, suppressed: 0 });
+    assert.ok((await sql`select ticket_id from mailbox_messages where message_id=${valid.message_id}`)[0]?.ticket_id);
+    await sql`delete from managed_mail_receipts where receipt_id in ${sql([valid.receipt_id, invalid.receipt_id, foreign.receipt_id])}`;
   });
 
   await t.test('does not email inactive requesters', async () => {
