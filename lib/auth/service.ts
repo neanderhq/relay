@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { authenticatePassword, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
+import { authenticatePassword, IdentityThrottled, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
 
@@ -11,6 +11,9 @@ const SESSION_DAYS = 14;
 const TOKEN_HOURS = 2;
 const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
+// Leave room in the database pool for other requests, even during legacy enrollment.
+const MAX_CONCURRENT_SIGN_INS = 4;
+const signingIn = new Set<string>();
 
 export async function createSession(userId: string) {
   const token = newOpaqueToken();
@@ -38,21 +41,43 @@ export async function revokeSession(token: string | undefined) {
 
 export async function signIn(email: string, password: string) {
   if (!password || password.length > 200) return null;
-  const identity = managedIdentity();
   const address = normalizedEmail(email);
-  return getDb().transaction(async (tx) => {
-    if (identity) await lockIdentity(tx, address);
-    const [user] = await tx.select().from(users).where(eq(users.email, address)).for('update');
-    if (!user?.active) return null;
-    const [membership] = await tx.select().from(memberships).where(and(eq(memberships.userId, user.id), eq(memberships.active, true)));
-    if (!membership) return null;
-    const credentials = await authenticatePassword(identity, user, password);
-    if (!credentials) return null;
-    if (credentials.managedIdentity !== user.managedIdentity) await tx.update(users).set(credentials).where(eq(users.id, user.id));
-    const token = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
-    return { token, user: safeUser(user, membership as { companyId: string; role: Role }) };
-  });
+  if (signingIn.has(address) || signingIn.size >= MAX_CONCURRENT_SIGN_INS) throw new IdentityThrottled();
+  signingIn.add(address);
+  try {
+    const identity = managedIdentity();
+    const db = getDb();
+    const [candidate] = await db.select({ user: users }).from(users)
+      .innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.active, true)))
+      .where(and(eq(users.email, address), eq(users.active, true))).limit(1);
+    if (!candidate) return null;
+    const original = candidate.user;
+    const enrolling = identity !== null && !original.managedIdentity;
+    const verified = enrolling ? null : await authenticatePassword(identity, original, password);
+    if (!enrolling && !verified) return null;
+
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '1s'`);
+      if (enrolling) await lockIdentity(tx, address);
+      const [user] = await tx.select().from(users).where(eq(users.id, original.id)).for('update');
+      if (!user?.active || user.email !== address || user.managedIdentity !== original.managedIdentity ||
+          user.passwordHash !== original.passwordHash || user.passwordChangedAt.getTime() !== original.passwordChangedAt.getTime()) return null;
+      const [membership] = await tx.select().from(memberships)
+        .where(and(eq(memberships.userId, user.id), eq(memberships.active, true))).limit(1).for('share');
+      if (!membership) return null;
+      const credentials = verified ?? await authenticatePassword(identity, user, password);
+      if (!credentials) return null;
+      if (enrolling) await tx.update(users).set(credentials).where(eq(users.id, user.id));
+      const token = newOpaqueToken();
+      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
+      return { token, user: safeUser(user, membership as { companyId: string; role: Role }) };
+    });
+  } catch (error) {
+    if ((error as { cause?: { code?: string } } | null)?.cause?.code === '55P03') throw new IdentityThrottled();
+    throw error;
+  } finally {
+    signingIn.delete(address);
+  }
 }
 
 export async function requestRecovery(email: string) {

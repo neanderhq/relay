@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 
-import { requireDatabaseUrl } from './integration-support.mjs';
+import { fixture, requireDatabaseUrl } from './integration-support.mjs';
 process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-characters';
 test('PostgreSQL identity schema is reachable for two-company fixtures', async () => {
   const databaseUrl = requireDatabaseUrl();
@@ -47,6 +47,60 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     assert.equal(await getSession(token, companyA.id), null);
     await sql`delete from companies where id in (${companyA.id}, ${companyB.id})`;
   } finally { await sql.end();  }
+});
+
+test('managed sign-in rejects overlapping attempts while other sessions remain available', async (t) => {
+  const { sql, companyId, requesterId, addUser } = await fixture(t);
+  const { getSql } = await import('../db/client.ts');
+  const { IdentityThrottled, managedIdentity } = await import('../lib/auth/managed-identity.ts');
+  const { createSession, getSession, signIn } = await import('../lib/auth/service.ts');
+  const account = await addUser('requester');
+  const unrelatedToken = await createSession(requesterId);
+  const providerEnv = {
+    NEANDER_AUTH_PROJECT_ID: 'demo-relay-sign-in', NEANDER_AUTH_TENANT_ID: 'fixture-tenant',
+    NEANDER_AUTH_API_KEY: 'fixture-key', NEANDER_AUTH_PROVIDERS: 'password',
+  };
+  const previous = Object.keys(providerEnv).map((key) => [key, process.env[key]]);
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, providerEnv);
+  const identity = managedIdentity();
+  const uid = 'fixture-account';
+  await sql`update users set managed_identity=${identity.realm + uid}, password_hash='managed' where id=${account.id}`;
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    assert.equal(++calls, 1);
+    started.resolve();
+    await release.promise;
+    return Response.json({ idToken: 'fixture-token' });
+  });
+  t.mock.method(identity.tenant, 'verifyIdToken', async () => ({ uid, email: account.email, firebase: { tenant: identity.tenantId } }));
+  t.mock.method(identity.tenant, 'getUser', async () => ({ email: account.email, metadata: {} }));
+
+  const password = 'Fictional Relay sign-in password';
+  const pending = signIn(account.email, password);
+  try {
+    await Promise.race([started.promise, pending.then(() => assert.fail('Expected managed password verification'))]);
+    const pool = getSql();
+    assert.equal(pool.idleCount, pool.totalCount);
+    const connect = t.mock.method(pool, 'connect');
+    await Promise.all([account.email, ` ${account.email.toUpperCase()} `].map((email) =>
+      assert.rejects(signIn(email, password), IdentityThrottled)));
+    assert.equal(connect.mock.callCount(), 0);
+    assert.equal((await getSession(unrelatedToken, companyId)).publicUser.id, requesterId);
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  const { token } = await pending;
+  assert.equal((await getSession(token, companyId)).publicUser.id, account.id);
 });
 
 after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end(); } });
