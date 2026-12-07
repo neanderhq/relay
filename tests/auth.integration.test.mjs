@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { after, test } from 'node:test';
 
 import { fixture, requireDatabaseUrl } from './integration-support.mjs';
@@ -49,12 +50,11 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
   } finally { await sql.end();  }
 });
 
-test('managed sign-in rejects overlapping attempts while other sessions remain available', async (t) => {
+test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
   const { sql, companyId, requesterId, addUser } = await fixture(t);
   const { getSql } = await import('../db/client.ts');
   const { IdentityThrottled, managedIdentity } = await import('../lib/auth/managed-identity.ts');
   const { createSession, getSession, signIn } = await import('../lib/auth/service.ts');
-  const account = await addUser('requester');
   const unrelatedToken = await createSession(requesterId);
   const providerEnv = {
     NEANDER_AUTH_PROJECT_ID: 'demo-relay-sign-in', NEANDER_AUTH_TENANT_ID: 'fixture-tenant',
@@ -69,38 +69,80 @@ test('managed sign-in rejects overlapping attempts while other sessions remain a
   });
   Object.assign(process.env, providerEnv);
   const identity = managedIdentity();
-  const uid = 'fixture-account';
-  await sql`update users set managed_identity=${identity.realm + uid}, password_hash='managed' where id=${account.id}`;
+  const attempts = [];
+  for (let index = 0; index < 5; index++) {
+    const account = await addUser('requester');
+    const uid = `fixture-${account.id}`;
+    await sql`update users set managed_identity=${identity.realm + uid}, password_hash='managed' where id=${account.id}`;
+    attempts.push({ account, uid, started: Promise.withResolvers(), release: Promise.withResolvers() });
+  }
+  const [current, changedPassword, inactiveAccount, inactiveMembership, next] = attempts;
 
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  let calls = 0;
+  const verification = new AsyncLocalStorage();
   t.mock.method(globalThis, 'fetch', async () => {
-    assert.equal(++calls, 1);
-    started.resolve();
-    await release.promise;
+    const attempt = verification.getStore();
+    assert.ok(attempt, 'Only admitted attempts should reach the identity provider');
+    attempt.started.resolve();
+    await attempt.release.promise;
     return Response.json({ idToken: 'fixture-token' });
   });
-  t.mock.method(identity.tenant, 'verifyIdToken', async () => ({ uid, email: account.email, firebase: { tenant: identity.tenantId } }));
-  t.mock.method(identity.tenant, 'getUser', async () => ({ email: account.email, metadata: {} }));
+  t.mock.method(identity.tenant, 'verifyIdToken', async () => {
+    const { account, uid } = verification.getStore();
+    return { uid, email: account.email, firebase: { tenant: identity.tenantId } };
+  });
+  t.mock.method(identity.tenant, 'getUser', async () => ({ email: verification.getStore().account.email, metadata: {} }));
 
   const password = 'Fictional Relay sign-in password';
-  const pending = signIn(account.email, password);
+  const pending = new Map();
+  const start = async (attempt) => {
+    const result = verification.run(attempt, () => signIn(attempt.account.email, password));
+    pending.set(attempt, result);
+    await Promise.race([attempt.started.promise, result.then(() => assert.fail('Expected managed password verification'))]);
+  };
+
   try {
-    await Promise.race([started.promise, pending.then(() => assert.fail('Expected managed password verification'))]);
+    await start(current);
     const pool = getSql();
     assert.equal(pool.idleCount, pool.totalCount);
     const connect = t.mock.method(pool, 'connect');
-    await Promise.all([account.email, ` ${account.email.toUpperCase()} `].map((email) =>
+    await Promise.all([current.account.email, ` ${current.account.email.toUpperCase()} `].map((email) =>
       assert.rejects(signIn(email, password), IdentityThrottled)));
     assert.equal(connect.mock.callCount(), 0);
+
+    for (const attempt of [changedPassword, inactiveAccount, inactiveMembership]) {
+      await start(attempt);
+    }
+    assert.equal(pool.idleCount, pool.totalCount);
+    const checkouts = connect.mock.callCount();
+    await assert.rejects(signIn(next.account.email, password), IdentityThrottled);
+    assert.equal(connect.mock.callCount(), checkouts);
     assert.equal((await getSession(unrelatedToken, companyId)).publicUser.id, requesterId);
+
+    current.release.resolve();
+    const currentSession = await pending.get(current);
+    assert.ok(currentSession);
+    assert.equal((await getSession(currentSession.token, companyId)).publicUser.id, current.account.id);
+
+    next.release.resolve();
+    await start(next);
+    const nextSession = await pending.get(next);
+    assert.ok(nextSession);
+    assert.equal((await getSession(nextSession.token, companyId)).publicUser.id, next.account.id);
+
+    await sql`update users set password_changed_at = password_changed_at + interval '1 second' where id = ${changedPassword.account.id}`;
+    await sql`update users set active = false where id = ${inactiveAccount.account.id}`;
+    await sql`update memberships set active = false where user_id = ${inactiveMembership.account.id} and company_id = ${companyId}`;
+    for (const attempt of [changedPassword, inactiveAccount, inactiveMembership]) {
+      attempt.release.resolve();
+      assert.equal(await pending.get(attempt), null);
+      assert.equal((await sql`select id from sessions where user_id = ${attempt.account.id}`).length, 0);
+    }
   } finally {
-    release.resolve();
-    await pending;
+    for (const attempt of attempts) {
+      attempt.release.resolve();
+    }
+    await Promise.allSettled(pending.values());
   }
-  const { token } = await pending;
-  assert.equal((await getSession(token, companyId)).publicUser.id, account.id);
 });
 
 after(async () => { if (process.env.DATABASE_URL) { const { getSql } = await import('../db/client.ts'); await getSql().end(); } });
