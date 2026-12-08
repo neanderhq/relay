@@ -4,6 +4,7 @@ import { getAuth, type UserRecord } from 'firebase-admin/auth';
 import { sql } from 'drizzle-orm';
 import type { getDb } from '../../db/client.ts';
 import { assertPassword, hashPassword, verifyPassword } from './crypto.ts';
+import { createTenantPasswordUser, TenantEnrollmentError } from './tenant-password-user.ts';
 
 export class IdentityUnavailable extends Error {
   constructor() { super('Relay sign-in is temporarily unavailable. Try again shortly.'); }
@@ -42,12 +43,15 @@ export function managedIdentity() {
 
   // An app's ADC identity can belong to a different Google project.
   const name = 'relay-identity:' + projectId;
+  const credential = applicationDefault();
   const app = getApps().find((instance) => instance.name === name) ??
-    initializeApp({ projectId, credential: applicationDefault() }, name);
+    initializeApp({ projectId, credential }, name);
   return {
     tenant: getAuth(app).tenantManager().authForTenant(tenantId),
     realm: projectId + '/' + tenantId + '/',
     tenantId, apiKey,
+    emulator: Boolean(emulator),
+    getAccessToken: async () => (await credential.getAccessToken()).access_token,
     endpoint: emulator ? 'http://' + emulator + '/identitytoolkit.googleapis.com' : 'https://identitytoolkit.googleapis.com',
   };
 }
@@ -111,8 +115,22 @@ async function matchesPassword(identity: NonNullable<Runtime>, email: string, pa
 }
 
 async function createNativeUser(identity: NonNullable<Runtime>, account: Account, uid: string, password: string) {
+  const user = { uid, email: account.email, password, displayName: account.name };
+  if (!identity.emulator) {
+    try {
+      await createTenantPasswordUser(user, identity.getAccessToken);
+    } catch (error) {
+      if (!(error instanceof TenantEnrollmentError)) throw new IdentityUnavailable();
+      // An import can succeed before its response is lost. Confirm it by
+      // email before the caller checks the expected UID and password.
+    }
+    const enrolled = await findNativeUser(identity, account.email);
+    if (!enrolled) throw new IdentityUnavailable();
+    return enrolled;
+  }
+
   try {
-    return await identity.tenant.createUser({ uid, email: account.email, password, displayName: account.name });
+    return await identity.tenant.createUser(user);
   } catch (error) {
     if (['auth/email-already-exists', 'auth/uid-already-exists'].includes(providerCode(error) ?? '')) {
       const existing = await findNativeUser(identity, account.email);
