@@ -27,7 +27,7 @@
     "@aws-sdk/client-scheduler": "3.1175.0",
     "@aws-sdk/credential-provider-node": "3.972.99",
     "@smithy/core": "3.41.1",
-    "@smithy/signature-v4": "5.7.5",
+    "@smithy/signature-v4": "5.7.6",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "drizzle-orm": "0.45.4",
