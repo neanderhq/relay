@@ -112,7 +112,7 @@ export default function ChangesPage() {
         </form>
       </section>
 
-      <details>
+      <details className="ticketPanel">
         <summary>Create a reusable template</summary>
         <form action={createTemplate}>
           <label>Template name <input name="name" required /></label>

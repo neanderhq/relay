@@ -16,9 +16,9 @@ export default function ForgotPasswordPage() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to request a password reset'); }
     finally { setSubmitting(false); }
   }
-  return <main><h1>Forgot your password?</h1>{sent ? <p role="status">If that address belongs to an active Relay account, a reset link will be sent.</p> : <form onSubmit={submit}>
+  return <main className="authPage"><section className="authCard"><h1>Forgot your password?</h1>{sent ? <p role="status" className="authIntro">If that address belongs to an active Relay account, a reset link will be sent.</p> : <form className="authForm" onSubmit={submit}>
     <label>Email <input name="email" type="email" autoComplete="email" required /></label>
     <button type="submit" disabled={submitting}>{submitting ? 'Sending…' : 'Send reset link'}</button>
-    {error && <p role="alert">{error}</p>}
-  </form>}</main>;
+    {error && <p role="alert" className="authError">{error}</p>}
+  </form>}</section></main>;
 }
