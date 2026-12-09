@@ -4,6 +4,7 @@ import { getAuth, type UserRecord } from 'firebase-admin/auth';
 import { sql } from 'drizzle-orm';
 import type { getDb } from '../../db/client.ts';
 import { assertPassword, hashPassword, verifyPassword } from './crypto.ts';
+import { importTenantPasswordUser, TenantPasswordEnrollmentError } from './tenant-password-enrollment.ts';
 
 export class IdentityUnavailable extends Error {
   constructor() { super('Relay sign-in is temporarily unavailable. Try again shortly.'); }
@@ -47,7 +48,7 @@ export function managedIdentity() {
   return {
     tenant: getAuth(app).tenantManager().authForTenant(tenantId),
     realm: projectId + '/' + tenantId + '/',
-    tenantId, apiKey,
+    projectId, tenantId, apiKey, emulator,
     endpoint: emulator ? 'http://' + emulator + '/identitytoolkit.googleapis.com' : 'https://identitytoolkit.googleapis.com',
   };
 }
@@ -110,14 +111,18 @@ async function matchesPassword(identity: NonNullable<Runtime>, email: string, pa
   }
 }
 
-async function createNativeUser(identity: NonNullable<Runtime>, account: Account, uid: string, password: string) {
+async function createNativeUser(identity: NonNullable<Runtime>, account: Account, uid: string, password: string): Promise<{uid: string; disabled?: boolean}> {
+  const user = { uid, email: account.email, password, displayName: account.name };
   try {
-    return await identity.tenant.createUser({ uid, email: account.email, password, displayName: account.name });
+    if (identity.emulator) return await identity.tenant.createUser(user);
+    await importTenantPasswordUser(identity, user, async () => (await applicationDefault().getAccessToken()).access_token);
+    return { uid };
   } catch (error) {
-    if (['auth/email-already-exists', 'auth/uid-already-exists'].includes(providerCode(error) ?? '')) {
+    const duplicate = ['auth/email-already-exists', 'auth/uid-already-exists'].includes(providerCode(error) ?? '');
+    if (error instanceof TenantPasswordEnrollmentError || duplicate) {
       const existing = await findNativeUser(identity, account.email);
-      if (!existing || existing.uid !== uid) throw new IdentityMismatch();
-      return existing;
+      if (existing?.uid === uid) return existing;
+      if (existing || duplicate) throw new IdentityMismatch();
     }
     throw new IdentityUnavailable();
   }
