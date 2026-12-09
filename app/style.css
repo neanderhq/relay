@@ -67,3 +67,16 @@ a:focus-visible, button:focus-visible {
   outline: 2px solid #226d52;
   outline-offset: 3px;
 }
+.moduleTop span { font-size: .75rem; }
+.ticketPanel input[type="checkbox"], .ticketPanel input[type="radio"] { display: inline-block; width: auto; margin: 0 .5rem 0 0; vertical-align: middle; }
+.rowSelect { position: relative; display: inline-flex; flex: 0 0 auto; margin-top: .3rem; }
+.ticketList li > .rowSelect > input[type="checkbox"] { width: 1rem; height: 1rem; margin: 0; accent-color: #226d52; }
+/* Phones: keep every control tappable across 44px without enlarging what people see. */
+@media (max-width: 520px) {
+  a:not(p a), p > a:only-child, button, summary, .rowSelect { position: relative; }
+  a:not(p a)::before, p > a:only-child::before, button::before, summary::before, .rowSelect::before { content: ""; position: absolute; inset: min(0px, calc((100% - 44px) / 2)); }
+  .ticketList li a { display: inline-block; }
+  .ticketPanel li > a:only-child { display: inline-flex; align-items: center; min-height: 44px; }
+  input:not([type="checkbox"]):not([type="radio"]), select { min-height: 44px; }
+  label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { display: flex; align-items: center; min-height: 44px; }
+}
