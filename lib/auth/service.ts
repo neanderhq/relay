@@ -14,6 +14,11 @@ const normalizedEmail = (email: string) => email.trim().toLowerCase();
 // Leave room in the database pool for other requests, even during legacy enrollment.
 const MAX_CONCURRENT_SIGN_INS = 4;
 const signingIn = new Set<string>();
+const breakGlassRequests = (userId: string) =>
+  and(eq(peopleAudit.targetUserId, userId), eq(peopleAudit.action, 'recovery.break_glass_requested'));
+const breakGlassHistory = {
+  ids: sql<string>`coalesce(string_agg(${peopleAudit.id}::text, ',' order by ${peopleAudit.id}), '')`,
+};
 
 export async function createSession(userId: string) {
   const token = newOpaqueToken();
@@ -52,6 +57,8 @@ export async function signIn(email: string, password: string) {
       .where(and(eq(users.email, address), eq(users.active, true))).limit(1);
     if (!candidate) return null;
     const original = candidate.user;
+    const [revocations] = await db.select(breakGlassHistory).from(peopleAudit)
+      .where(breakGlassRequests(original.id));
     const enrolling = identity !== null && !original.managedIdentity;
     const verified = enrolling ? null : await authenticatePassword(identity, original, password);
     if (!enrolling && !verified) return null;
@@ -62,6 +69,10 @@ export async function signIn(email: string, password: string) {
       const [user] = await tx.select().from(users).where(eq(users.id, original.id)).for('update');
       if (!user?.active || user.email !== address || user.managedIdentity !== original.managedIdentity ||
           user.passwordHash !== original.passwordHash || user.passwordChangedAt.getTime() !== original.passwordChangedAt.getTime()) return null;
+      // Read the revocation history after acquiring the user lock.
+      const [currentRevocations] = await tx.select(breakGlassHistory).from(peopleAudit)
+        .where(breakGlassRequests(user.id));
+      if (currentRevocations.ids !== revocations.ids) return null;
       const [membership] = await tx.select().from(memberships)
         .where(and(eq(memberships.userId, user.id), eq(memberships.active, true))).limit(1).for('share');
       if (!membership) return null;
@@ -112,6 +123,10 @@ export async function requestBreakGlassRecovery(companyId: string) {
     if (!owner) return false;
     const now = new Date();
     await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, owner.userId), isNull(recoveryTokens.usedAt)));
+    // Keep the same lock order as password reset, which locks the recovery token first.
+    const [lockedOwner] = await tx.select({ id: users.id }).from(users)
+      .where(eq(users.id, owner.userId)).for('no key update');
+    if (!lockedOwner) return false;
     const token = newOpaqueToken();
     const [recovery] = await tx.insert(recoveryTokens).values({ userId: owner.userId, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) }).returning();
     await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, owner.userId), isNull(sessions.revokedAt)));

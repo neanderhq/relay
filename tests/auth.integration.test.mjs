@@ -54,7 +54,7 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   const { sql, companyId, requesterId, addUser } = await fixture(t);
   const { getSql } = await import('../db/client.ts');
   const { IdentityThrottled, managedIdentity } = await import('../lib/auth/managed-identity.ts');
-  const { createSession, getSession, signIn } = await import('../lib/auth/service.ts');
+  const { createSession, getSession, requestBreakGlassRecovery, signIn } = await import('../lib/auth/service.ts');
   const unrelatedToken = await createSession(requesterId);
   const providerEnv = {
     NEANDER_AUTH_PROJECT_ID: 'demo-relay-sign-in', NEANDER_AUTH_TENANT_ID: 'fixture-tenant',
@@ -70,13 +70,13 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   Object.assign(process.env, providerEnv);
   const identity = managedIdentity();
   const attempts = [];
-  for (let index = 0; index < 5; index++) {
+  for (let index = 0; index < 6; index++) {
     const account = await addUser('requester');
     const uid = `fixture-${account.id}`;
     await sql`update users set managed_identity=${identity.realm + uid}, password_hash='managed' where id=${account.id}`;
     attempts.push({ account, uid, started: Promise.withResolvers(), release: Promise.withResolvers() });
   }
-  const [current, changedPassword, inactiveAccount, inactiveMembership, next] = attempts;
+  const [current, changedPassword, inactiveAccount, inactiveMembership, next, owner] = attempts;
 
   const verification = new AsyncLocalStorage();
   t.mock.method(globalThis, 'fetch', async () => {
@@ -90,7 +90,11 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     const { account, uid } = verification.getStore();
     return { uid, email: account.email, firebase: { tenant: identity.tenantId } };
   });
-  t.mock.method(identity.tenant, 'getUser', async () => ({ email: verification.getStore().account.email, metadata: {} }));
+  t.mock.method(identity.tenant, 'getUser', async (uid) => {
+    const attempt = attempts.find((entry) => entry.uid === uid);
+    assert.ok(attempt, 'Expected a fixture UID');
+    return { email: attempt.account.email, metadata: {} };
+  });
 
   const password = 'Fictional Relay sign-in password';
   const pending = new Map();
@@ -124,6 +128,15 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     assert.equal((await getSession(currentSession.token, companyId)).publicUser.id, current.account.id);
 
     next.release.resolve();
+    await sql.begin(async (tx) => {
+      await tx`set local idle_in_transaction_session_timeout = '15s'`;
+      await tx`select id from users where id = ${next.account.id} for update`;
+      await assert.rejects(
+        verification.run(next, () => signIn(next.account.email, password)),
+        IdentityThrottled,
+      );
+    });
+    assert.equal((await sql`select id from sessions where user_id = ${next.account.id}`).length, 0);
     await start(next);
     const nextSession = await pending.get(next);
     assert.ok(nextSession);
@@ -137,6 +150,18 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       assert.equal(await pending.get(attempt), null);
       assert.equal((await sql`select id from sessions where user_id = ${attempt.account.id}`).length, 0);
     }
+
+    await sql`update companies set owner_email = ${owner.account.email} where id = ${companyId}`;
+    const ownerToken = await createSession(owner.account.id);
+    assert.equal((await getSession(ownerToken, companyId)).publicUser.id, owner.account.id);
+    await start(owner);
+    assert.equal(await requestBreakGlassRecovery(companyId), true);
+    assert.equal(await getSession(ownerToken, companyId), null);
+    owner.release.resolve();
+    assert.equal(await pending.get(owner), null);
+    const ownerSessions = await sql`select revoked_at from sessions where user_id = ${owner.account.id}`;
+    assert.equal(ownerSessions.length, 1);
+    assert.ok(ownerSessions[0].revoked_at);
   } finally {
     for (const attempt of attempts) {
       attempt.release.resolve();
