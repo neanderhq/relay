@@ -17,10 +17,10 @@ function ResetForm() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to reset password'); }
     finally { setSubmitting(false); }
   }
-  return <main><h1>Reset your password</h1>{token ? <form onSubmit={submit}>
+  return <main className="authPage"><section className="authCard"><h1>Reset your password</h1>{token ? <form className="authForm" onSubmit={submit}>
     <label>New password <input name="password" type="password" autoComplete="new-password" minLength={12} required /></label>
     <button type="submit" disabled={submitting}>{submitting ? 'Saving…' : 'Reset password'}</button>
-    {error && <p role="alert">{error}</p>}
-  </form> : <p role="alert">This reset link is missing its token.</p>}</main>;
+    {error && <p role="alert" className="authError">{error}</p>}
+  </form> : <p role="alert" className="authError">This reset link is missing its token.</p>}</section></main>;
 }
-export default function ResetPage() { return <Suspense fallback={<main><h1>Reset your password</h1><p>Loading reset link…</p></main>}><ResetForm /></Suspense>; }
+export default function ResetPage() { return <Suspense fallback={<main className="authPage"><section className="authCard"><h1>Reset your password</h1><p>Loading reset link…</p></section></main>}><ResetForm /></Suspense>; }
