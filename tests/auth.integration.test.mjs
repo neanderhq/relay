@@ -53,6 +53,7 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
   const { sql, companyId, requesterId, addUser } = await fixture(t);
   const { getSql } = await import('../db/client.ts');
+  const { hashPassword } = await import('../lib/auth/crypto.ts');
   const { IdentityThrottled, managedIdentity } = await import('../lib/auth/managed-identity.ts');
   const { createSession, getSession, requestBreakGlassRecovery, signIn } = await import('../lib/auth/service.ts');
   const unrelatedToken = await createSession(requesterId);
@@ -69,14 +70,24 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   });
   Object.assign(process.env, providerEnv);
   const identity = managedIdentity();
+  const password = 'Fictional Relay sign-in password';
   const attempts = [];
-  for (let index = 0; index < 6; index++) {
+  for (let index = 0; index < 7; index++) {
     const account = await addUser('requester');
     const uid = `fixture-${account.id}`;
     await sql`update users set managed_identity=${identity.realm + uid}, password_hash='managed' where id=${account.id}`;
     attempts.push({ account, uid, started: Promise.withResolvers(), release: Promise.withResolvers() });
   }
-  const [current, changedPassword, inactiveAccount, inactiveMembership, next, owner] = attempts;
+  const [current, changedPassword, inactiveAccount, inactiveMembership, next, owner, initialReadOwner] = attempts;
+  const legacyAccount = await addUser('requester');
+  const legacy = {
+    account: legacyAccount,
+    uid: `fixture-${legacyAccount.id}`,
+    started: Promise.withResolvers(),
+    release: Promise.withResolvers(),
+  };
+  await sql`update users set managed_identity = null, password_hash = ${await hashPassword(password)} where id = ${legacyAccount.id}`;
+  attempts.push(legacy);
 
   const verification = new AsyncLocalStorage();
   t.mock.method(globalThis, 'fetch', async () => {
@@ -95,13 +106,22 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     assert.ok(attempt, 'Expected a fixture UID');
     return { email: attempt.account.email, metadata: {} };
   });
+  t.mock.method(identity.tenant, 'getUserByEmail', async (email) => {
+    assert.equal(email, legacyAccount.email);
+    throw Object.assign(new Error('Fixture provider user not found'), { code: 'auth/user-not-found' });
+  });
+  t.mock.method(identity.tenant, 'createUser', async ({ email }) => {
+    assert.equal(email, legacyAccount.email);
+    legacy.started.resolve();
+    await legacy.release.promise;
+    return { uid: legacy.uid, email, metadata: {} };
+  });
 
-  const password = 'Fictional Relay sign-in password';
   const pending = new Map();
   const start = async (attempt) => {
     const result = verification.run(attempt, () => signIn(attempt.account.email, password));
     pending.set(attempt, result);
-    await Promise.race([attempt.started.promise, result.then(() => assert.fail('Expected managed password verification'))]);
+    await Promise.race([attempt.started.promise, result.then(() => assert.fail('Expected sign-in to reach the identity provider'))]);
   };
 
   try {
@@ -162,6 +182,48 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     const ownerSessions = await sql`select revoked_at from sessions where user_id = ${owner.account.id}`;
     assert.equal(ownerSessions.length, 1);
     assert.ok(ownerSessions[0].revoked_at);
+
+    await sql`update companies set owner_email = ${initialReadOwner.account.email} where id = ${companyId}`;
+    const baselineRead = Promise.withResolvers();
+    const releaseBaseline = Promise.withResolvers();
+    const query = pool.query.bind(pool);
+    let capturedBaseline = false;
+    const baselineQuery = t.mock.method(pool, 'query', (...args) => {
+      if (capturedBaseline || verification.getStore() !== initialReadOwner) return query(...args);
+      capturedBaseline = true;
+      const [statement] = args;
+      assert.match(typeof statement === 'string' ? statement : statement.text, /"people_audit"/);
+      // Keep the initial read pending for sign-in while recovery commits on another connection.
+      return query(...args).then(async (rows) => {
+        baselineRead.resolve();
+        await releaseBaseline.promise;
+        return rows;
+      });
+    });
+    try {
+      const result = verification.run(initialReadOwner, () => signIn(initialReadOwner.account.email, password));
+      pending.set(initialReadOwner, result);
+      await Promise.race([baselineRead.promise, result.then(() => assert.fail('Expected the account and recovery history read'))]);
+      assert.equal(await requestBreakGlassRecovery(companyId), true);
+      releaseBaseline.resolve();
+      await Promise.race([initialReadOwner.started.promise, result.then(() => assert.fail('Expected managed password verification'))]);
+      initialReadOwner.release.resolve();
+      assert.equal(await result, null);
+      assert.equal((await sql`select id from sessions where user_id = ${initialReadOwner.account.id}`).length, 0);
+    } finally {
+      releaseBaseline.resolve();
+      baselineQuery.mock.restore();
+    }
+
+    await start(legacy);
+    assert.equal(pool.totalCount - pool.idleCount, 1);
+    assert.equal((await getSession(unrelatedToken, companyId)).publicUser.id, requesterId);
+    legacy.release.resolve();
+    const enrolled = await pending.get(legacy);
+    assert.ok(enrolled);
+    const [linked] = await sql`select managed_identity from users where id = ${legacyAccount.id}`;
+    assert.equal(linked.managed_identity, identity.realm + legacy.uid);
+    assert.equal((await getSession(enrolled.token, companyId)).publicUser.id, legacyAccount.id);
   } finally {
     for (const attempt of attempts) {
       attempt.release.resolve();

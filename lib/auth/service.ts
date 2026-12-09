@@ -14,7 +14,7 @@ const normalizedEmail = (email: string) => email.trim().toLowerCase();
 // Leave room in the database pool for other requests, even during legacy enrollment.
 const MAX_CONCURRENT_SIGN_INS = 4;
 const signingIn = new Set<string>();
-const breakGlassRequests = (userId: string) =>
+const breakGlassRequests = (userId: string | typeof users.id) =>
   and(eq(peopleAudit.targetUserId, userId), eq(peopleAudit.action, 'recovery.break_glass_requested'));
 const breakGlassHistory = {
   ids: sql<string>`coalesce(string_agg(${peopleAudit.id}::text, ',' order by ${peopleAudit.id}), '')`,
@@ -52,13 +52,16 @@ export async function signIn(email: string, password: string) {
   try {
     const identity = managedIdentity();
     const db = getDb();
-    const [candidate] = await db.select({ user: users }).from(users)
+    // Capture the account and its recovery history in the same statement snapshot.
+    const [candidate] = await db.select({
+      user: users,
+      revocationIds: sql<string>`(${db.select(breakGlassHistory).from(peopleAudit)
+        .where(breakGlassRequests(users.id))})`,
+    }).from(users)
       .innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.active, true)))
       .where(and(eq(users.email, address), eq(users.active, true))).limit(1);
     if (!candidate) return null;
     const original = candidate.user;
-    const [revocations] = await db.select(breakGlassHistory).from(peopleAudit)
-      .where(breakGlassRequests(original.id));
     const enrolling = identity !== null && !original.managedIdentity;
     const verified = enrolling ? null : await authenticatePassword(identity, original, password);
     if (!enrolling && !verified) return null;
@@ -72,7 +75,7 @@ export async function signIn(email: string, password: string) {
       // Read the revocation history after acquiring the user lock.
       const [currentRevocations] = await tx.select(breakGlassHistory).from(peopleAudit)
         .where(breakGlassRequests(user.id));
-      if (currentRevocations.ids !== revocations.ids) return null;
+      if (currentRevocations.ids !== candidate.revocationIds) return null;
       const [membership] = await tx.select().from(memberships)
         .where(and(eq(memberships.userId, user.id), eq(memberships.active, true))).limit(1).for('share');
       if (!membership) return null;
