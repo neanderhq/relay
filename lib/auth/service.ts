@@ -27,8 +27,8 @@ const sessionRevocationHistory = {
 };
 
 async function admitLegacyPasswordCheck(address: string) {
-  if (checkingLegacyPassword.has(address) || waitingLegacyPassword.has(address)) throw new IdentityThrottled();
-  if (checkingLegacyPassword.size < MAX_LEGACY_PASSWORD_CHECKS) {
+  if (waitingLegacyPassword.has(address)) throw new IdentityThrottled();
+  if (!checkingLegacyPassword.has(address) && checkingLegacyPassword.size < MAX_LEGACY_PASSWORD_CHECKS) {
     checkingLegacyPassword.add(address);
     return;
   }
@@ -49,9 +49,9 @@ async function admitLegacyPasswordCheck(address: string) {
 
 function releaseLegacyPasswordCheck(address: string) {
   checkingLegacyPassword.delete(address);
-  const next = waitingLegacyPassword.entries().next();
-  if (next.done) return;
-  const [waitingAddress, resume] = next.value;
+  const next = [...waitingLegacyPassword].find(([waiter]) => !checkingLegacyPassword.has(waiter));
+  if (!next) return;
+  const [waitingAddress, resume] = next;
   waitingLegacyPassword.delete(waitingAddress);
   resume();
 }

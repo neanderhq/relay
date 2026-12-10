@@ -197,11 +197,12 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   assert.equal((await requestPeople('relay_session='+migratedToken)).status,403);
 });
 
-test('a legacy sign-in can wait briefly for an unrelated password check to finish', async (t) => {
+test('legacy sign-ins can wait briefly for same-account and unrelated password checks', async (t) => {
   const { sql, addUser } = await fixture(t);
   const { hashPassword } = await import('../lib/auth/crypto.ts');
-  const { managedIdentity, IdentityThrottled } = await import('../lib/auth/managed-identity.ts');
+  const { managedIdentity } = await import('../lib/auth/managed-identity.ts');
   const { signIn } = await import('../lib/auth/service.ts');
+  const { POST: signInRoute } = await import('../app/api/auth/sign-in/route.ts');
   assert.equal(managedIdentity(), null);
   const password = 'Correct isolated Relay sign-in';
   const incorrect = 'Incorrect isolated Relay sign-in';
@@ -224,10 +225,15 @@ test('a legacy sign-in can wait briefly for an unrelated password check to finis
       checking.promise,
       delay(1000, undefined, { ref: false }).then(() => assert.fail('Two independent checks did not start')),
     ]);
-    await assert.rejects(signIn(first.email, incorrect), IdentityThrottled);
+    const retry = signInRoute(new Request('http://localhost:3000/api/auth/sign-in', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: first.email, password }),
+    }));
     const outcome = Promise.allSettled([signIn(waiting.email, password)]);
     await delay(25);
     callbacks.shift()(null, Buffer.alloc(64));
+    const response = await retry;
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.has('set-cookie'));
     const [result] = await outcome;
     assert.equal(result.status, 'fulfilled', result.reason?.message);
     assert.equal(result.value?.user.id, waiting.id);
