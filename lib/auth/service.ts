@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { authenticatePassword, IdentityThrottled, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
+import { authenticatePassword, IdentityThrottled, IdentityUnavailable, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
 
@@ -83,9 +83,13 @@ export async function signIn(email: string, password: string) {
       const authentication = verified ?? await authenticatePassword(identity, user, password);
       if (!authentication) return null;
       const { credentials, providerAuthenticatedAt } = authentication;
+      const createdAt = new Date();
+      if (providerAuthenticatedAt && !await linkedSessionIsCurrent(
+        { ...user, managedIdentity: credentials.managedIdentity }, createdAt, providerAuthenticatedAt,
+      )) throw new IdentityUnavailable();
       if (enrolling) await tx.update(users).set(credentials).where(eq(users.id, user.id));
       const token = newOpaqueToken();
-      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
+      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt, expiresAt: expiry(SESSION_DAYS * 24) });
       return { token, user: safeUser(user, membership as { companyId: string; role: Role }) };
     });
   } catch (error) {

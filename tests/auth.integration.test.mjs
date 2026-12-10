@@ -112,10 +112,11 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
     if(password!==providerPassword)return Response.json({error:{message:'INVALID_PASSWORD'}},{status:400});
     return Response.json({idToken:password===originalPassword?'older-fixture-token':'current-fixture-token'});
   });
+  let freshAuthTime=oldAuthTime;
   t.mock.method(identity.tenant,'verifyIdToken',async idToken=>{
     const older=idToken==='older-fixture-token';
     if(older){verified.resolve();await release.promise;}
-    return {uid,email:account.email,auth_time:older?oldAuthTime:oldAuthTime+1,firebase:{tenant:identity.tenantId}};
+    return {uid,email:account.email,auth_time:older?oldAuthTime:freshAuthTime,firebase:{tenant:identity.tenantId}};
   });
   t.mock.method(identity.tenant,'getUserByEmail',async ()=>providerUser());
   t.mock.method(identity.tenant,'getUser',async ()=>providerUser());
@@ -148,16 +149,20 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
     release.resolve();
   }
   const previousLogin = await earlier;
-  assert.equal(previousLogin.status,200);
-  const cookie = previousLogin.headers.get('set-cookie').split(';')[0];
-  const requestPeople = session=>people(new Request(`http://localhost:3000/api/people?companyId=${companyId}`,{headers:{cookie:session}}));
-  assert.equal((await requestPeople(cookie)).status,403);
-  const [lease] = await sql`select provider_authenticated_at,created_at from sessions where user_id=${account.id}`;
-  assert.equal(lease.provider_authenticated_at.getTime(),oldAuthTime*1000);
-  assert.ok(lease.created_at>lease.provider_authenticated_at);
+  assert.equal(previousLogin.status,503);
+  assert.equal(previousLogin.headers.get('set-cookie'),null);
+  const sameSecond = await login(replacement);
+  assert.equal(sameSecond.status,503);
+  assert.equal(sameSecond.headers.get('set-cookie'),null);
+  assert.equal((await sql`select id from sessions where user_id=${account.id}`).length,0);
+  freshAuthTime=oldAuthTime+1;
   const freshLogin = await login(replacement);
   assert.equal(freshLogin.status,200);
+  const requestPeople = session=>people(new Request(`http://localhost:3000/api/people?companyId=${companyId}`,{headers:{cookie:session}}));
   assert.equal((await requestPeople(freshLogin.headers.get('set-cookie').split(';')[0])).status,200);
+  const [lease] = await sql`select provider_authenticated_at,created_at from sessions where user_id=${account.id}`;
+  assert.equal(lease.provider_authenticated_at.getTime(),freshAuthTime*1000);
+  assert.ok(lease.created_at>lease.provider_authenticated_at);
 });
 
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
