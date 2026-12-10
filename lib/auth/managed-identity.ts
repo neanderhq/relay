@@ -186,7 +186,8 @@ export async function linkedSessionIsCurrent(account: Account, createdAt: Date, 
   if (user.disabled || user.email?.toLowerCase() !== account.email) return false;
   const nativeCreated = Date.parse(user.metadata.creationTime ?? '') || 0;
   const revokedAfter = Date.parse(user.tokensValidAfterTime ?? '') || 0;
-  if (providerAuthenticatedAt) return revokedAfter <= providerAuthenticatedAt.getTime();
+  // Provider authentication and revocation share a seconds-resolution clock.
+  if (providerAuthenticatedAt) return revokedAfter < providerAuthenticatedAt.getTime();
   // A legacy Relay cookie predates native enrollment. Enrollment itself does not revoke it.
   return revokedAfter <= Math.max(nativeCreated, createdAt.getTime());
 }

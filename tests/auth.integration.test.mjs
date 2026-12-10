@@ -115,12 +115,12 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   t.mock.method(identity.tenant,'verifyIdToken',async idToken=>{
     const older=idToken==='older-fixture-token';
     if(older){verified.resolve();await release.promise;}
-    return {uid,email:account.email,auth_time:older?oldAuthTime:Math.floor(Date.now()/1000),firebase:{tenant:identity.tenantId}};
+    return {uid,email:account.email,auth_time:older?oldAuthTime:oldAuthTime+1,firebase:{tenant:identity.tenantId}};
   });
   t.mock.method(identity.tenant,'getUserByEmail',async ()=>providerUser());
   t.mock.method(identity.tenant,'getUser',async ()=>providerUser());
   t.mock.method(identity.tenant,'updateUser',async (_uid,input)=>{providerPassword=input.password;return providerUser();});
-  t.mock.method(identity.tenant,'revokeRefreshTokens',async ()=>{revokedAt=Math.floor(Date.now()/1000);});
+  t.mock.method(identity.tenant,'revokeRefreshTokens',async ()=>{revokedAt=oldAuthTime;});
   const post = (path,body)=>new Request('http://localhost:3000/api/auth/'+path,{
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
   });
@@ -141,7 +141,7 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
       await sql.unsafe('DROP TRIGGER relay_fixture_reject_recovery ON recovery_tokens; DROP FUNCTION relay_fixture_reject_recovery();');
     }
     assert.equal(providerPassword,replacement);
-    assert.ok(revokedAt>oldAuthTime);
+    assert.equal(revokedAt,oldAuthTime);
     const [local] = await sql`select u.password_changed_at,r.used_at from users u join recovery_tokens r on r.user_id=u.id where u.id=${account.id}`;
     assert.deepEqual(local,{password_changed_at:original.password_changed_at,used_at:null});
   } finally {
