@@ -169,7 +169,8 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   const freshLogin = await login(replacement);
   assert.equal(freshLogin.status,200);
   const requestPeople = session=>people(new Request(`http://localhost:3000/api/people?companyId=${companyId}`,{headers:{cookie:session}}));
-  assert.equal((await requestPeople(freshLogin.headers.get('set-cookie').split(';')[0])).status,200);
+  const freshCookie=freshLogin.headers.get('set-cookie').split(';')[0];
+  assert.equal((await requestPeople(freshCookie)).status,200);
   const [lease] = await sql`select provider_authenticated_at,created_at from sessions where user_id=${account.id}`;
   assert.equal(lease.provider_authenticated_at.getTime(),freshAuthTime*1000);
   assert.ok(lease.created_at>lease.provider_authenticated_at);
@@ -179,6 +180,12 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
     headers:{cookie:accepted.headers.get('set-cookie').split(';')[0]},
   }))).status,200);
   assert.ok((await sql`select used_at from invitations where id=${invitation.id}`)[0].used_at);
+  revokedAt=freshAuthTime;
+  const [stillActive]=await sql`select revoked_at,expires_at from sessions
+    where user_id=${account.id} and token_hash=${tokenDigest(freshCookie.slice('relay_session='.length))}`;
+  assert.equal(stillActive.revoked_at,null);
+  assert.ok(stillActive.expires_at>new Date());
+  assert.equal((await requestPeople(freshCookie)).status,403);
 });
 
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
