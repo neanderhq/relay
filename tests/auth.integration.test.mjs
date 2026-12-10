@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHmac } from 'node:crypto';
 import { after, test } from 'node:test';
 
 import { fixture, requireDatabaseUrl } from './integration-support.mjs';
@@ -53,13 +54,15 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
   const { sql, companyId, requesterId, addUser } = await fixture(t);
   const { getSql } = await import('../db/client.ts');
-  const { hashPassword } = await import('../lib/auth/crypto.ts');
+  const { hashPassword, tokenDigest } = await import('../lib/auth/crypto.ts');
   const { IdentityThrottled, managedIdentity } = await import('../lib/auth/managed-identity.ts');
-  const { createSession, getSession, requestBreakGlassRecovery, signIn } = await import('../lib/auth/service.ts');
+  const { createSession, getSession, requestBreakGlassRecovery, requestRecovery, signIn } = await import('../lib/auth/service.ts');
   const unrelatedToken = await createSession(requesterId);
   const providerEnv = {
     NEANDER_AUTH_PROJECT_ID: 'demo-relay-sign-in', NEANDER_AUTH_TENANT_ID: 'fixture-tenant',
     NEANDER_AUTH_API_KEY: 'fixture-key', NEANDER_AUTH_PROVIDERS: 'password',
+    FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099',
+    RELAY_RECOVERY_SECRET: 'isolated-relay-recovery-fixture-32-characters',
   };
   const previous = Object.keys(providerEnv).map((key) => [key, process.env[key]]);
   t.after(() => {
@@ -82,7 +85,8 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   const legacyAccount = await addUser('requester');
   const legacy = {
     account: legacyAccount,
-    uid: `fixture-${legacyAccount.id}`,
+    uid: 'relay-' + createHmac('sha256', process.env.RELAY_QUEUE_SECRET)
+      .update('relay:identity:' + legacyAccount.email).digest('hex'),
     started: Promise.withResolvers(),
     release: Promise.withResolvers(),
   };
@@ -163,12 +167,24 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     assert.equal((await getSession(nextSession.token, companyId)).publicUser.id, next.account.id);
 
     await sql`update users set password_changed_at = password_changed_at + interval '1 second' where id = ${changedPassword.account.id}`;
-    await sql`update users set active = false where id = ${inactiveAccount.account.id}`;
+    const admin = await addUser('admin');
+    const adminToken = await createSession(admin.id);
+    const { PATCH } = await import('../app/api/people/[userId]/route.ts');
+    const deactivate = id => PATCH(new Request(`http://localhost:3000/api/people/${id}?companyId=${companyId}`, {
+      method: 'PATCH', headers: { cookie: `relay_session=${adminToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ active: false }),
+    }), { params: Promise.resolve({ userId: id }) });
+    const activeSession = await createSession(inactiveAccount.account.id);
+    const deactivated = await deactivate(inactiveAccount.account.id);
+    assert.equal(deactivated.status, 200, await deactivated.text());
+    assert.equal(await getSession(activeSession, companyId), null);
     await sql`update memberships set active = false where user_id = ${inactiveMembership.account.id} and company_id = ${companyId}`;
     for (const attempt of [changedPassword, inactiveAccount, inactiveMembership]) {
       attempt.release.resolve();
       assert.equal(await pending.get(attempt), null);
-      assert.equal((await sql`select id from sessions where user_id = ${attempt.account.id}`).length, 0);
+      const leases = await sql`select revoked_at from sessions where user_id = ${attempt.account.id}`;
+      assert.equal(leases.length, attempt === inactiveAccount ? 1 : 0);
+      assert.ok(leases.every(lease => lease.revoked_at));
     }
 
     await sql`update companies set owner_email = ${owner.account.email} where id = ${companyId}`;
@@ -224,6 +240,22 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     const [linked] = await sql`select managed_identity from users where id = ${legacyAccount.id}`;
     assert.equal(linked.managed_identity, identity.realm + legacy.uid);
     assert.equal((await getSession(enrolled.token, companyId)).publicUser.id, legacyAccount.id);
+
+    const recoveringOwner = await addUser('admin');
+    await sql`update companies set owner_email = ${recoveringOwner.email} where id = ${companyId}`;
+    const previousReset = await requestRecovery(recoveringOwner.email);
+    assert.ok(previousReset);
+    const { POST } = await import('../app/api/auth/recovery/break-glass/route.ts');
+    const recoveryRequest = new Request('http://localhost:3000/api/auth/recovery/break-glass', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${providerEnv.RELAY_RECOVERY_SECRET}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ companyId }),
+    });
+    const [recoveryResult, deactivationResult] = await Promise.all([POST(recoveryRequest), deactivate(recoveringOwner.id)]);
+    assert.equal(recoveryResult.status, 202, await recoveryResult.text());
+    assert.equal(deactivationResult.status, 200, await deactivationResult.text());
+    const [prior] = await sql`select used_at from recovery_tokens where token_hash = ${tokenDigest(previousReset)}`;
+    assert.ok(prior.used_at);
   } finally {
     for (const attempt of attempts) {
       attempt.release.resolve();

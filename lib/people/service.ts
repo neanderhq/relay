@@ -70,12 +70,14 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
   return getDb().transaction(async (tx) => {
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
+    // Match sign-in and recovery: the account lock precedes membership and token locks.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, targetUserId)).for('no key update');
     const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))))[0];
     if (!row) throw new NotFoundError('Person not found');
     if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
     const removingAdmin = row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
     if (removingAdmin) {
-      // Lock every admin membership first so two concurrent demotions cannot both see "another admin remains".
+      // Lock admin memberships in order so simultaneous demotions retain an active admin.
       const admins = await tx.select({ userId: memberships.userId, userActive: users.active }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true))).orderBy(asc(memberships.userId)).for('update', { of: memberships });
       if (admins.filter((admin) => admin.userActive).length <= 1) throw new Error('The company must retain an active admin');
     }
