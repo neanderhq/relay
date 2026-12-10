@@ -49,8 +49,6 @@ export async function revokeSession(token: string | undefined) {
 export async function signIn(email: string, password: string) {
   if (!password || password.length > 200) return null;
   const address = normalizedEmail(email);
-  if (signingIn.has(address)) throw new IdentityThrottled();
-  signingIn.add(address);
   let admitted = false;
   try {
     const identity = managedIdentity();
@@ -68,7 +66,8 @@ export async function signIn(email: string, password: string) {
     const enrolling = identity !== null && !original.managedIdentity;
     const verified = enrolling ? null : await authenticatePassword(identity, original, password);
     if (enrolling ? !await verifyPassword(password, original.passwordHash) : !verified) return null;
-    if (activeSignInTransactions >= MAX_SIGN_IN_TRANSACTIONS) throw new IdentityThrottled();
+    if (signingIn.has(address) || activeSignInTransactions >= MAX_SIGN_IN_TRANSACTIONS) throw new IdentityThrottled();
+    signingIn.add(address);
     activeSignInTransactions++;
     admitted = true;
 
@@ -101,8 +100,10 @@ export async function signIn(email: string, password: string) {
     if ((error as { cause?: { code?: string } } | null)?.cause?.code === '55P03') throw new IdentityThrottled();
     throw error;
   } finally {
-    if (admitted) activeSignInTransactions--;
-    signingIn.delete(address);
+    if (admitted) {
+      activeSignInTransactions--;
+      signingIn.delete(address);
+    }
   }
 }
 

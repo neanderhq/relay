@@ -212,13 +212,14 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   const identity = managedIdentity();
   const password = 'Fictional Relay sign-in password';
   const attempts = [];
-  for (let index = 0; index < 7; index++) {
+  for (let index = 0; index < 12; index++) {
     const account = await addUser('requester');
     const uid = `fixture-${account.id}`;
     await sql`update users set managed_identity=${identity.realm + uid}, password_hash='managed' where id=${account.id}`;
     attempts.push({ account, uid, started: Promise.withResolvers(), release: Promise.withResolvers() });
   }
-  const [current, changedPassword, inactiveAccount, inactiveMembership, next, owner, initialReadOwner] = attempts;
+  const [current, changedPassword, inactiveAccount, inactiveMembership, next, owner, initialReadOwner,
+    capacityCandidate,...capacitySlots] = attempts;
   const legacyAccount = await addUser('requester');
   const legacy = {
     account: legacyAccount,
@@ -256,6 +257,11 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   t.mock.method(identity.tenant, 'getUser', async (uid) => {
     const attempt = attempts.find((entry) => entry.uid === uid);
     assert.ok(attempt, 'Expected a fixture UID');
+    const tracking=verification.getStore();
+    if(tracking?.transactionStarted){
+      tracking.transactionStarted.resolve();
+      await tracking.releaseTransaction.promise;
+    }
     return { email: attempt.account.email, metadata: {} };
   });
   t.mock.method(identity.tenant, 'getUserByEmail', async (email) => {
@@ -277,6 +283,11 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   };
 
   try {
+    const { POST: signInRoute } = await import('../app/api/auth/sign-in/route.ts');
+    const postLogin = attempt => verification.run(attempt, () => signInRoute(new Request('http://localhost:3000/api/auth/sign-in', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: attempt.account.email, password }),
+    })));
     const invalidAccounts = [current, changedPassword, inactiveAccount, inactiveMembership];
     const invalid = invalidAccounts.map(attempt => verification.run(attempt,
       () => signIn(attempt.account.email, 'Incorrect fictional Relay password')));
@@ -284,14 +295,14 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       await Promise.all(invalidAccounts.map(({ started }, index) => Promise.race([
         started.promise, invalid[index].then(() => assert.fail('Expected the fixture provider to hold this password check')),
       ])));
-      const { POST } = await import('../app/api/auth/sign-in/route.ts');
       independent.release.resolve();
-      const response = await verification.run(independent, () => POST(new Request('http://localhost:3000/api/auth/sign-in', {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: independentAccount.email, password }),
-      })));
-      assert.equal(response.status, 200);
-      assert.ok(response.headers.has('set-cookie'));
+      const sameAccount={...current,started:Promise.withResolvers(),release:Promise.withResolvers()};
+      sameAccount.release.resolve();
+      for(const response of await Promise.all([postLogin(independent),postLogin(sameAccount)])){
+        assert.equal(response.status,200);
+        assert.ok(response.headers.has('set-cookie'));
+      }
+      await sql`delete from sessions where user_id=${current.account.id}`;
     } finally {
       invalidAccounts.forEach(attempt => attempt.release.resolve());
       await Promise.allSettled(invalid);
@@ -301,13 +312,32 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       attempt.started = Promise.withResolvers();
       attempt.release = Promise.withResolvers();
     });
+    const heldTransactions=capacitySlots.map(attempt=>{
+      attempt.transactionStarted=Promise.withResolvers();
+      attempt.releaseTransaction=Promise.withResolvers();
+      attempt.release.resolve();
+      return postLogin(attempt);
+    });
+    try {
+      await Promise.all(capacitySlots.map((attempt,index)=>Promise.race([
+        attempt.transactionStarted.promise,
+        heldTransactions[index].then(()=>assert.fail('Expected a verified sign-in to hold a transaction')),
+      ])));
+      capacityCandidate.release.resolve();
+      const exhausted=await postLogin(capacityCandidate);
+      assert.equal(exhausted.status,429);
+      assert.equal(exhausted.headers.get('set-cookie'),null);
+      assert.equal((await getSession(unrelatedToken,companyId)).publicUser.id,requesterId);
+      capacitySlots[0].releaseTransaction.resolve();
+      assert.equal((await heldTransactions[0]).status,200);
+      assert.equal((await postLogin(capacityCandidate)).status,200);
+    } finally {
+      capacitySlots.forEach(attempt=>attempt.releaseTransaction.resolve());
+      await Promise.allSettled(heldTransactions);
+    }
     await start(current);
     const pool = getSql();
     assert.equal(pool.idleCount, pool.totalCount);
-    const connect = t.mock.method(pool, 'connect');
-    await Promise.all([current.account.email, ` ${current.account.email.toUpperCase()} `].map((email) =>
-      assert.rejects(signIn(email, password), IdentityThrottled)));
-    assert.equal(connect.mock.callCount(), 0);
 
     for (const attempt of [changedPassword, inactiveAccount, inactiveMembership]) {
       await start(attempt);
