@@ -197,6 +197,49 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   assert.equal((await requestPeople('relay_session='+migratedToken)).status,403);
 });
 
+test('a legacy sign-in can wait briefly for an unrelated password check to finish', async (t) => {
+  const { sql, addUser } = await fixture(t);
+  const { hashPassword } = await import('../lib/auth/crypto.ts');
+  const { managedIdentity, IdentityThrottled } = await import('../lib/auth/managed-identity.ts');
+  const { signIn } = await import('../lib/auth/service.ts');
+  assert.equal(managedIdentity(), null);
+  const password = 'Correct isolated Relay sign-in';
+  const incorrect = 'Incorrect isolated Relay sign-in';
+  const [first, second, waiting] = await Promise.all(Array.from({ length: 3 }, () => addUser('requester')));
+  const hash = await hashPassword(password);
+  await sql`update users set managed_identity=null,password_hash=${hash} where id in ${sql([first.id, second.id, waiting.id])}`;
+
+  const callbacks = [];
+  const checking = Promise.withResolvers();
+  const actualScrypt = crypto.scrypt;
+  const hashFixture = t.mock.method(crypto, 'scrypt', (candidate, ...args) => {
+    if (candidate !== incorrect) return Reflect.apply(actualScrypt, crypto, [candidate, ...args]);
+    callbacks.push(args.at(-1));
+    if (callbacks.length === 2) checking.resolve();
+  });
+  syncBuiltinESMExports();
+  const pending = [signIn(first.email, incorrect), signIn(second.email, incorrect)];
+  try {
+    await Promise.race([
+      checking.promise,
+      delay(1000, undefined, { ref: false }).then(() => assert.fail('Two independent checks did not start')),
+    ]);
+    await assert.rejects(signIn(first.email, incorrect), IdentityThrottled);
+    const outcome = Promise.allSettled([signIn(waiting.email, password)]);
+    await delay(25);
+    callbacks.shift()(null, Buffer.alloc(64));
+    const [result] = await outcome;
+    assert.equal(result.status, 'fulfilled', result.reason?.message);
+    assert.equal(result.value?.user.id, waiting.id);
+    assert.equal(callbacks.length, 1);
+  } finally {
+    for (const callback of callbacks) callback(null, Buffer.alloc(64));
+    hashFixture.mock.restore();
+    syncBuiltinESMExports();
+    await Promise.all(pending);
+  }
+});
+
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
   const { sql, companyId, requesterId, addUser } = await fixture(t);
   const { getSql } = await import('../db/client.ts');

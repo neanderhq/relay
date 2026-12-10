@@ -14,7 +14,10 @@ const normalizedEmail = (email: string) => email.trim().toLowerCase();
 // Leave room in the database pool for other requests, even during legacy enrollment.
 const MAX_SIGN_IN_TRANSACTIONS = 4;
 const MAX_LEGACY_PASSWORD_CHECKS = 2;
+const MAX_WAITING_LEGACY_PASSWORD_CHECKS = 4;
+const LEGACY_PASSWORD_WAIT_MS = 300;
 const checkingLegacyPassword = new Set<string>();
+const waitingLegacyPassword = new Map<string, () => void>();
 const signingIn = new Set<string>();
 let activeSignInTransactions = 0;
 const sessionRevocations = (userId: string | typeof users.id) =>
@@ -22,6 +25,36 @@ const sessionRevocations = (userId: string | typeof users.id) =>
 const sessionRevocationHistory = {
   ids: sql<string>`coalesce(string_agg(${peopleAudit.id}::text, ',' order by ${peopleAudit.id}), '')`,
 };
+
+async function admitLegacyPasswordCheck(address: string) {
+  if (checkingLegacyPassword.has(address) || waitingLegacyPassword.has(address)) throw new IdentityThrottled();
+  if (checkingLegacyPassword.size < MAX_LEGACY_PASSWORD_CHECKS) {
+    checkingLegacyPassword.add(address);
+    return;
+  }
+  if (waitingLegacyPassword.size >= MAX_WAITING_LEGACY_PASSWORD_CHECKS) throw new IdentityThrottled();
+
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      waitingLegacyPassword.delete(address);
+      reject(new IdentityThrottled());
+    }, LEGACY_PASSWORD_WAIT_MS);
+    waitingLegacyPassword.set(address, () => {
+      clearTimeout(timeout);
+      checkingLegacyPassword.add(address);
+      resolve();
+    });
+  });
+}
+
+function releaseLegacyPasswordCheck(address: string) {
+  checkingLegacyPassword.delete(address);
+  const next = waitingLegacyPassword.entries().next();
+  if (next.done) return;
+  const [waitingAddress, resume] = next.value;
+  waitingLegacyPassword.delete(waitingAddress);
+  resume();
+}
 
 export async function createSession(userId: string) {
   const token = newOpaqueToken();
@@ -70,16 +103,14 @@ export async function signIn(email: string, password: string) {
     if (original.managedIdentity) {
       verified = await authenticatePassword(identity, original, password);
     } else {
-      // Bound pending scrypt work before it reaches Node's shared worker pool.
-      if (checkingLegacyPassword.has(address) || checkingLegacyPassword.size >= MAX_LEGACY_PASSWORD_CHECKS)
-        throw new IdentityThrottled();
-      checkingLegacyPassword.add(address);
+      // Give unrelated accounts a short wait without adding work to Node's shared pool.
+      await admitLegacyPasswordCheck(address);
       try {
         if (enrolling) {
           if (!await verifyPassword(password, original.passwordHash)) return null;
         } else verified = await authenticatePassword(identity, original, password);
       } finally {
-        checkingLegacyPassword.delete(address);
+        releaseLegacyPasswordCheck(address);
       }
     }
     if (!enrolling && !verified) return null;
