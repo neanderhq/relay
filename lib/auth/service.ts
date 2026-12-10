@@ -13,11 +13,13 @@ const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 // Leave room in the database pool for other requests, even during legacy enrollment.
 const MAX_SIGN_IN_TRANSACTIONS = 4;
+const MAX_MANAGED_PASSWORD_CHECKS = 4;
 const MAX_LEGACY_PASSWORD_CHECKS = 2;
 const MAX_WAITING_LEGACY_PASSWORD_CHECKS = 4;
 const LEGACY_PASSWORD_WAIT_MS = 300;
 const checkingLegacyPassword = new Set<string>();
 const waitingLegacyPassword = new Map<string, () => void>();
+const checkingManagedPassword = new Set<string>();
 const signingIn = new Set<string>();
 let activeSignInTransactions = 0;
 const sessionRevocations = (userId: string | typeof users.id) =>
@@ -104,7 +106,14 @@ export async function signIn(email: string, password: string) {
     const enrolling = identity !== null && !original.managedIdentity;
     let verified: Awaited<ReturnType<typeof authenticatePassword>> = null;
     if (original.managedIdentity) {
-      verified = await authenticatePassword(identity, original, password);
+      if (signingIn.has(address) || checkingManagedPassword.has(address) ||
+          checkingManagedPassword.size >= MAX_MANAGED_PASSWORD_CHECKS) throw new IdentityThrottled();
+      checkingManagedPassword.add(address);
+      try {
+        verified = await authenticatePassword(identity, original, password);
+      } finally {
+        checkingManagedPassword.delete(address);
+      }
     } else {
       // Give unrelated accounts a short wait without adding work to Node's shared pool.
       await admitLegacyPasswordCheck(address);

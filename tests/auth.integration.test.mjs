@@ -330,9 +330,11 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   attempts.push(independent);
 
   const verification = new AsyncLocalStorage();
+  const providerCalls = new Map();
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const attempt = verification.getStore();
     assert.ok(attempt, 'Only admitted attempts should reach the identity provider');
+    providerCalls.set(attempt,(providerCalls.get(attempt)??0)+1);
     attempt.started.resolve();
     await attempt.release.promise;
     if (JSON.parse(body).password !== password) {
@@ -389,9 +391,19 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       independent.release.resolve();
       const sameAccount={...current,started:Promise.withResolvers(),release:Promise.withResolvers()};
       sameAccount.release.resolve();
-      for(const response of await Promise.all([postLogin(independent),postLogin(sameAccount)])){
+      for(const attempt of [sameAccount,independent]){
+        const blocked=await postLogin(attempt);
+        assert.equal(blocked.status,429);
+        assert.equal(blocked.headers.get('set-cookie'),null);
+        assert.equal(providerCalls.get(attempt),undefined);
+      }
+      current.release.resolve();
+      assert.equal(await invalid[0],null);
+      for(const attempt of [independent,sameAccount]){
+        const response=await postLogin(attempt);
         assert.equal(response.status,200);
         assert.ok(response.headers.has('set-cookie'));
+        assert.equal(providerCalls.get(attempt),1);
       }
       await sql`delete from sessions where user_id=${current.account.id}`;
     } finally {
