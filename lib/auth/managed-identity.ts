@@ -190,7 +190,7 @@ export async function linkedSessionIsCurrent(account: Account, createdAt: Date, 
   if (providerAuthenticatedAt) return revokedAfter < providerAuthenticatedAt.getTime();
   // Keep a cookie issued before native enrollment. Require fresh authentication
   // for a managed cookie whose original provider proof was never recorded.
-  return nativeCreated > 0 && createdAt.getTime() <= nativeCreated && revokedAfter <= nativeCreated;
+  return nativeCreated > 0 && createdAt.getTime() < nativeCreated && revokedAfter < nativeCreated;
 }
 
 export async function requireCurrentProviderAuthentication(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null) {

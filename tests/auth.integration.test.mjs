@@ -385,6 +385,9 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     const deactivated = await deactivate(inactiveAccount.account.id);
     assert.equal(deactivated.status, 200, await deactivated.text());
     assert.equal(await getSession(activeSession, companyId), null);
+    const generation=await sql`select id from people_audit
+      where target_user_id=${inactiveAccount.account.id} and action='account.deactivated'`;
+    assert.equal(generation.length,1);
     await sql`update memberships set active = false where user_id = ${inactiveMembership.account.id} and company_id = ${companyId}`;
     for (const attempt of [changedPassword, inactiveAccount, inactiveMembership]) {
       attempt.release.resolve();

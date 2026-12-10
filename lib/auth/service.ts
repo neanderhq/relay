@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
@@ -15,9 +15,9 @@ const normalizedEmail = (email: string) => email.trim().toLowerCase();
 const MAX_SIGN_IN_TRANSACTIONS = 4;
 const signingIn = new Set<string>();
 let activeSignInTransactions = 0;
-const breakGlassRequests = (userId: string | typeof users.id) =>
-  and(eq(peopleAudit.targetUserId, userId), eq(peopleAudit.action, 'recovery.break_glass_requested'));
-const breakGlassHistory = {
+const sessionRevocations = (userId: string | typeof users.id) =>
+  and(eq(peopleAudit.targetUserId, userId), inArray(peopleAudit.action, ['recovery.break_glass_requested', 'account.deactivated']));
+const sessionRevocationHistory = {
   ids: sql<string>`coalesce(string_agg(${peopleAudit.id}::text, ',' order by ${peopleAudit.id}), '')`,
 };
 
@@ -56,8 +56,8 @@ export async function signIn(email: string, password: string) {
     // Capture the account and its recovery history in the same statement snapshot.
     const [candidate] = await db.select({
       user: users,
-      revocationIds: sql<string>`(${db.select(breakGlassHistory).from(peopleAudit)
-        .where(breakGlassRequests(users.id))})`,
+      revocationIds: sql<string>`(${db.select(sessionRevocationHistory).from(peopleAudit)
+        .where(sessionRevocations(users.id))})`,
     }).from(users)
       .innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.active, true)))
       .where(and(eq(users.email, address), eq(users.active, true))).limit(1);
@@ -78,8 +78,8 @@ export async function signIn(email: string, password: string) {
       if (!user?.active || user.email !== address || user.managedIdentity !== original.managedIdentity ||
           user.passwordHash !== original.passwordHash || user.passwordChangedAt.getTime() !== original.passwordChangedAt.getTime()) return null;
       // Read the revocation history after acquiring the user lock.
-      const [currentRevocations] = await tx.select(breakGlassHistory).from(peopleAudit)
-        .where(breakGlassRequests(user.id));
+      const [currentRevocations] = await tx.select(sessionRevocationHistory).from(peopleAudit)
+        .where(sessionRevocations(user.id));
       if (currentRevocations.ids !== candidate.revocationIds) return null;
       const [membership] = await tx.select().from(memberships)
         .where(and(eq(memberships.userId, user.id), eq(memberships.active, true))).limit(1).for('share');

@@ -121,6 +121,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     if (input.active === false && deactivateAccount) {
       await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
       await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, targetUserId), isNull(recoveryTokens.usedAt)));
+      await audit(tx, companyId, actorUserId, 'account.deactivated', {}, targetUserId);
     }
     await audit(tx, companyId, actorUserId, 'person.updated', { changes: input }, targetUserId);
     return { id: row.user.id, email: row.user.email, name: row.user.name, ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }), role: input.role ?? row.membership.role, active: input.active ?? (row.user.active && row.membership.active), departmentId: input.departmentId === undefined ? row.membership.departmentId : input.departmentId, siteId: input.siteId === undefined ? row.membership.siteId : input.siteId, groupId: input.groupId === undefined ? row.membership.groupId : input.groupId };
