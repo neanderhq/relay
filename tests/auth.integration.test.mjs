@@ -186,6 +186,14 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   assert.equal(stillActive.revoked_at,null);
   assert.ok(stillActive.expires_at>new Date());
   assert.equal((await requestPeople(freshCookie)).status,403);
+  const { createSession } = await import('../lib/auth/service.ts');
+  const migratedToken=await createSession(account.id);
+  const [migrated]=await sql`select created_at,provider_authenticated_at,revoked_at from sessions
+    where token_hash=${tokenDigest(migratedToken)}`;
+  assert.equal(migrated.provider_authenticated_at,null);
+  assert.equal(migrated.revoked_at,null);
+  assert.ok(migrated.created_at.getTime()>revokedAt*1000);
+  assert.equal((await requestPeople('relay_session='+migratedToken)).status,403);
 });
 
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
@@ -388,6 +396,7 @@ test('managed sign-in limits pending attempts and rechecks account state before 
 
     await sql`update companies set owner_email = ${owner.account.email} where id = ${companyId}`;
     const ownerToken = await createSession(owner.account.id);
+    await sql`update sessions set provider_authenticated_at=created_at where token_hash=${tokenDigest(ownerToken)}`;
     assert.equal((await getSession(ownerToken, companyId)).publicUser.id, owner.account.id);
     await start(owner);
     assert.equal(await requestBreakGlassRecovery(companyId), true);

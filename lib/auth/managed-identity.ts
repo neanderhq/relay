@@ -188,8 +188,9 @@ export async function linkedSessionIsCurrent(account: Account, createdAt: Date, 
   const revokedAfter = Date.parse(user.tokensValidAfterTime ?? '') || 0;
   // Provider authentication and revocation share a seconds-resolution clock.
   if (providerAuthenticatedAt) return revokedAfter < providerAuthenticatedAt.getTime();
-  // A legacy Relay cookie predates native enrollment. Enrollment itself does not revoke it.
-  return revokedAfter <= Math.max(nativeCreated, createdAt.getTime());
+  // Keep a cookie issued before native enrollment. Require fresh authentication
+  // for a managed cookie whose original provider proof was never recorded.
+  return nativeCreated > 0 && createdAt.getTime() <= nativeCreated && revokedAfter <= nativeCreated;
 }
 
 export async function requireCurrentProviderAuthentication(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null) {
