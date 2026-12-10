@@ -205,21 +205,22 @@ test('legacy sign-ins can wait briefly for same-account and unrelated password c
   const { POST: signInRoute } = await import('../app/api/auth/sign-in/route.ts');
   assert.equal(managedIdentity(), null);
   const password = 'Correct isolated Relay sign-in';
-  const incorrect = 'Incorrect isolated Relay sign-in';
+  const firstIncorrect = 'Incorrect isolated Relay sign-in one';
+  const secondIncorrect = 'Incorrect isolated Relay sign-in two';
   const [first, second, waiting] = await Promise.all(Array.from({ length: 3 }, () => addUser('requester')));
   const hash = await hashPassword(password);
   await sql`update users set managed_identity=null,password_hash=${hash} where id in ${sql([first.id, second.id, waiting.id])}`;
 
-  const callbacks = [];
+  const callbacks = new Map();
   const checking = Promise.withResolvers();
   const actualScrypt = crypto.scrypt;
   const hashFixture = t.mock.method(crypto, 'scrypt', (candidate, ...args) => {
-    if (candidate !== incorrect) return Reflect.apply(actualScrypt, crypto, [candidate, ...args]);
-    callbacks.push(args.at(-1));
-    if (callbacks.length === 2) checking.resolve();
+    if (candidate !== firstIncorrect && candidate !== secondIncorrect) return Reflect.apply(actualScrypt, crypto, [candidate, ...args]);
+    callbacks.set(candidate, args.at(-1));
+    if (callbacks.size === 2) checking.resolve();
   });
   syncBuiltinESMExports();
-  const pending = [signIn(first.email, incorrect), signIn(second.email, incorrect)];
+  const pending = [signIn(first.email, firstIncorrect), signIn(second.email, secondIncorrect)];
   try {
     await Promise.race([
       checking.promise,
@@ -230,16 +231,18 @@ test('legacy sign-ins can wait briefly for same-account and unrelated password c
     }));
     const outcome = Promise.allSettled([signIn(waiting.email, password)]);
     await delay(25);
-    callbacks.shift()(null, Buffer.alloc(64));
+    const releaseFirst = callbacks.get(firstIncorrect);
+    callbacks.delete(firstIncorrect);
+    releaseFirst(null, Buffer.alloc(64));
     const response = await retry;
     assert.equal(response.status, 200);
     assert.ok(response.headers.has('set-cookie'));
     const [result] = await outcome;
     assert.equal(result.status, 'fulfilled', result.reason?.message);
     assert.equal(result.value?.user.id, waiting.id);
-    assert.equal(callbacks.length, 1);
+    assert.equal(callbacks.size, 1);
   } finally {
-    for (const callback of callbacks) callback(null, Buffer.alloc(64));
+    for (const callback of callbacks.values()) callback(null, Buffer.alloc(64));
     hashFixture.mock.restore();
     syncBuiltinESMExports();
     await Promise.all(pending);
