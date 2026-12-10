@@ -3,7 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { authenticatePassword, IdentityThrottled, IdentityUnavailable, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
+import { authenticatePassword, IdentityThrottled, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword, requireCurrentProviderAuthentication } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
 
@@ -84,9 +84,9 @@ export async function signIn(email: string, password: string) {
       if (!authentication) return null;
       const { credentials, providerAuthenticatedAt } = authentication;
       const createdAt = new Date();
-      if (providerAuthenticatedAt && !await linkedSessionIsCurrent(
+      await requireCurrentProviderAuthentication(
         { ...user, managedIdentity: credentials.managedIdentity }, createdAt, providerAuthenticatedAt,
-      )) throw new IdentityUnavailable();
+      );
       if (enrolling) await tx.update(users).set(credentials).where(eq(users.id, user.id));
       const token = newOpaqueToken();
       await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt, expiresAt: expiry(SESSION_DAYS * 24) });
@@ -194,12 +194,14 @@ export async function acceptInvitation(token: string, name: string, password: st
     if (existing && !existing.active) throw new Error('Sign in with your existing Relay password to accept this invitation');
     const enrolling = !existing || Boolean(imported && !existing.managedIdentity);
     if (enrolling && (!name.trim() || name.length > 200)) throw new Error('Name is required');
+    const account = existing ?? { email, name: name.trim(), managedIdentity: null };
     const authentication = enrolling
-      ? await initializePassword(identity, existing ?? { email, name: name.trim(), managedIdentity: null }, password)
+      ? await initializePassword(identity, account, password)
       : await authenticatePassword(identity, existing, password);
     if (!authentication) throw new Error('Sign in with your existing Relay password to accept this invitation');
     const { credentials, providerAuthenticatedAt } = authentication;
     const now = new Date();
+    await requireCurrentProviderAuthentication({ ...account, managedIdentity: credentials.managedIdentity }, now, providerAuthenticatedAt);
     if (existing && (imported || credentials.managedIdentity !== existing.managedIdentity)) {
       await tx.update(users).set(imported ? { ...credentials, passwordChangedAt: now } : credentials).where(eq(users.id, existing.id));
       if (imported) await tx.update(peopleAudit).set({ action: 'person.invitation_activated' }).where(eq(peopleAudit.id, imported.id));
@@ -208,7 +210,7 @@ export async function acceptInvitation(token: string, name: string, password: st
     const [claimed] = await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt))).returning(); if (!claimed) return null;
     await tx.insert(memberships).values({ userId: user.id, companyId: row.invitation.companyId, role: row.invitation.role }).onConflictDoUpdate({ target: [memberships.userId, memberships.companyId], set: { role: row.invitation.role, active: true } });
     const session = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), providerAuthenticatedAt, createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), providerAuthenticatedAt, createdAt: now, expiresAt: expiry(SESSION_DAYS * 24) });
     return { token: session, companyId: row.invitation.companyId };
   });
 }

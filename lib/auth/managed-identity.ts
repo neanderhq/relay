@@ -191,3 +191,9 @@ export async function linkedSessionIsCurrent(account: Account, createdAt: Date, 
   // A legacy Relay cookie predates native enrollment. Enrollment itself does not revoke it.
   return revokedAfter <= Math.max(nativeCreated, createdAt.getTime());
 }
+
+export async function requireCurrentProviderAuthentication(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null) {
+  if (providerAuthenticatedAt && !await linkedSessionIsCurrent(account, createdAt, providerAuthenticatedAt)) {
+    throw new IdentityUnavailable();
+  }
+}

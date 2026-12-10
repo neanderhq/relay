@@ -74,7 +74,7 @@ test('a forbidden people edit returns while the target account is locked', async
 });
 
 test('provider password recovery invalidates an older sign-in even when Relay rolls back', async (t) => {
-  const { sql, companyId, addUser } = await fixture(t);
+  const { sql, companyId, otherCompanyId, userId, addUser } = await fixture(t);
   const account = await addUser('admin');
   const environment = {
     NEANDER_AUTH_PROJECT_ID:'demo-relay-password-recovery',NEANDER_AUTH_TENANT_ID:'fixture-tenant',
@@ -92,6 +92,7 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   const { tokenDigest } = await import('../lib/auth/crypto.ts');
   const { POST: signIn } = await import('../app/api/auth/sign-in/route.ts');
   const { POST: reset } = await import('../app/api/auth/recovery/reset/route.ts');
+  const { POST: acceptInvitation } = await import('../app/api/auth/invitations/accept/route.ts');
   const { GET: people } = await import('../app/api/people/route.ts');
   const identity = managedIdentity();
   const uid = 'fixture-' + account.id;
@@ -155,6 +156,15 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   assert.equal(sameSecond.status,503);
   assert.equal(sameSecond.headers.get('set-cookie'),null);
   assert.equal((await sql`select id from sessions where user_id=${account.id}`).length,0);
+  const inviteToken='isolated-existing-account-invitation';
+  const [invitation]=await sql`insert into invitations(company_id,email,role,token_hash,expires_at,invited_by)
+    values(${otherCompanyId},${account.email},'admin',${tokenDigest(inviteToken)},now()+interval '1 hour',${userId}) returning id`;
+  const accept=()=>acceptInvitation(post('invitations/accept',{token:inviteToken,password:replacement}));
+  const unresolved=await accept();
+  assert.equal(unresolved.status,503);
+  assert.equal(unresolved.headers.get('set-cookie'),null);
+  assert.equal((await sql`select used_at from invitations where id=${invitation.id}`)[0].used_at,null);
+  assert.equal((await sql`select user_id from memberships where user_id=${account.id} and company_id=${otherCompanyId}`).length,0);
   freshAuthTime=oldAuthTime+1;
   const freshLogin = await login(replacement);
   assert.equal(freshLogin.status,200);
@@ -163,6 +173,12 @@ test('provider password recovery invalidates an older sign-in even when Relay ro
   const [lease] = await sql`select provider_authenticated_at,created_at from sessions where user_id=${account.id}`;
   assert.equal(lease.provider_authenticated_at.getTime(),freshAuthTime*1000);
   assert.ok(lease.created_at>lease.provider_authenticated_at);
+  const accepted=await accept();
+  assert.equal(accepted.status,200);
+  assert.equal((await people(new Request(`http://localhost:3000/api/people?companyId=${otherCompanyId}`,{
+    headers:{cookie:accepted.headers.get('set-cookie').split(';')[0]},
+  }))).status,200);
+  assert.ok((await sql`select used_at from invitations where id=${invitation.id}`)[0].used_at);
 });
 
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
