@@ -2,7 +2,7 @@ import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
-import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
+import { assertPassword, newOpaqueToken, tokenDigest, verifyPassword } from './crypto.ts';
 import { authenticatePassword, IdentityThrottled, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword, requireCurrentProviderAuthentication } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
@@ -12,8 +12,9 @@ const TOKEN_HOURS = 2;
 const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 // Leave room in the database pool for other requests, even during legacy enrollment.
-const MAX_CONCURRENT_SIGN_INS = 4;
+const MAX_SIGN_IN_TRANSACTIONS = 4;
 const signingIn = new Set<string>();
+let activeSignInTransactions = 0;
 const breakGlassRequests = (userId: string | typeof users.id) =>
   and(eq(peopleAudit.targetUserId, userId), eq(peopleAudit.action, 'recovery.break_glass_requested'));
 const breakGlassHistory = {
@@ -48,8 +49,9 @@ export async function revokeSession(token: string | undefined) {
 export async function signIn(email: string, password: string) {
   if (!password || password.length > 200) return null;
   const address = normalizedEmail(email);
-  if (signingIn.has(address) || signingIn.size >= MAX_CONCURRENT_SIGN_INS) throw new IdentityThrottled();
+  if (signingIn.has(address)) throw new IdentityThrottled();
   signingIn.add(address);
+  let admitted = false;
   try {
     const identity = managedIdentity();
     const db = getDb();
@@ -65,7 +67,10 @@ export async function signIn(email: string, password: string) {
     const original = candidate.user;
     const enrolling = identity !== null && !original.managedIdentity;
     const verified = enrolling ? null : await authenticatePassword(identity, original, password);
-    if (!enrolling && !verified) return null;
+    if (enrolling ? !await verifyPassword(password, original.passwordHash) : !verified) return null;
+    if (activeSignInTransactions >= MAX_SIGN_IN_TRANSACTIONS) throw new IdentityThrottled();
+    activeSignInTransactions++;
+    admitted = true;
 
     return await db.transaction(async (tx) => {
       await tx.execute(sql`SET LOCAL lock_timeout = '1s'`);
@@ -96,6 +101,7 @@ export async function signIn(email: string, password: string) {
     if ((error as { cause?: { code?: string } } | null)?.cause?.code === '55P03') throw new IdentityThrottled();
     throw error;
   } finally {
+    if (admitted) activeSignInTransactions--;
     signingIn.delete(address);
   }
 }

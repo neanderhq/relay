@@ -229,13 +229,24 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   };
   await sql`update users set managed_identity = null, password_hash = ${await hashPassword(password)} where id = ${legacyAccount.id}`;
   attempts.push(legacy);
+  const independentAccount = await addUser('requester');
+  const independent = {
+    account: independentAccount,
+    uid: `fixture-${independentAccount.id}`,
+    started: Promise.withResolvers(), release: Promise.withResolvers(),
+  };
+  await sql`update users set managed_identity=${identity.realm + independent.uid}, password_hash='managed' where id=${independentAccount.id}`;
+  attempts.push(independent);
 
   const verification = new AsyncLocalStorage();
-  t.mock.method(globalThis, 'fetch', async () => {
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const attempt = verification.getStore();
     assert.ok(attempt, 'Only admitted attempts should reach the identity provider');
     attempt.started.resolve();
     await attempt.release.promise;
+    if (JSON.parse(body).password !== password) {
+      return Response.json({ error: { message: 'INVALID_PASSWORD' } }, { status: 400 });
+    }
     return Response.json({ idToken: 'fixture-token' });
   });
   t.mock.method(identity.tenant, 'verifyIdToken', async () => {
@@ -266,6 +277,30 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   };
 
   try {
+    const invalidAccounts = [current, changedPassword, inactiveAccount, inactiveMembership];
+    const invalid = invalidAccounts.map(attempt => verification.run(attempt,
+      () => signIn(attempt.account.email, 'Incorrect fictional Relay password')));
+    try {
+      await Promise.all(invalidAccounts.map(({ started }, index) => Promise.race([
+        started.promise, invalid[index].then(() => assert.fail('Expected the fixture provider to hold this password check')),
+      ])));
+      const { POST } = await import('../app/api/auth/sign-in/route.ts');
+      independent.release.resolve();
+      const response = await verification.run(independent, () => POST(new Request('http://localhost:3000/api/auth/sign-in', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: independentAccount.email, password }),
+      })));
+      assert.equal(response.status, 200);
+      assert.ok(response.headers.has('set-cookie'));
+    } finally {
+      invalidAccounts.forEach(attempt => attempt.release.resolve());
+      await Promise.allSettled(invalid);
+    }
+    assert.deepEqual(await Promise.all(invalid), Array(invalid.length).fill(null));
+    invalidAccounts.forEach(attempt => {
+      attempt.started = Promise.withResolvers();
+      attempt.release = Promise.withResolvers();
+    });
     await start(current);
     const pool = getSql();
     assert.equal(pool.idleCount, pool.totalCount);
@@ -278,9 +313,6 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       await start(attempt);
     }
     assert.equal(pool.idleCount, pool.totalCount);
-    const checkouts = connect.mock.callCount();
-    await assert.rejects(signIn(next.account.email, password), IdentityThrottled);
-    assert.equal(connect.mock.callCount(), checkouts);
     assert.equal((await getSession(unrelatedToken, companyId)).publicUser.id, requesterId);
 
     current.release.resolve();
