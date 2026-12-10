@@ -148,6 +148,13 @@
       "when": 1795451100000,
       "tag": "0021_session_provider_auth_time",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795451200000,
+      "tag": "0022_session_local_credential",
+      "breakpoints": true
     }
   ]
 }

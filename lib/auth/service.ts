@@ -58,7 +58,9 @@ function releaseLegacyPasswordCheck(address: string) {
 
 export async function createSession(userId: string) {
   const token = newOpaqueToken();
-  await getDb().insert(sessions).values({ userId, tokenHash: tokenDigest(token), expiresAt: expiry(SESSION_DAYS * 24) });
+  await getDb().insert(sessions).values({ userId, tokenHash: tokenDigest(token), expiresAt: expiry(SESSION_DAYS * 24),
+    localCredential: sql<boolean>`exists (select 1 from ${users} where ${users.id}=${userId} and ${users.managedIdentity} is null)`,
+  });
   return token;
 }
 
@@ -69,7 +71,7 @@ export async function getSession(token: string | undefined, companyId?: string) 
     .where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()), eq(users.active, true), eq(memberships.active, true), companyId ? eq(memberships.companyId, companyId) : undefined));
   const row = rows[0];
   if (!row || row.user.passwordChangedAt > row.session.createdAt ||
-      !await linkedSessionIsCurrent(row.user, row.session.createdAt, row.session.providerAuthenticatedAt)) return null;
+      !await linkedSessionIsCurrent(row.user, row.session.createdAt, row.session.providerAuthenticatedAt, row.session.localCredential)) return null;
   return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
 }
 
@@ -141,7 +143,8 @@ export async function signIn(email: string, password: string) {
       );
       if (enrolling) await tx.update(users).set(credentials).where(eq(users.id, user.id));
       const token = newOpaqueToken();
-      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt, expiresAt: expiry(SESSION_DAYS * 24) });
+      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt,
+        localCredential: credentials.managedIdentity === null, expiresAt: expiry(SESSION_DAYS * 24) });
       return { token, user: safeUser(user, membership as { companyId: string; role: Role }) };
     });
   } catch (error) {
@@ -265,7 +268,8 @@ export async function acceptInvitation(token: string, name: string, password: st
     const [claimed] = await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt))).returning(); if (!claimed) return null;
     await tx.insert(memberships).values({ userId: user.id, companyId: row.invitation.companyId, role: row.invitation.role }).onConflictDoUpdate({ target: [memberships.userId, memberships.companyId], set: { role: row.invitation.role, active: true } });
     const session = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), providerAuthenticatedAt, createdAt: now, expiresAt: expiry(SESSION_DAYS * 24) });
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), providerAuthenticatedAt, createdAt: now,
+      localCredential: credentials.managedIdentity === null, expiresAt: expiry(SESSION_DAYS * 24) });
     return { token: session, companyId: row.invitation.companyId };
   });
 }

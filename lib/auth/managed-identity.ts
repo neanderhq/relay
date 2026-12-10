@@ -173,7 +173,7 @@ export async function replacePassword(identity: Runtime, account: Account, passw
   return linkedValues(identity, uid);
 }
 
-export async function linkedSessionIsCurrent(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null) {
+export async function linkedSessionIsCurrent(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null, localCredential = false) {
   if (!account.managedIdentity) return true;
   const identity = managedIdentity();
   if (!identity) return false;
@@ -188,9 +188,8 @@ export async function linkedSessionIsCurrent(account: Account, createdAt: Date, 
   const revokedAfter = Date.parse(user.tokensValidAfterTime ?? '') || 0;
   // Provider authentication and revocation share a seconds-resolution clock.
   if (providerAuthenticatedAt) return revokedAfter < providerAuthenticatedAt.getTime();
-  // Keep a cookie issued before native enrollment. Require fresh authentication
-  // for a managed cookie whose original provider proof was never recorded.
-  return nativeCreated > 0 && createdAt.getTime() < nativeCreated && revokedAfter < nativeCreated;
+  // Older linked accounts have timestamp evidence. Newly issued local leases carry explicit provenance.
+  return nativeCreated > 0 && (localCredential || createdAt.getTime() < nativeCreated) && revokedAfter < nativeCreated;
 }
 
 export async function requireCurrentProviderAuthentication(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null) {

@@ -48,7 +48,8 @@ export async function createFirstCompany(input: { companyName: string; timezone:
     const [user] = await tx.insert(users).values({ email, name: adminName, ...credentials }).returning();
     await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
     const token = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt, expiresAt: new Date(createdAt.getTime() + 14 * 24 * 60 * 60 * 1000) });
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt,
+      localCredential: credentials.managedIdentity === null, expiresAt: new Date(createdAt.getTime() + 14 * 24 * 60 * 60 * 1000) });
     return { company, user, token };
   });
 }

@@ -352,7 +352,8 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       tracking.transactionStarted.resolve();
       await tracking.releaseTransaction.promise;
     }
-    return { email: attempt.account.email, metadata: {} };
+    return { email: attempt.account.email, metadata: attempt===legacy&&legacy.providerCreatedAt
+      ? {creationTime:legacy.providerCreatedAt.toISOString()} : {} };
   });
   t.mock.method(identity.tenant, 'getUserByEmail', async (email) => {
     assert.equal(email, legacyAccount.email);
@@ -524,6 +525,8 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       baselineQuery.mock.restore();
     }
 
+    const legacyCookie=await createSession(legacyAccount.id);
+    legacy.providerCreatedAt=new Date(Math.floor(Date.now()/1000)*1000);
     await start(legacy);
     assert.equal(pool.totalCount - pool.idleCount, 1);
     assert.equal((await getSession(unrelatedToken, companyId)).publicUser.id, requesterId);
@@ -533,6 +536,14 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     const [linked] = await sql`select managed_identity from users where id = ${legacyAccount.id}`;
     assert.equal(linked.managed_identity, identity.realm + legacy.uid);
     assert.equal((await getSession(enrolled.token, companyId)).publicUser.id, legacyAccount.id);
+    const noProviderProof=await createSession(legacyAccount.id);
+    const sameSecond=new Date(legacy.providerCreatedAt.getTime()+999);
+    await sql`update sessions set created_at=${sameSecond} where token_hash in ${sql([tokenDigest(legacyCookie),tokenDigest(noProviderProof)])}`;
+    const {GET:tickets}=await import('../app/api/tickets/route.ts');
+    const protectedTickets=token=>tickets(new Request(`http://localhost:3000/api/tickets?companyId=${companyId}`,
+      {headers:{cookie:'relay_session='+token}}));
+    assert.equal((await protectedTickets(legacyCookie)).status,200);
+    assert.equal((await protectedTickets(noProviderProof)).status,401);
 
     const recoveringOwner = await addUser('admin');
     await sql`update companies set owner_email = ${recoveringOwner.email} where id = ${companyId}`;
