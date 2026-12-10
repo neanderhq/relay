@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createHmac } from 'node:crypto';
+import crypto, { createHmac } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { after, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -238,6 +239,35 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   };
   await sql`update users set managed_identity = null, password_hash = ${await hashPassword(password)} where id = ${legacyAccount.id}`;
   attempts.push(legacy);
+  const {POST:signInRoute}=await import('../app/api/auth/sign-in/route.ts');
+  const probe='Fictional incorrect legacy password';
+  const checkStarted=Promise.withResolvers();
+  const delayedChecks=[];
+  const actualScrypt=crypto.scrypt;
+  const hashFixture=t.mock.method(crypto,'scrypt',(candidate,...args)=>{
+    if(candidate!==probe)return Reflect.apply(actualScrypt,crypto,[candidate,...args]);
+    delayedChecks.push(args.at(-1));
+    checkStarted.resolve();
+  });
+  syncBuiltinESMExports();
+  const check=()=>signInRoute(new Request('http://localhost:3000/api/auth/sign-in',{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({email:legacyAccount.email,password:probe}),
+  }));
+  const admitted=check();
+  try {
+    await Promise.race([checkStarted.promise,admitted.then(()=>assert.fail('Expected a pending legacy password check'))]);
+    const busy=await check();
+    assert.equal(busy.status,429);
+    assert.equal(delayedChecks.length,1);
+    assert.equal((await getSession(unrelatedToken,companyId)).publicUser.id,requesterId);
+  } finally {
+    for(const callback of delayedChecks)callback(null,Buffer.alloc(64));
+    hashFixture.mock.restore();
+    syncBuiltinESMExports();
+    await admitted;
+  }
+  assert.equal((await admitted).status,401);
   const independentAccount = await addUser('requester');
   const independent = {
     account: independentAccount,

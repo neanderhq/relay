@@ -13,6 +13,8 @@ const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 // Leave room in the database pool for other requests, even during legacy enrollment.
 const MAX_SIGN_IN_TRANSACTIONS = 4;
+const MAX_LEGACY_PASSWORD_CHECKS = 2;
+const checkingLegacyPassword = new Set<string>();
 const signingIn = new Set<string>();
 let activeSignInTransactions = 0;
 const sessionRevocations = (userId: string | typeof users.id) =>
@@ -64,8 +66,23 @@ export async function signIn(email: string, password: string) {
     if (!candidate) return null;
     const original = candidate.user;
     const enrolling = identity !== null && !original.managedIdentity;
-    const verified = enrolling ? null : await authenticatePassword(identity, original, password);
-    if (enrolling ? !await verifyPassword(password, original.passwordHash) : !verified) return null;
+    let verified: Awaited<ReturnType<typeof authenticatePassword>> = null;
+    if (original.managedIdentity) {
+      verified = await authenticatePassword(identity, original, password);
+    } else {
+      // Bound pending scrypt work before it reaches Node's shared worker pool.
+      if (checkingLegacyPassword.has(address) || checkingLegacyPassword.size >= MAX_LEGACY_PASSWORD_CHECKS)
+        throw new IdentityThrottled();
+      checkingLegacyPassword.add(address);
+      try {
+        if (enrolling) {
+          if (!await verifyPassword(password, original.passwordHash)) return null;
+        } else verified = await authenticatePassword(identity, original, password);
+      } finally {
+        checkingLegacyPassword.delete(address);
+      }
+    }
+    if (!enrolling && !verified) return null;
     if (signingIn.has(address) || activeSignInTransactions >= MAX_SIGN_IN_TRANSACTIONS) throw new IdentityThrottled();
     signingIn.add(address);
     activeSignInTransactions++;
