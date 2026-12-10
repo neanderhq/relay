@@ -11,6 +11,53 @@ const origin = 'http://localhost';
 const children = [];
 let browser;
 
+test('first-run setup stays open when the provider proof meets its revocation cutoff', async (t) => {
+  const sql = postgres(requireDatabaseUrl(), { prepare: false });
+  const environment = {
+    RELAY_PUBLIC_URL: 'http://localhost',
+    RELAY_QUEUE_SECRET: 'fictional-relay-first-run-auth-fixture',
+    NEANDER_AUTH_PROJECT_ID: 'relay-isolated-setup',
+    NEANDER_AUTH_TENANT_ID: 'relay-fixture-tenant',
+    NEANDER_AUTH_API_KEY: 'fictional-setup-key',
+    NEANDER_AUTH_PROVIDERS: 'password',
+    FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:7997',
+  };
+  const prior = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
+  Object.assign(process.env, environment);
+  t.after(async () => {
+    for (const [key,value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await sql.end();
+  });
+  const { managedIdentity } = await import('../lib/auth/managed-identity.ts');
+  const { POST: setup } = await import('../app/api/setup/route.ts');
+  const { GET: setupStatus } = await import('../app/api/setup/status/route.ts');
+  const identity = managedIdentity();
+  const email = 'first-run-revocation@example.test';
+  const cutoff = Math.floor(Date.now()/1000);
+  let uid;
+  const providerUser = () => ({ uid, email, metadata: {}, tokensValidAfterTime: new Date(cutoff*1000).toISOString() });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ idToken: 'fictional-setup-proof' }));
+  t.mock.method(identity.tenant, 'getUserByEmail', async () => { throw Object.assign(new Error('fixture absent'), { code: 'auth/user-not-found' }); });
+  t.mock.method(identity.tenant, 'createUser', async input => { uid = input.uid; return providerUser(); });
+  t.mock.method(identity.tenant, 'getUser', async () => providerUser());
+  t.mock.method(identity.tenant, 'verifyIdToken', async () => ({
+    uid, email, auth_time: cutoff, firebase: { tenant: identity.tenantId },
+  }));
+  const result = await setup(new Request(origin+'/api/setup', {
+    method: 'POST', headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ setupKey: process.env.COMPANY_SETUP_KEY, email, password: 'Fictional first-run password',
+      companyName: 'First Run Relay Revocation Fixture', adminName: 'Fixture administrator', timezone: 'UTC' }),
+  }));
+  assert.equal(result.status, 503);
+  assert.equal(result.headers.get('set-cookie'), null);
+  assert.deepEqual(await (await setupStatus()).json(), { setupOpen: true });
+  const [account] = await sql`select count(*)::int as count from users where email=${email}`;
+  assert.equal(account.count, 0);
+});
+
 test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const originalPublicUrl = process.env.RELAY_PUBLIC_URL;
   t.after(() => {

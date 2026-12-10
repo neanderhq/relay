@@ -4,7 +4,7 @@ import { getDb } from '../../db/client.ts';
 import { companies, memberships, sessions, users, slaPolicies } from '../../db/schema.ts';
 import { defaultTargets, defaultWorkingHours } from '../sla/service.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { initializePassword, lockIdentity, managedIdentity } from './managed-identity.ts';
+import { initializePassword, lockIdentity, managedIdentity, requireCurrentProviderAuthentication } from './managed-identity.ts';
 
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 export class SetupInputError extends Error {}
@@ -36,6 +36,8 @@ export async function createFirstCompany(input: { companyName: string; timezone:
     const identity = managedIdentity();
     if (identity) await lockIdentity(tx, email);
     const { credentials, providerAuthenticatedAt } = await initializePassword(identity, { email, name: adminName, managedIdentity: null }, input.password);
+    const createdAt = new Date();
+    await requireCurrentProviderAuthentication({ email, name: adminName, managedIdentity: credentials.managedIdentity }, createdAt, providerAuthenticatedAt);
     const [company] = await tx.insert(companies).values({
       name: companyName,
       slug: `${companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'relay'}-${randomUUID().slice(0, 8)}`,
@@ -46,7 +48,7 @@ export async function createFirstCompany(input: { companyName: string; timezone:
     const [user] = await tx.insert(users).values({ email, name: adminName, ...credentials }).returning();
     await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
     const token = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt: new Date(), expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) });
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt, expiresAt: new Date(createdAt.getTime() + 14 * 24 * 60 * 60 * 1000) });
     return { company, user, token };
   });
 }
