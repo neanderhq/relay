@@ -141,6 +141,13 @@
       "when": 1795451000000,
       "tag": "0020_managed_mail",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1795451100000,
+      "tag": "0021_session_provider_auth_time",
+      "breakpoints": true
     }
   ]
 }

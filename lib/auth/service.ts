@@ -32,7 +32,8 @@ export async function getSession(token: string | undefined, companyId?: string) 
     .from(sessions).innerJoin(users, eq(users.id, sessions.userId)).innerJoin(memberships, eq(memberships.userId, users.id))
     .where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()), eq(users.active, true), eq(memberships.active, true), companyId ? eq(memberships.companyId, companyId) : undefined));
   const row = rows[0];
-  if (!row || row.user.passwordChangedAt > row.session.createdAt || !await linkedSessionIsCurrent(row.user, row.session.createdAt)) return null;
+  if (!row || row.user.passwordChangedAt > row.session.createdAt ||
+      !await linkedSessionIsCurrent(row.user, row.session.createdAt, row.session.providerAuthenticatedAt)) return null;
   return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
 }
 
@@ -79,11 +80,12 @@ export async function signIn(email: string, password: string) {
       const [membership] = await tx.select().from(memberships)
         .where(and(eq(memberships.userId, user.id), eq(memberships.active, true))).limit(1).for('share');
       if (!membership) return null;
-      const credentials = verified ?? await authenticatePassword(identity, user, password);
-      if (!credentials) return null;
+      const authentication = verified ?? await authenticatePassword(identity, user, password);
+      if (!authentication) return null;
+      const { credentials, providerAuthenticatedAt } = authentication;
       if (enrolling) await tx.update(users).set(credentials).where(eq(users.id, user.id));
       const token = newOpaqueToken();
-      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
+      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
       return { token, user: safeUser(user, membership as { companyId: string; role: Role }) };
     });
   } catch (error) {
@@ -188,10 +190,11 @@ export async function acceptInvitation(token: string, name: string, password: st
     if (existing && !existing.active) throw new Error('Sign in with your existing Relay password to accept this invitation');
     const enrolling = !existing || Boolean(imported && !existing.managedIdentity);
     if (enrolling && (!name.trim() || name.length > 200)) throw new Error('Name is required');
-    const credentials = enrolling
+    const authentication = enrolling
       ? await initializePassword(identity, existing ?? { email, name: name.trim(), managedIdentity: null }, password)
       : await authenticatePassword(identity, existing, password);
-    if (!credentials) throw new Error('Sign in with your existing Relay password to accept this invitation');
+    if (!authentication) throw new Error('Sign in with your existing Relay password to accept this invitation');
+    const { credentials, providerAuthenticatedAt } = authentication;
     const now = new Date();
     if (existing && (imported || credentials.managedIdentity !== existing.managedIdentity)) {
       await tx.update(users).set(imported ? { ...credentials, passwordChangedAt: now } : credentials).where(eq(users.id, existing.id));
@@ -201,7 +204,7 @@ export async function acceptInvitation(token: string, name: string, password: st
     const [claimed] = await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.id, row.invitation.id), isNull(invitations.usedAt))).returning(); if (!claimed) return null;
     await tx.insert(memberships).values({ userId: user.id, companyId: row.invitation.companyId, role: row.invitation.role }).onConflictDoUpdate({ target: [memberships.userId, memberships.companyId], set: { role: row.invitation.role, active: true } });
     const session = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), providerAuthenticatedAt, createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
     return { token: session, companyId: row.invitation.companyId };
   });
 }

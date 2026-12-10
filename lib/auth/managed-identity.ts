@@ -57,6 +57,7 @@ type Runtime = ReturnType<typeof managedIdentity>;
 type Account = { email: string; name: string; managedIdentity: string | null };
 type Credential = Account & { passwordHash: string };
 type PasswordValues = { passwordHash: string; managedIdentity: string | null };
+type Authentication = { credentials: PasswordValues; providerAuthenticatedAt: Date | null };
 
 export function lockIdentity(db: Pick<ReturnType<typeof getDb>, 'execute'>, email: string) {
   return db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('relay-managed-identity'), hashtext(${email}))`);
@@ -83,8 +84,8 @@ async function findNativeUser(identity: NonNullable<Runtime>, email: string) {
   }
 }
 
-async function matchesPassword(identity: NonNullable<Runtime>, email: string, password: string, uid: string) {
-  if (!password || password.length > 200) return false;
+async function nativePasswordAuthTime(identity: NonNullable<Runtime>, email: string, password: string, uid: string) {
+  if (!password || password.length > 200) return null;
   let response: Response;
   let payload: { idToken?: unknown; error?: { message?: string } };
   try {
@@ -97,16 +98,17 @@ async function matchesPassword(identity: NonNullable<Runtime>, email: string, pa
   } catch { throw new IdentityUnavailable(); }
   if (!response.ok) {
     const reason = String(payload.error?.message ?? '').split(' : ')[0];
-    if (['EMAIL_NOT_FOUND', 'INVALID_PASSWORD', 'INVALID_LOGIN_CREDENTIALS', 'USER_DISABLED'].includes(reason)) return false;
+    if (['EMAIL_NOT_FOUND', 'INVALID_PASSWORD', 'INVALID_LOGIN_CREDENTIALS', 'USER_DISABLED'].includes(reason)) return null;
     if (reason === 'TOO_MANY_ATTEMPTS_TRY_LATER') throw new IdentityThrottled();
     throw new IdentityUnavailable();
   }
   if (typeof payload.idToken !== 'string') throw new IdentityUnavailable();
   try {
     const claim = await identity.tenant.verifyIdToken(payload.idToken, true);
-    return claim.uid === uid && claim.email?.toLowerCase() === email && claim.firebase.tenant === identity.tenantId;
+    if (claim.uid !== uid || claim.email?.toLowerCase() !== email || claim.firebase.tenant !== identity.tenantId) return null;
+    return Number.isSafeInteger(claim.auth_time) && claim.auth_time > 0 ? new Date(claim.auth_time * 1000) : null;
   } catch (error) {
-    if (['auth/id-token-revoked', 'auth/user-disabled', 'auth/mismatching-tenant-id'].includes(providerCode(error) ?? '')) return false;
+    if (['auth/id-token-revoked', 'auth/user-disabled', 'auth/mismatching-tenant-id'].includes(providerCode(error) ?? '')) return null;
     throw new IdentityUnavailable();
   }
 }
@@ -132,24 +134,27 @@ function linkedValues(identity: NonNullable<Runtime>, uid: string): PasswordValu
   return { managedIdentity: identity.realm + uid, passwordHash: 'managed' };
 }
 
-export async function initializePassword(identity: Runtime, account: Account, password: string): Promise<PasswordValues> {
+export async function initializePassword(identity: Runtime, account: Account, password: string): Promise<Authentication> {
   assertPassword(password);
-  if (!identity) return { managedIdentity: null, passwordHash: await hashPassword(password) };
+  if (!identity) return { credentials: { managedIdentity: null, passwordHash: await hashPassword(password) }, providerAuthenticatedAt: null };
   const uid = expectedUid(identity, account);
   const user = await findNativeUser(identity, account.email) ?? await createNativeUser(identity, account, uid, password);
-  if (user.uid !== uid || user.disabled || !(await matchesPassword(identity, account.email, password, uid))) throw new IdentityMismatch();
-  return linkedValues(identity, uid);
+  if (user.uid !== uid || user.disabled) throw new IdentityMismatch();
+  const providerAuthenticatedAt = await nativePasswordAuthTime(identity, account.email, password, uid);
+  if (!providerAuthenticatedAt) throw new IdentityMismatch();
+  return { credentials: linkedValues(identity, uid), providerAuthenticatedAt };
 }
 
-export async function authenticatePassword(identity: Runtime, account: Credential, password: string): Promise<PasswordValues | null> {
+export async function authenticatePassword(identity: Runtime, account: Credential, password: string): Promise<Authentication | null> {
   const existing = { managedIdentity: account.managedIdentity, passwordHash: account.passwordHash };
   if (account.managedIdentity) {
     if (!identity) throw new IdentityUnavailable();
-    return await matchesPassword(identity, account.email, password, expectedUid(identity, account)) ? existing : null;
+    const providerAuthenticatedAt = await nativePasswordAuthTime(identity, account.email, password, expectedUid(identity, account));
+    return providerAuthenticatedAt ? { credentials: existing, providerAuthenticatedAt } : null;
   }
   if (!(await verifyPassword(password, account.passwordHash))) return null;
   // The previous hash authorizes one-time enrollment. It never issues a managed session.
-  return identity ? initializePassword(identity, account, password) : existing;
+  return identity ? initializePassword(identity, account, password) : { credentials: existing, providerAuthenticatedAt: null };
 }
 
 export async function replacePassword(identity: Runtime, account: Account, password: string): Promise<PasswordValues> {
@@ -159,7 +164,7 @@ export async function replacePassword(identity: Runtime, account: Account, passw
   }
   const uid = expectedUid(identity, account);
   const current = await findNativeUser(identity, account.email);
-  if (!current && !account.managedIdentity) return initializePassword(identity, account, password);
+  if (!current && !account.managedIdentity) return (await initializePassword(identity, account, password)).credentials;
   if (!current || current.uid !== uid || current.disabled) throw new IdentityMismatch();
   try {
     await identity.tenant.updateUser(uid, { password });
@@ -168,7 +173,7 @@ export async function replacePassword(identity: Runtime, account: Account, passw
   return linkedValues(identity, uid);
 }
 
-export async function linkedSessionIsCurrent(account: Account, createdAt: Date) {
+export async function linkedSessionIsCurrent(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null) {
   if (!account.managedIdentity) return true;
   const identity = managedIdentity();
   if (!identity) return false;
@@ -181,6 +186,7 @@ export async function linkedSessionIsCurrent(account: Account, createdAt: Date) 
   if (user.disabled || user.email?.toLowerCase() !== account.email) return false;
   const nativeCreated = Date.parse(user.metadata.creationTime ?? '') || 0;
   const revokedAfter = Date.parse(user.tokensValidAfterTime ?? '') || 0;
+  if (providerAuthenticatedAt) return revokedAfter <= providerAuthenticatedAt.getTime();
   // A legacy Relay cookie predates native enrollment. Enrollment itself does not revoke it.
   return revokedAfter <= Math.max(nativeCreated, createdAt.getTime());
 }

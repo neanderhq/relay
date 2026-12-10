@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac } from 'node:crypto';
 import { after, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { fixture, requireDatabaseUrl } from './integration-support.mjs';
 process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-characters';
@@ -49,6 +50,114 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     assert.equal(await getSession(token, companyA.id), null);
     await sql`delete from companies where id in (${companyA.id}, ${companyB.id})`;
   } finally { await sql.end();  }
+});
+
+test('a forbidden people edit returns while the target account is locked', async (t) => {
+  const { sql, companyId, addUser } = await fixture(t);
+  const administrator = await addUser('admin');
+  const manager = await addUser('it_manager');
+  const { createSession } = await import('../lib/auth/service.ts');
+  const { PATCH } = await import('../app/api/people/[userId]/route.ts');
+  const cookie = await createSession(manager.id);
+  await sql.begin(async tx => {
+    await tx`select id from users where id=${administrator.id} for update`;
+    const response = await Promise.race([
+      PATCH(new Request(`http://localhost:3000/api/people/${administrator.id}?companyId=${companyId}`, {
+        method:'PATCH',headers:{cookie:`relay_session=${cookie}`,'content-type':'application/json'},
+        body:JSON.stringify({name:'Denied fixture edit'}),
+      }),{params:Promise.resolve({userId:administrator.id})}),
+      delay(2000,undefined,{ref:false}).then(()=>assert.fail('A denied edit waited on the administrator lock')),
+    ]);
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).error,'Role is not permitted');
+  });
+});
+
+test('provider password recovery invalidates an older sign-in even when Relay rolls back', async (t) => {
+  const { sql, companyId, addUser } = await fixture(t);
+  const account = await addUser('admin');
+  const environment = {
+    NEANDER_AUTH_PROJECT_ID:'demo-relay-password-recovery',NEANDER_AUTH_TENANT_ID:'fixture-tenant',
+    NEANDER_AUTH_API_KEY:'fixture-key',NEANDER_AUTH_PROVIDERS:'password',FIREBASE_AUTH_EMULATOR_HOST:'127.0.0.1:9099',
+  };
+  const previous = Object.keys(environment).map(key=>[key,process.env[key]]);
+  t.after(()=>{
+    for(const [key,value] of previous){
+      if(value===undefined)delete process.env[key];
+      else process.env[key]=value;
+    }
+  });
+  Object.assign(process.env,environment);
+  const { managedIdentity } = await import('../lib/auth/managed-identity.ts');
+  const { tokenDigest } = await import('../lib/auth/crypto.ts');
+  const { POST: signIn } = await import('../app/api/auth/sign-in/route.ts');
+  const { POST: reset } = await import('../app/api/auth/recovery/reset/route.ts');
+  const { GET: people } = await import('../app/api/people/route.ts');
+  const identity = managedIdentity();
+  const uid = 'fixture-' + account.id;
+  const originalPassword = 'Original fictional Relay login';
+  const replacement = 'Replacement fictional Relay login';
+  const oldAuthTime = Math.floor(Date.now()/1000)-8;
+  let revokedAt = 0;
+  let providerPassword = originalPassword;
+  const verified = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const token = 'isolated-rollback-password-reset';
+  const providerUser = () => ({ uid,email:account.email,metadata:{},tokensValidAfterTime:new Date(revokedAt*1000).toISOString() });
+  await sql`update users set managed_identity=${identity.realm+uid},password_hash='managed' where id=${account.id}`;
+  const [original] = await sql`select password_changed_at from users where id=${account.id}`;
+  await sql`insert into recovery_tokens(user_id,token_hash,expires_at) values (${account.id},${tokenDigest(token)},now()+interval '1 hour')`;
+  t.mock.method(globalThis,'fetch',async (_url,options)=>{
+    const { password } = JSON.parse(options.body);
+    if(password!==providerPassword)return Response.json({error:{message:'INVALID_PASSWORD'}},{status:400});
+    return Response.json({idToken:password===originalPassword?'older-fixture-token':'current-fixture-token'});
+  });
+  t.mock.method(identity.tenant,'verifyIdToken',async idToken=>{
+    const older=idToken==='older-fixture-token';
+    if(older){verified.resolve();await release.promise;}
+    return {uid,email:account.email,auth_time:older?oldAuthTime:Math.floor(Date.now()/1000),firebase:{tenant:identity.tenantId}};
+  });
+  t.mock.method(identity.tenant,'getUserByEmail',async ()=>providerUser());
+  t.mock.method(identity.tenant,'getUser',async ()=>providerUser());
+  t.mock.method(identity.tenant,'updateUser',async (_uid,input)=>{providerPassword=input.password;return providerUser();});
+  t.mock.method(identity.tenant,'revokeRefreshTokens',async ()=>{revokedAt=Math.floor(Date.now()/1000);});
+  const post = (path,body)=>new Request('http://localhost:3000/api/auth/'+path,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),
+  });
+  const login = password=>signIn(post('sign-in',{email:account.email,password}));
+  const earlier = login(originalPassword);
+  try {
+    await Promise.race([verified.promise,earlier.then(()=>assert.fail('Expected the prior native authentication'))]);
+    await sql.unsafe(`
+      CREATE FUNCTION relay_fixture_reject_recovery() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'fixture recovery commit rejected'; END; $$;
+      CREATE TRIGGER relay_fixture_reject_recovery BEFORE UPDATE ON recovery_tokens
+        FOR EACH ROW EXECUTE FUNCTION relay_fixture_reject_recovery();
+    `);
+    try {
+      await assert.rejects(reset(post('recovery/reset',{token,password:replacement})), error=>
+        error.cause?.message==='fixture recovery commit rejected');
+    } finally {
+      await sql.unsafe('DROP TRIGGER relay_fixture_reject_recovery ON recovery_tokens; DROP FUNCTION relay_fixture_reject_recovery();');
+    }
+    assert.equal(providerPassword,replacement);
+    assert.ok(revokedAt>oldAuthTime);
+    const [local] = await sql`select u.password_changed_at,r.used_at from users u join recovery_tokens r on r.user_id=u.id where u.id=${account.id}`;
+    assert.deepEqual(local,{password_changed_at:original.password_changed_at,used_at:null});
+  } finally {
+    release.resolve();
+  }
+  const previousLogin = await earlier;
+  assert.equal(previousLogin.status,200);
+  const cookie = previousLogin.headers.get('set-cookie').split(';')[0];
+  const requestPeople = session=>people(new Request(`http://localhost:3000/api/people?companyId=${companyId}`,{headers:{cookie:session}}));
+  assert.equal((await requestPeople(cookie)).status,403);
+  const [lease] = await sql`select provider_authenticated_at,created_at from sessions where user_id=${account.id}`;
+  assert.equal(lease.provider_authenticated_at.getTime(),oldAuthTime*1000);
+  assert.ok(lease.created_at>lease.provider_authenticated_at);
+  const freshLogin = await login(replacement);
+  assert.equal(freshLogin.status,200);
+  assert.equal((await requestPeople(freshLogin.headers.get('set-cookie').split(';')[0])).status,200);
 });
 
 test('managed sign-in limits pending attempts and rechecks account state before issuing sessions', async (t) => {
@@ -103,7 +212,7 @@ test('managed sign-in limits pending attempts and rechecks account state before 
   });
   t.mock.method(identity.tenant, 'verifyIdToken', async () => {
     const { account, uid } = verification.getStore();
-    return { uid, email: account.email, firebase: { tenant: identity.tenantId } };
+    return { uid, email: account.email, auth_time: Math.floor(Date.now()/1000), firebase: { tenant: identity.tenantId } };
   });
   t.mock.method(identity.tenant, 'getUser', async (uid) => {
     const attempt = attempts.find((entry) => entry.uid === uid);
