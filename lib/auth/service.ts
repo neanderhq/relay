@@ -71,7 +71,8 @@ export async function getSession(token: string | undefined, companyId?: string) 
     .where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()), eq(users.active, true), eq(memberships.active, true), companyId ? eq(memberships.companyId, companyId) : undefined));
   const row = rows[0];
   if (!row || row.user.passwordChangedAt > row.session.createdAt ||
-      !await linkedSessionIsCurrent(row.user, row.session.createdAt, row.session.providerAuthenticatedAt, row.session.localCredential)) return null;
+      !await linkedSessionIsCurrent(row.user, row.session.createdAt, row.session.providerAuthenticatedAt,
+        row.session.localCredential, row.session.legacyManagedSession)) return null;
   return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
 }
 

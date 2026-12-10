@@ -173,7 +173,7 @@ export async function replacePassword(identity: Runtime, account: Account, passw
   return linkedValues(identity, uid);
 }
 
-export async function linkedSessionIsCurrent(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null, localCredential = false) {
+export async function linkedSessionIsCurrent(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null, localCredential = false, legacyManagedSession = false) {
   if (!account.managedIdentity) return true;
   const identity = managedIdentity();
   if (!identity) return false;
@@ -184,12 +184,17 @@ export async function linkedSessionIsCurrent(account: Account, createdAt: Date, 
     throw new IdentityUnavailable();
   }
   if (user.disabled || user.email?.toLowerCase() !== account.email) return false;
-  const nativeCreated = Date.parse(user.metadata.creationTime ?? '') || 0;
-  const revokedAfter = Date.parse(user.tokensValidAfterTime ?? '') || 0;
+  const revokedAfter = user.tokensValidAfterTime == null ? 0 : Date.parse(user.tokensValidAfterTime);
+  if (!Number.isFinite(revokedAfter)) return false;
   // Provider authentication and revocation share a seconds-resolution clock.
   if (providerAuthenticatedAt) return revokedAfter < providerAuthenticatedAt.getTime();
-  // Older linked accounts have timestamp evidence. Newly issued local leases carry explicit provenance.
-  return nativeCreated > 0 && (localCredential || createdAt.getTime() < nativeCreated) && revokedAfter < nativeCreated;
+  const nativeCreated = Date.parse(user.metadata.creationTime ?? '');
+  if (!Number.isFinite(nativeCreated) || nativeCreated <= 0) return false;
+  if (localCredential || createdAt.getTime() < nativeCreated) return revokedAfter < nativeCreated;
+  // Migrated managed sessions have no provider authentication time. A revocation
+  // in the creation second could be newer than the session, so require reauthentication.
+  const enrollmentSecond = Math.floor(nativeCreated / 1000) * 1000;
+  return legacyManagedSession && revokedAfter < enrollmentSecond;
 }
 
 export async function requireCurrentProviderAuthentication(account: Account, createdAt: Date, providerAuthenticatedAt: Date | null) {
