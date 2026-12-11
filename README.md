@@ -10,6 +10,8 @@ Relay is a reusable [Neander](https://neander.ai) template. Selecting it seeds a
 
 Neander provisions a Google Identity Platform tenant for Relay. It verifies passwords and binds sign-in to that tenant. Relay keeps each existing user ID, company membership, role and session. Seeded and earlier local accounts prove their existing password once to enroll. After enrollment, their local hash is cleared. The app still owns invitation and recovery links and permissions.
 
+When upgrading to provider-verified sessions, a managed account may need to sign in once if its older session lacks provider proof and the provider reports a revocation. Use the current password, including after recovery.
+
 This public repository contains the app, publishing recipe, sample data and credential-free CI. Neander's private publisher verifies committed source, scans the built image and registers completed releases. Images are stored in Artifact Registry and release metadata/gallery assets in Cloud Storage; source remains on GitHub. No provider account or live company data is included.
 
 ## Run locally

@@ -74,6 +74,50 @@ test('a forbidden people edit returns while the target account is locked', async
   });
 });
 
+test('queued sign-in candidates leave capacity for authenticated reads', async (t) => {
+  const { companyId, addUser } = await fixture(t);
+  const { createSession } = await import('../lib/auth/service.ts');
+  const { getSql } = await import('../db/client.ts');
+  const { GET: people } = await import('../app/api/people/route.ts');
+  const { POST: signIn } = await import('../app/api/auth/sign-in/route.ts');
+  const administrator = await addUser('admin');
+  const candidates = await Promise.all(Array.from({length:3},()=>addUser('requester')));
+  const cookie = await createSession(administrator.id);
+  const pool = getSql();
+  const query = pool.query.bind(pool);
+  const twoStarted = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let held = 0, peak = 0;
+  t.mock.method(pool,'query',async (statement,...args)=>{
+    const source = typeof statement==='string'?statement:statement.text;
+    if (!source.includes('string_agg') || !source.includes('people_audit')) return query(statement,...args);
+    const client = await pool.connect();
+    try {
+      held++;
+      peak=Math.max(peak,held);
+      if(held===2)twoStarted.resolve();
+      await resume.promise;
+      return await client.query(statement,...args);
+    } finally {
+      held--;
+      client.release();
+    }
+  });
+  const pending=candidates.map(({email})=>signIn(new Request('http://localhost:3000/api/auth/sign-in',{
+    method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({email,password:'Invalid fixture password'}),
+  })));
+  try {
+    await Promise.race([twoStarted.promise,delay(1000,undefined,{ref:false}).then(()=>assert.fail('Expected two candidate reads'))]);
+    const response=await people(new Request('http://localhost:3000/api/people?companyId='+companyId,{
+      headers:{cookie:'relay_session='+cookie},
+    }));
+    assert.equal(response.status,200);
+  } finally { resume.resolve(); }
+  assert.deepEqual((await Promise.all(pending)).map(response=>response.status),[401,401,401]);
+  assert.equal(peak,2);
+});
+
 test('provider password recovery invalidates an older sign-in even when Relay rolls back', async (t) => {
   const { sql, companyId, otherCompanyId, userId, addUser } = await fixture(t);
   const account = await addUser('admin');

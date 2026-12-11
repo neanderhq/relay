@@ -155,6 +155,13 @@
       "when": 1795451200000,
       "tag": "0022_session_local_credential",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795451300000,
+      "tag": "0023_people_audit_target_action",
+      "breakpoints": true
     }
   ]
 }

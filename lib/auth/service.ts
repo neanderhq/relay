@@ -13,6 +13,10 @@ const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 // Leave room in the database pool for other requests, even during legacy enrollment.
 const MAX_SIGN_IN_TRANSACTIONS = 4;
+const candidateReads = {
+  active: new Set<string>(), waiting: new Map<string, () => void>(),
+  activeLimit: 2, waitingLimit: 8, waitMs: 500,
+};
 const managedPasswordChecks = {
   active: new Set<string>(), waiting: new Map<string, () => void>(),
   activeLimit: 4, waitingLimit: 8, waitMs: 2500,
@@ -59,6 +63,23 @@ function releasePasswordCheck(address: string, checks: typeof legacyPasswordChec
   resume();
 }
 
+async function readSignInCandidate(db: ReturnType<typeof getDb>, address: string) {
+  await admitPasswordCheck(address, candidateReads);
+  try {
+    // Capture the account and its recovery history in the same statement snapshot.
+    const [candidate] = await db.select({
+      user: users,
+      revocationIds: sql<string>`(${db.select(sessionRevocationHistory).from(peopleAudit)
+        .where(sessionRevocations(users.id))})`,
+    }).from(users)
+      .innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.active, true)))
+      .where(and(eq(users.email, address), eq(users.active, true))).limit(1);
+    return candidate;
+  } finally {
+    releasePasswordCheck(address, candidateReads);
+  }
+}
+
 export async function createSession(userId: string) {
   const token = newOpaqueToken();
   await getDb().insert(sessions).values({ userId, tokenHash: tokenDigest(token), expiresAt: expiry(SESSION_DAYS * 24),
@@ -94,14 +115,7 @@ export async function signIn(email: string, password: string) {
   try {
     const identity = managedIdentity();
     const db = getDb();
-    // Capture the account and its recovery history in the same statement snapshot.
-    const [candidate] = await db.select({
-      user: users,
-      revocationIds: sql<string>`(${db.select(sessionRevocationHistory).from(peopleAudit)
-        .where(sessionRevocations(users.id))})`,
-    }).from(users)
-      .innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.active, true)))
-      .where(and(eq(users.email, address), eq(users.active, true))).limit(1);
+    const candidate = await readSignInCandidate(db, address);
     if (!candidate) return null;
     const original = candidate.user;
     const enrolling = identity !== null && !original.managedIdentity;

@@ -78,6 +78,9 @@ test('populated session migration preserves managed sessions only with clear pro
     assert.equal((await protectedRequest()).status, 200);
     tokensValidAfterTime = new Date(Math.floor(enrolledAt.getTime() / 1000) * 1000).toISOString();
     assert.equal((await protectedRequest()).status, 403);
+    // A locally newer cookie still needs fresh provider proof after a recovery.
+    tokensValidAfterTime = new Date(saved.created_at.getTime() - 1000).toISOString();
+    assert.equal((await protectedRequest()).status, 403);
     tokensValidAfterTime = new Date().toISOString();
     assert.equal((await protectedRequest()).status, 403);
     tokensValidAfterTime = 'unavailable fixture time';

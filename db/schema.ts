@@ -47,7 +47,7 @@ export const peopleAudit = pgTable('people_audit', {
   action: text('action').notNull(),
   details: jsonb('details').$type<Record<string, unknown>>().notNull(),
   createdAt: createdAt(),
-});
+}, (t) => [index('people_audit_target_action_idx').on(t.targetUserId, t.action)]);
 
 export const tickets = pgTable('tickets', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
