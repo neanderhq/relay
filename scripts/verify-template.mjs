@@ -56,7 +56,7 @@ async function main(){
   await new Promise((resolve,reject)=>{mailApi.once('error',reject);mailApi.listen(0,process.platform==='linux'?'127.0.0.1':'0.0.0.0',resolve);});
   const fixtureHost=process.platform==='linux'?'127.0.0.1':'host.docker.internal';
   const runtimeDatabase=new URL(database);if(process.platform==='darwin')runtimeDatabase.hostname='host.docker.internal';
-  const keys=['RELAY_QUEUE_SECRET','RELAY_BACKUP_SIGNING_KEY','RELAY_RECOVERY_SECRET','COMPANY_SETUP_KEY','JOB_TICK_SECRET'];for(const key of keys)assert.ok(process.env[key]?.length>=32,'Supply generated '+key);
+  const keys=['RELAY_QUEUE_SECRET','RELAY_BACKUP_SIGNING_KEY','RELAY_RECOVERY_SECRET','JOB_TICK_SECRET'];for(const key of keys)assert.ok(process.env[key]?.length>=32,'Supply generated '+key);
   const bundle=join(directory,'environment');await writeFile(bundle,`DATABASE_URL=${runtimeDatabase.href}\nRELAY_PUBLIC_URL=${origin}\nNEANDER_EMAIL_INBOUND_ADDRESS=${inboxAddress}\nNEANDER_EMAIL_API_URL=https://${fixtureHost}:${mailApi.address().port}\nAWS_REGION=us-east-1\nAWS_ACCESS_KEY_ID=fixture-mail-key\nAWS_SECRET_ACCESS_KEY=fictional-runtime-signing-key\nNODE_EXTRA_CA_CERTS=/run/relay-fixture-ca.pem\nRELAY_LOCAL_IDENTITY_FIXTURE=1\n`+keys.map(key=>key+'='+process.env[key]+'\n').join(''),{mode:0o644});
   const networking=process.platform==='linux'?['--network','host','--env',`PORT=${hostPort}`]:['--publish','127.0.0.1::8080'];
   await exec('docker',['run','--detach','--name',name,'--mount',`type=bind,src=${bundle},dst=/run/secrets/neander_environment,readonly`,'--mount',`type=bind,src=${cert},dst=/run/relay-fixture-ca.pem,readonly`,...networking,image],{timeout:60000});started=true;await ready();

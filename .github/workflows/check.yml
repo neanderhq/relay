@@ -81,7 +81,6 @@ jobs:
       RELAY_BACKUP_SIGNING_KEY: template-ci-only-relay-BACKUP_SIGNING_KEY-32-characters
       RELAY_RECOVERY_SECRET: template-ci-only-relay-RECOVERY_SECRET-32-characters
       MAIL_INGEST_TOKEN: template-ci-only-relay-MAIL_INGEST_TOKEN-32-characters
-      COMPANY_SETUP_KEY: template-ci-only-relay-COMPANY_SETUP_KEY-32-characters
       JOB_TICK_SECRET: template-ci-only-relay-JOB_TICK_SECRET-32-characters
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
