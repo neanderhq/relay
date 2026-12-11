@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Button } from '../../../components/ui/button';
 import { Input } from '../../../components/ui/input';
+import AuthFrame from '../../../components/auth-frame';
 
 function InvitationAcceptanceForm() {
   const searchParams = useSearchParams();
@@ -35,8 +36,7 @@ function InvitationAcceptanceForm() {
     }
   }
 
-  return <main className="authPage"><section className="authCard">
-    <Link className="brandMark" href="/" aria-label="Relay home">Relay</Link>
+  return <AuthFrame>
     <h1>Accept your Relay invitation</h1>
     {token ? <>
       <p className="authIntro">Join your company’s service desk using the account from your invitation.</p>
@@ -48,8 +48,8 @@ function InvitationAcceptanceForm() {
         {error && <p role="alert" className="authError">{error}</p>}
       </form>
     </> : <p role="alert" className="authError">Open the full link from your invitation email. Ask the sender for a new invitation if the link is missing.</p>}
-    <nav className="authLinks"><Link href="/login">Back to sign in</Link></nav>
-  </section></main>;
+    <nav className="authLinks" aria-label="Other options"><Link className="authGhost" href="/login">Back to sign in</Link></nav>
+  </AuthFrame>;
 }
 
 export default function AcceptInvitationPage() {
