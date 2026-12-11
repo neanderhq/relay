@@ -1,6 +1,8 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
+import AuthFrame from '../../components/auth-frame';
 
 export default function ForgotPasswordPage() {
   const [sent, setSent] = useState(false);
@@ -16,9 +18,9 @@ export default function ForgotPasswordPage() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to request a password reset'); }
     finally { setSubmitting(false); }
   }
-  return <main className="authPage"><section className="authCard"><h1>Forgot your password?</h1>{sent ? <p role="status" className="authIntro">If that address belongs to an active Relay account, a reset link will be sent.</p> : <form className="authForm" onSubmit={submit}>
+  return <AuthFrame><h1>Forgot your password?</h1><p className="authIntro">Enter your account email and we will send a reset link.</p>{sent ? <p role="status" className="authIntro">If that address belongs to an active Relay account, a reset link will be sent.</p> : <form className="authForm" onSubmit={submit}>
     <label>Email <input name="email" type="email" autoComplete="email" required /></label>
     <button type="submit" disabled={submitting}>{submitting ? 'Sending…' : 'Send reset link'}</button>
     {error && <p role="alert" className="authError">{error}</p>}
-  </form>}</section></main>;
+  </form>}<nav className="authLinks" aria-label="Other options"><Link className="authGhost" href="/login">Back to sign in</Link></nav></AuthFrame>;
 }

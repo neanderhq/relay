@@ -9,7 +9,9 @@
   recorded, and adding one would be a migration.
 - **Shared parts:** the copied `Button` and `Input` primitives in
   `components/ui/` are used on the setup and sign-in screens only.
-- **Exceptions:** none recorded.
+- **Exceptions:** the sign-in, setup, password recovery and invitation screens
+  share the Neander template sign-in frame (`components/auth-frame.tsx`): grey
+  page, white card, black primary button. The rest of Relay keeps its green design.
 
 Every change must keep the shared safeguards on all screens:
 
