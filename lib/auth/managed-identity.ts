@@ -85,7 +85,9 @@ async function findNativeUser(identity: NonNullable<Runtime>, email: string) {
   }
 }
 
-async function nativePasswordAuthTime(identity: NonNullable<Runtime>, email: string, password: string, uid: string) {
+async function nativePasswordAuthTime(
+  identity: NonNullable<Runtime>, email: string, password: string, uid: string, retrySameSecond = true,
+): Promise<Date | null> {
   if (!password || password.length > 200) return null;
   let response: Response;
   let payload: { idToken?: unknown; error?: { message?: string } };
@@ -107,7 +109,17 @@ async function nativePasswordAuthTime(identity: NonNullable<Runtime>, email: str
   try {
     const claim = await identity.tenant.verifyIdToken(payload.idToken, true);
     if (claim.uid !== uid || claim.email?.toLowerCase() !== email || claim.firebase.tenant !== identity.tenantId) return null;
-    return Number.isSafeInteger(claim.auth_time) && claim.auth_time > 0 ? new Date(claim.auth_time * 1000) : null;
+    if (!Number.isSafeInteger(claim.auth_time) || claim.auth_time <= 0) return null;
+    const authenticatedAt = claim.auth_time * 1000;
+    if (retrySameSecond && Math.floor(Date.now() / 1000) === claim.auth_time) {
+      const user = await identity.tenant.getUser(uid);
+      if (Date.parse(user.tokensValidAfterTime ?? '') === authenticatedAt) {
+        // The freshly set password can share a provider second with revocation.
+        await delay(Math.max(0, authenticatedAt + 1000 - Date.now()));
+        return nativePasswordAuthTime(identity, email, password, uid, false);
+      }
+    }
+    return new Date(authenticatedAt);
   } catch (error) {
     if (['auth/id-token-revoked', 'auth/user-disabled', 'auth/mismatching-tenant-id'].includes(providerCode(error) ?? '')) return null;
     throw new IdentityUnavailable();
@@ -135,21 +147,12 @@ function linkedValues(identity: NonNullable<Runtime>, uid: string): PasswordValu
   return { managedIdentity: identity.realm + uid, passwordHash: 'managed' };
 }
 
-export async function initializePassword(
-  identity: Runtime, account: Account, password: string, afterPasswordChange = false,
-): Promise<Authentication> {
+export async function initializePassword(identity: Runtime, account: Account, password: string): Promise<Authentication> {
   assertPassword(password);
   if (!identity) return { credentials: { managedIdentity: null, passwordHash: await hashPassword(password) }, providerAuthenticatedAt: null };
   const uid = expectedUid(identity, account);
   const user = await findNativeUser(identity, account.email) ?? await createNativeUser(identity, account, uid, password);
   if (user.uid !== uid || user.disabled) throw new IdentityMismatch();
-  if (afterPasswordChange && 'tokensValidAfterTime' in user && typeof user.tokensValidAfterTime === 'string') {
-    // Password updates revoke tokens in the same whole second. Authenticate in the next one.
-    const cutoff = Date.parse(user.tokensValidAfterTime);
-    const wait = Math.floor(cutoff / 1000) * 1000 + 1000 - Date.now();
-    if (!Number.isFinite(wait) || wait > 1000) throw new IdentityUnavailable();
-    if (wait > 0) await delay(wait);
-  }
   const providerAuthenticatedAt = await nativePasswordAuthTime(identity, account.email, password, uid);
   if (!providerAuthenticatedAt) throw new IdentityMismatch();
   return { credentials: linkedValues(identity, uid), providerAuthenticatedAt };
