@@ -111,11 +111,12 @@ async function nativePasswordAuthTime(
     if (claim.uid !== uid || claim.email?.toLowerCase() !== email || claim.firebase.tenant !== identity.tenantId) return null;
     if (!Number.isSafeInteger(claim.auth_time) || claim.auth_time <= 0) return null;
     const authenticatedAt = claim.auth_time * 1000;
-    if (retrySameSecond && Math.floor(Date.now() / 1000) === claim.auth_time) {
+    if (retrySameSecond) {
       const user = await identity.tenant.getUser(uid);
-      if (Date.parse(user.tokensValidAfterTime ?? '') === authenticatedAt) {
-        // The freshly set password can share a provider second with revocation.
-        await delay(Math.max(0, authenticatedAt + 1000 - Date.now()));
+      const wait = authenticatedAt + 1000 - Date.now();
+      if (Date.parse(user.tokensValidAfterTime ?? '') === authenticatedAt && wait <= 1000) {
+        // Past the cutoff second, ask for fresh proof without repeating the password change.
+        if (wait > 0) await delay(wait);
         return nativePasswordAuthTime(identity, email, password, uid, false);
       }
     }

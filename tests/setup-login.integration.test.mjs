@@ -15,7 +15,8 @@ const origin = 'http://localhost';
 const children = [];
 let browser;
 
-test('first-run setup stays open when the provider proof meets its revocation cutoff', async (t) => {
+test('first-run setup retries cutoff proof without reusing the publisher link', async (t) => {
+  const email = 'first-run-revocation@example.test';
   const sql = postgres(requireDatabaseUrl(), { prepare: false });
   const environment = {
     RELAY_PUBLIC_URL: 'http://localhost',
@@ -34,34 +35,61 @@ test('first-run setup stays open when the provider proof meets its revocation cu
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    await sql`delete from companies where owner_email=${email}`;
+    await sql`delete from users where email=${email}`;
     await sql.end();
   });
   const { managedIdentity } = await import('../lib/auth/managed-identity.ts');
   const { POST: setup } = await import('../app/api/setup/route.ts');
   const { GET: setupStatus } = await import('../app/api/setup/status/route.ts');
   const identity = managedIdentity();
-  const email = 'first-run-revocation@example.test';
-  const cutoff = Math.floor(Date.now()/1000);
+  const cutoff = Math.floor(Date.now()/1000) - 2;
   const uid = 'first-run-revocation-fixture';
   const providerUser = () => ({ uid, email, metadata: {}, tokensValidAfterTime: new Date(cutoff*1000).toISOString() });
-  t.mock.method(globalThis, 'fetch', async (url) => String(url).endsWith('/cloud/auth/first-publisher')
-    ? Response.json({ email })
-    : Response.json({ idToken: 'fictional-setup-proof' }));
+  let linkChecks = 0, passwordChecks = 0, freshProof = false;
+  t.mock.method(globalThis, 'fetch', async (resource) => {
+    const url = String(resource);
+    if (url.endsWith('/cloud/auth/first-publisher')) return Response.json({ email });
+    if (url.includes(':signInWithEmailLink')) {
+      linkChecks += 1;
+      return Response.json({ idToken: 'fictional-link-proof' });
+    }
+    if (url.includes(':signInWithPassword')) {
+      passwordChecks += 1;
+      return Response.json({ idToken: 'fictional-password-proof' });
+    }
+    assert.ok(url.includes(':update'));
+    return Response.json({ idToken: 'fictional-updated-password-proof' });
+  });
   t.mock.method(identity.tenant, 'getUserByEmail', async () => providerUser());
   t.mock.method(identity.tenant, 'getUser', async () => providerUser());
-  t.mock.method(identity.tenant, 'verifyIdToken', async () => ({
-    uid, email, email_verified: true, auth_time: cutoff, firebase: { tenant: identity.tenantId },
+  t.mock.method(identity.tenant, 'verifyIdToken', async (token) => ({
+    uid, email, email_verified: true,
+    auth_time: token === 'fictional-password-proof' && freshProof && passwordChecks === 2 ? cutoff + 1 : cutoff,
+    firebase: { tenant: identity.tenantId },
   }));
-  const result = await setup(new Request(origin+'/api/setup', {
+  const submit = (code) => setup(new Request(origin+'/api/setup', {
     method: 'POST', headers: { origin, 'content-type': 'application/json' },
-    body: JSON.stringify({ code: 'fictional-publisher-link', email, password: 'Fictional first-run password',
+    body: JSON.stringify({ code, email, password: 'Fictional first-run password',
       companyName: 'First Run Relay Revocation Fixture', adminName: 'Fixture administrator', timezone: 'UTC' }),
   }));
+  const result = await submit('fictional-publisher-link');
   assert.equal(result.status, 503);
   assert.equal(result.headers.get('set-cookie'), null);
   assert.deepEqual(await (await setupStatus()).json(), { setupOpen: true });
   const [account] = await sql`select count(*)::int as count from users where email=${email}`;
   assert.equal(account.count, 0);
+  assert.equal(linkChecks, 1);
+  assert.equal(passwordChecks, 2);
+
+  freshProof = true;
+  passwordChecks = 0;
+  const recovered = await submit('fictional-publisher-link-follow-up');
+  assert.equal(recovered.status, 200);
+  assert.match(recovered.headers.get('set-cookie'), /^relay_session=/);
+  assert.equal(linkChecks, 2);
+  assert.equal(passwordChecks, 2);
+  assert.deepEqual(await (await setupStatus()).json(), { setupOpen: false });
 });
 
 test('fresh database setup, responsive login, and sign-in/out', async (t) => {

@@ -86,7 +86,7 @@ test('populated session migration preserves managed sessions only with clear pro
     process.env.DATABASE_URL = configuredDatabase;
     await appPool?.end();
     await pool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`);
+    await admin.query(`DROP DATABASE IF EXISTS "${database}"`);
     await admin.end();
     await rm(previous, { force: true, recursive: true });
   }
