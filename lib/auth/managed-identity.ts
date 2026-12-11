@@ -117,7 +117,8 @@ async function nativePasswordAuthTime(
       if (Date.parse(user.tokensValidAfterTime ?? '') === authenticatedAt && wait <= 1000) {
         // Past the cutoff second, ask for fresh proof without repeating the password change.
         if (wait > 0) await delay(wait);
-        return nativePasswordAuthTime(identity, email, password, uid, false);
+        const refreshed = await nativePasswordAuthTime(identity, email, password, uid, false);
+        if (refreshed) return refreshed;
       }
     }
     return new Date(authenticatedAt);
