@@ -35,8 +35,10 @@ export default function SetupForm() {
       const response = await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const result = await response.json().catch(() => null);
       if (!response.ok) throw new Error(result?.error ?? 'Unable to set up Relay. Check the connection and try again.');
-      if (code) router.replace('/');
-      else setNotice('If this is the publisher’s address, check your email for a sign-in link.');
+      if (code) {
+        sessionStorage.setItem('relay-focus-new-workspace', '1');
+        router.replace('/');
+      } else setNotice('If this is the publisher’s address, check your email for a sign-in link.');
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to set up Relay.'); }
     finally { setSubmitting(false); }
   }

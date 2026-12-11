@@ -82,3 +82,5 @@ a:focus-visible, button:focus-visible {
 }
 
 .setupCard :is(a, button, input, h1, .authError) { scroll-margin-block: 10px; }
+
+.workspaceStart h2[tabindex] { scroll-margin-block: 10px; }

@@ -3,7 +3,7 @@ import { sessionToken } from '../lib/auth/http.ts';
 import { getSession } from '../lib/auth/service.ts';
 import { setupIsOpen } from '../lib/auth/setup.ts';
 import { Button } from '../components/ui/button';
-import SignOutButton from './auth-actions';
+import SignOutButton, { WorkspaceStartHeading } from './auth-actions';
 
 export const dynamic = 'force-dynamic';
 
@@ -43,7 +43,7 @@ export default async function Home() {
       </div>
     </header>
     {current?.membership.role === 'admin' && <section className="workspaceStart" aria-label="Get started">
-      <div><h2>Bring your team into Relay</h2><p>Invite employees to submit requests and IT staff to work the queue.</p></div>
+      <div><WorkspaceStartHeading /><p>Invite employees to submit requests and IT staff to work the queue.</p></div>
       <Button asChild><Link href="/people">Invite your team</Link></Button>
     </section>}
     {current?.membership.role === 'requester' && <section className="workspaceStart" aria-label="Get IT help">
