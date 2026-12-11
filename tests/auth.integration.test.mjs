@@ -351,8 +351,11 @@ test('managed sign-in limits pending attempts and rechecks account state before 
     assert.ok(attempt, 'Expected a fixture UID');
     const tracking=verification.getStore();
     if(tracking?.transactionStarted){
-      tracking.transactionStarted.resolve();
-      await tracking.releaseTransaction.promise;
+      tracking.providerReads=(tracking.providerReads??0)+1;
+      if(tracking.providerReads===2){
+        tracking.transactionStarted.resolve();
+        await tracking.releaseTransaction.promise;
+      }
     }
     return { email: attempt.account.email, metadata: attempt===legacy&&legacy.providerCreatedAt
       ? {creationTime:legacy.providerCreatedAt.toISOString()} : {} };
@@ -391,20 +394,22 @@ test('managed sign-in limits pending attempts and rechecks account state before 
       independent.release.resolve();
       const sameAccount={...current,started:Promise.withResolvers(),release:Promise.withResolvers()};
       sameAccount.release.resolve();
-      for(const attempt of [sameAccount,independent]){
-        const blocked=await postLogin(attempt);
-        assert.equal(blocked.status,429);
-        assert.equal(blocked.headers.get('set-cookie'),null);
-        assert.equal(providerCalls.get(attempt),undefined);
-      }
+      const awaitingCapacity=postLogin(independent);
+      const blocked=await postLogin(sameAccount);
+      assert.equal(blocked.status,429);
+      assert.equal(blocked.headers.get('set-cookie'),null);
+      assert.equal(providerCalls.get(sameAccount),undefined);
+      assert.equal(providerCalls.get(independent),undefined);
       current.release.resolve();
       assert.equal(await invalid[0],null);
-      for(const attempt of [independent,sameAccount]){
-        const response=await postLogin(attempt);
-        assert.equal(response.status,200);
-        assert.ok(response.headers.has('set-cookie'));
-        assert.equal(providerCalls.get(attempt),1);
-      }
+      const response=await awaitingCapacity;
+      assert.equal(response.status,200);
+      assert.ok(response.headers.has('set-cookie'));
+      assert.equal(providerCalls.get(independent),1);
+      const retried=await postLogin(sameAccount);
+      assert.equal(retried.status,200);
+      assert.ok(retried.headers.has('set-cookie'));
+      assert.equal(providerCalls.get(sameAccount),1);
       await sql`delete from sessions where user_id=${current.account.id}`;
     } finally {
       invalidAccounts.forEach(attempt => attempt.release.resolve());
