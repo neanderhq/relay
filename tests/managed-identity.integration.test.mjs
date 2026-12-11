@@ -15,12 +15,13 @@ import { updatePerson } from '../lib/people/service.ts';
 import { seedTemplate } from '../scripts/seed-template.mjs';
 import { companyId, people } from '../scripts/template-fixtures.mjs';
 import { unseal } from '../lib/jobs/queue.ts';
+import { project, publisherFixture, publisherLink } from './publisher-fixture.mjs';
+import { requestPublisherLink } from '../lib/auth/publisher.ts';
 
 const emulator = process.env.RELAY_IDENTITY_TEST_EMULATOR_HOST;
 const password = 'Fictional Relay identity password phrase';
 const nextPassword = 'Fictional Relay identity recovery phrase';
 const seedPassword = 'Fictional Relay generated owner credential';
-const project = 'demo-relay-managed-identity';
 const tenantIds = [];
 let admin, database, sql, firebase;
 
@@ -40,7 +41,7 @@ after(async () => {
   }
 });
 
-test('native identity retains Relay IDs, invitation claims and scoped recovery', { skip: !emulator }, async () => {
+test('native identity retains Relay IDs, invitation claims and scoped recovery', { skip: !emulator }, async (t) => {
   assert.match(emulator, /^127\.0\.0\.1:\d{1,5}$/, 'Use the disposable official Firebase Auth emulator');
   const connection = new URL(process.env.DATABASE_URL);
   assert.ok(['127.0.0.1', 'localhost'].includes(connection.hostname), 'Use a disposable loopback database');
@@ -66,7 +67,7 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   firebase = initializeApp({ projectId: project }, 'relay-identity-test-admin');
   const manager = getAuth(firebase).tenantManager();
   for (const displayName of ['Relay first company', 'Relay other tenant']) {
-    const { tenantId } = await manager.createTenant({ displayName, emailSignInConfig: { enabled: true, passwordRequired: true } });
+    const { tenantId } = await manager.createTenant({ displayName, emailSignInConfig: { enabled: true, passwordRequired: false } });
     tenantIds.push(tenantId);
   }
   const [tenantId, otherTenantId] = tenantIds;
@@ -74,7 +75,12 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   const native = manager.authForTenant(tenantId);
   const other = manager.authForTenant(otherTenantId);
   const ownerEmail = 'morgan@example.invalid';
-  const owner = await createFirstCompany({ companyName: 'Copper Vale', timezone: 'UTC', adminName: 'Morgan', email: ownerEmail, password });
+  const publisher = await publisherFixture(ownerEmail);
+  process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL = publisher.url;
+  t.after(()=>publisher.close());
+  await requestPublisherLink(ownerEmail,process.env.RELAY_PUBLIC_URL);
+  const code=(await publisherLink(ownerEmail)).oobCode;
+  const owner = await createFirstCompany({ companyName: 'Copper Vale', timezone: 'UTC', adminName: 'Morgan', email: ownerEmail, password, code });
   assert.equal(owner.user.passwordHash, 'managed');
   assert.equal((await getSession(owner.token, owner.company.id)).publicUser.id, owner.user.id);
   assert.equal((await native.getUserByEmail(ownerEmail)).uid, owner.user.managedIdentity.split('/').at(-1));

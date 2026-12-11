@@ -60,16 +60,39 @@ const ready = await app('/ready');
 assert.equal(await ready.text(), '');
 assert.equal(ready.headers.has('set-cookie'), false);
 
-const password = process.env.NEANDER_CERTIFICATION_DEMO_PASSWORD;
-assert.ok(password, 'Require the disposable sample admin credential');
+const seen = new Set((await mailbox('/messages'))['hydra:member'].map(message => message.id));
+await app('/api/setup', { method: 'POST', body: { action: 'send-link', email: inbox } });
+const deadline = Date.now() + 150_000;
+let code;
+while (!code && Date.now() < deadline) {
+  for (const listed of (await mailbox('/messages'))['hydra:member']) {
+    if (seen.has(listed.id)) continue;
+    const message = await mailbox(`/messages/${encodeURIComponent(listed.id)}`);
+    seen.add(listed.id);
+    if (!message.to.some(item => item.address === inbox)) continue;
+    for (const raw of message.text?.match(/https:\/\/[^\s<>]+/g) || []) {
+      const url = URL.parse(raw);
+      const link = url && URL.parse(url.searchParams.get('link') ?? raw);
+      const next = link && URL.parse(link.searchParams.get('continueUrl') ?? '');
+      if (next?.origin !== origin.origin || next.pathname !== '/setup') continue;
+      code = link.searchParams.get('oobCode');
+      if (code) break;
+    }
+    if (code) break;
+  }
+  if (!code) await pause(3_000);
+}
+assert.ok(code, 'The verified publisher receives the staging sign-in link');
 await app('/api/me', { status: 401 });
-cookie = session(await app('/api/auth/sign-in', { method: 'POST', body: { email: 'admin@relay.test', password } }));
+const claim = await app('/api/setup', { method: 'POST', body: {
+  adminName: 'Fictional Relay administrator', companyName: 'Fictional staging IT team', timezone: 'UTC',
+  email: inbox, password: `Relay-${randomUUID()}`, code,
+} });
+cookie = session(claim);
+const { company: { id: company } } = await claim.json();
 const identity = await (await app('/api/me')).json();
 assert.equal(identity.user.role, 'admin');
 assert.ok(identity.user.id);
-const { createHash } = await import('node:crypto');
-const hex = createHash('sha256').update('relay-template-v1:company').digest('hex');
-const company = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 const scope = `?companyId=${company}`;
 
 let ticketId;

@@ -32,6 +32,7 @@
     "clsx": "2.1.1",
     "drizzle-orm": "0.45.4",
     "firebase-admin": "14.5.1",
+    "google-auth-library": "11.3.4",
     "next": "16.4.6",
     "pg": "8.23.1",
     "postgres": "4.1.1",
@@ -50,6 +51,7 @@
     "drizzle-kit": "0.31.11",
     "eslint": "10.16.0",
     "eslint-config-next": "16.4.6",
+    "firebase-tools": "15.37.0",
     "postcss": "8.5.34",
     "tailwindcss": "4.3.2",
     "typescript": "6.0.3"

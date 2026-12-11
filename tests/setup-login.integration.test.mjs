@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { deleteApp, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { after, test } from 'node:test';
 import postgres from 'postgres';
 import { chromium } from '@playwright/test';
 import { requireDatabaseUrl } from './integration-support.mjs';
 import { freePort, waitReady } from '../scripts/test-server.mjs';
 
-process.env.COMPANY_SETUP_KEY = 'integration-setup-key-that-is-long-enough';
+import { project, publisherFixture, publisherLink } from './publisher-fixture.mjs';
+
+const publisherEmail = 'first-admin@example.test';
 const origin = 'http://localhost';
 const children = [];
 let browser;
@@ -79,33 +83,28 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const { POST: setup } = await import('../app/api/setup/route.ts');
 
   assert.deepEqual(await (await setupStatus()).json(), { setupOpen: true });
-  const originalSetupKey = process.env.COMPANY_SETUP_KEY;
-  try {
-    process.env.RELAY_PUBLIC_URL = 'https://relay.example.test';
-    delete process.env.COMPANY_SETUP_KEY;
-    const proxiedUrl = 'http://127.0.0.1:3000/api/setup';
-    const publicOriginRequest = await setup(new Request(proxiedUrl, { method: 'POST', headers: { origin: 'https://relay.example.test' }, body: '{}' }));
-    assert.equal(publicOriginRequest.status, 503);
-    const wrongPublicOriginRequest = await setup(new Request(proxiedUrl, { method: 'POST', headers: { origin: 'https://attacker.example' }, body: '{}' }));
-    assert.equal(wrongPublicOriginRequest.status, 403);
-  } finally {
-    if (originalSetupKey === undefined) delete process.env.COMPANY_SETUP_KEY;
-    else process.env.COMPANY_SETUP_KEY = originalSetupKey;
-  }
-
-  process.env.RELAY_PUBLIC_URL = origin;
-  const noKey = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin }, body: '{}' }));
-  assert.equal(noKey.status, 403);
-  const afterWrongKey = await sql`select (select count(*) from companies)::int as companies, (select count(*) from users)::int as users`;
-  assert.deepEqual(afterWrongKey[0], { companies: 0, users: usersBefore.count });
-  const crossOrigin = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin: 'https://attacker.example' }, body: '{}' }));
-  assert.equal(crossOrigin.status, 403);
-
-  const originalKey = process.env.COMPANY_SETUP_KEY;
-  delete process.env.COMPANY_SETUP_KEY;
-  const unavailable = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin }, body: '{}' }));
-  assert.equal(unavailable.status, 503);
-  process.env.COMPANY_SETUP_KEY = originalKey;
+  const endpoint = process.env.RELAY_IDENTITY_TEST_EMULATOR_HOST;
+  assert.match(endpoint, /^127\.0\.0\.1:\d+$/);
+  process.env.FIREBASE_AUTH_EMULATOR_HOST = endpoint;
+  const firebase = initializeApp({ projectId: project }, 'relay-first-company');
+  const manager = getAuth(firebase).tenantManager();
+  const { tenantId } = await manager.createTenant({ displayName:'Relay setup fixture', emailSignInConfig:{ enabled:true, passwordRequired:false } });
+  const publisher = await publisherFixture(publisherEmail);
+  t.after(async()=>{ publisher.close(); await manager.deleteTenant(tenantId); await deleteApp(firebase); });
+  Object.assign(process.env, { NEANDER_AUTH_PROJECT_ID: project, NEANDER_AUTH_TENANT_ID: tenantId,
+    NEANDER_AUTH_API_KEY:'relay-fixture-key',NEANDER_AUTH_PROVIDERS:'password',RELAY_PUBLIC_URL:origin });
+  const sendLink={action:'send-link',email:publisherEmail};
+  const submit=(body, requestOrigin=origin)=>setup(new Request(`${origin}/api/setup`,{method:'POST',
+    headers:{origin:requestOrigin,'content-type':'application/json'},body:JSON.stringify(body)}));
+  assert.equal((await submit(sendLink)).status,503);
+  assert.equal((await submit(sendLink,'https://attacker.example')).status,403);
+  process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL=publisher.url;
+  assert.equal((await submit({...sendLink,email:'not-the-publisher@example.test'})).status,200);
+  assert.equal(await publisherLink('not-the-publisher@example.test'),undefined);
+  assert.equal((await submit(sendLink)).status,200);
+  const code = (await publisherLink(publisherEmail)).oobCode;
+  const afterLink = await sql`select (select count(*) from companies)::int as companies, (select count(*) from users)::int as users`;
+  assert.deepEqual(afterLink[0], { companies: 0, users: usersBefore.count });
 
   const port = await freePort();
   const serverOrigin = `http://127.0.0.1:${port}`;
@@ -120,17 +119,20 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   assert.equal(await setupLink.getAttribute('data-slot'), 'button');
   await setupLink.press('Enter');
   await page.getByRole('heading', { name: 'Set up Relay' }).waitFor();
-  assert.equal(await page.getByLabel('Setup key').getAttribute('data-slot'), 'input');
-  assert.match(await page.locator('#setup-key-hint').innerText(), /project owner/);
+  assert.equal(await page.getByLabel('Email address').getAttribute('data-slot'), 'input');
+  assert.match(await page.locator('.authIntro').innerText(), /published with in Neander/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.goto(`${serverOrigin}/login`);
   assert.equal(await page.getByRole('link', { name: 'First time here? Set up Relay' }).count(), 1);
-  await page.goto(`${serverOrigin}/setup`);
-  assert.equal(await page.getByLabel('Confirm password').count(), 1);
+  await page.goto(`${serverOrigin}/setup?oobCode=${code}`);
+  await page.getByLabel('Confirm password').waitFor();
 
-  const payload = { setupKey: originalKey, companyName: 'First Run Relay', timezone: 'Europe/Rome', adminName: 'Relay Admin', email: 'first-admin@example.test', password: 'secure first run password 12' };
-  const created = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(payload) }));
-  assert.equal(created.status, 200);
+  const payload = { code, companyName:'First Run Relay', timezone:'Europe/Rome', adminName:'Relay Admin', email:publisherEmail, password:'secure first run password 12' };
+  assert.equal((await submit({...payload,code:'expired'})).status,401);
+  assert.equal((await submit({...payload,email:'not-the-publisher@example.test'})).status,403);
+  const claims=await Promise.all([submit(payload),submit(payload)]);
+  assert.deepEqual(claims.map(response=>response.status).sort(),[200,409]);
+  const created=claims.find(response=>response.status===200);
   const setupCookie = created.headers.get('set-cookie');
   assert.match(setupCookie, /^relay_session=[^;]+;.*HttpOnly/);
   const [company] = await sql`select id, name, timezone, owner_email from companies`;
@@ -142,11 +144,8 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   assert.equal((await sql`select count(*)::int as count from sessions where user_id=${identity.id}`)[0].count, 1);
   assert.deepEqual(await (await setupStatus()).json(), { setupOpen: false });
 
-  const second = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(payload) }));
-  assert.equal(second.status, 409);
+  assert.equal((await submit(payload)).status, 409);
 
-  const denied = await setup(new Request(`${origin}/api/setup`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ ...payload, setupKey: 'wrong-key' }) }));
-  assert.equal(denied.status, 403);
   assert.equal((await sql`select count(*)::int as count from companies`).at(0).count, 1);
 
   await page.goto(serverOrigin);

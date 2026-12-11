@@ -1,30 +1,31 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
 import { companies, memberships, sessions, users, slaPolicies } from '../../db/schema.ts';
 import { defaultTargets, defaultWorkingHours } from '../sla/service.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { initializePassword, lockIdentity, managedIdentity, requireCurrentProviderAuthentication } from './managed-identity.ts';
+import { initializePassword, lockIdentity, requireCurrentProviderAuthentication } from './managed-identity.ts';
+import { setPublisherPassword } from './publisher.ts';
 
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 export class SetupInputError extends Error {}
+const realCompany = sql`NOT EXISTS (
+  SELECT 1 FROM people_audit a WHERE a.company_id=${companies.id} AND a.action='template.initialized'
+    AND a.details @> '{"fictional":true,"template":"relay"}'::jsonb
+)`;
 
 export async function setupIsOpen() {
-  return (await getDb().select({ id: companies.id }).from(companies).limit(1)).length === 0;
+  return (await getDb().select({ id: companies.id }).from(companies).where(realCompany).limit(1)).length === 0;
 }
 
-export function setupKeyMatches(provided: string, configured: string) {
-  const digest = (value: string) => createHash('sha256').update(value).digest();
-  return timingSafeEqual(digest(provided), digest(configured));
-}
-
-export async function createFirstCompany(input: { companyName: string; timezone: string; adminName: string; email: string; password: string }) {
+export async function createFirstCompany(input: { companyName: string; timezone: string; adminName: string; email: string; password: string; code: string }) {
   const companyName = input.companyName.trim();
   const adminName = input.adminName.trim();
   const email = normalizedEmail(input.email);
   if (!companyName || companyName.length > 200) throw new SetupInputError('Company name must be 1-200 characters');
   if (!adminName || adminName.length > 200) throw new SetupInputError('Admin name must be 1-200 characters');
   if (email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new SetupInputError('Enter a valid email address');
+  if (!input.code || input.code.length > 2048) throw new SetupInputError('Open the sign-in link sent to your email');
   try { assertPassword(input.password); } catch (error) { throw new SetupInputError(error instanceof Error ? error.message : 'Password is invalid'); }
   try { new Intl.DateTimeFormat('en', { timeZone: input.timezone }).format(); }
   catch { throw new SetupInputError('Choose a valid timezone'); }
@@ -32,12 +33,13 @@ export async function createFirstCompany(input: { companyName: string; timezone:
   return getDb().transaction(async (tx) => {
     // Serialize first-run attempts so two app instances cannot both claim an empty database.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(731904221)`);
-    if ((await tx.select({ id: companies.id }).from(companies).limit(1)).length) return null;
-    const identity = managedIdentity();
-    if (identity) await lockIdentity(tx, email);
-    const { credentials, providerAuthenticatedAt } = await initializePassword(identity, { email, name: adminName, managedIdentity: null }, input.password);
+    if ((await tx.select({ id: companies.id }).from(companies).where(realCompany).limit(1)).length) return null;
+    await lockIdentity(tx, email);
+    const verified = await setPublisherPassword(email, input.password, input.code);
+    const account = { email, name: adminName, managedIdentity: verified.managedIdentity };
+    const { credentials, providerAuthenticatedAt } = await initializePassword(verified.identity, account, input.password);
     const createdAt = new Date();
-    await requireCurrentProviderAuthentication({ email, name: adminName, managedIdentity: credentials.managedIdentity }, createdAt, providerAuthenticatedAt);
+    await requireCurrentProviderAuthentication(account, createdAt, providerAuthenticatedAt);
     const [company] = await tx.insert(companies).values({
       name: companyName,
       slug: `${companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'relay'}-${randomUUID().slice(0, 8)}`,
