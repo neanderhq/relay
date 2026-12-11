@@ -141,6 +141,27 @@
       "when": 1795451000000,
       "tag": "0020_managed_mail",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1795451100000,
+      "tag": "0021_session_provider_auth_time",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795451200000,
+      "tag": "0022_session_local_credential",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795451300000,
+      "tag": "0023_people_audit_target_action",
+      "breakpoints": true
     }
   ]
 }

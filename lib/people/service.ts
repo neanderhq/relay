@@ -58,7 +58,7 @@ export async function createPerson(companyId: string, actorUserId: string, actor
     if (identity) await lockIdentity(tx, email);
     const existing = (await tx.select().from(users).where(eq(users.email, email)))[0];
     if (existing) throw new Error('Email is already in use');
-    const credentials = await initializePassword(identity, { email, name: input.name.trim(), managedIdentity: null }, input.password);
+    const { credentials } = await initializePassword(identity, { email, name: input.name.trim(), managedIdentity: null }, input.password);
     const user = (await tx.insert(users).values({ email, name: input.name.trim(), ...credentials }).returning())[0];
     await tx.insert(memberships).values({ userId: user.id, companyId, role: input.role, departmentId: input.departmentId, siteId: input.siteId, groupId: input.groupId });
     await audit(tx, companyId, actorUserId, 'person.created', { role: input.role }, user.id);
@@ -70,12 +70,18 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
   return getDb().transaction(async (tx) => {
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
-    const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))))[0];
+    const targetMembership = and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId));
+    const [candidate] = await tx.select({ role: memberships.role }).from(memberships).where(targetMembership);
+    if (!candidate) throw new NotFoundError('Person not found');
+    if (!canManageRole(actorRole, candidate.role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
+    // Match sign-in and recovery: the account lock precedes membership and token locks.
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, targetUserId)).for('no key update');
+    const [row] = await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(targetMembership);
     if (!row) throw new NotFoundError('Person not found');
-    if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
+    if (!canManageRole(actorRole, row.membership.role)) throw new Error('Role is not permitted');
     const removingAdmin = row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
     if (removingAdmin) {
-      // Lock every admin membership first so two concurrent demotions cannot both see "another admin remains".
+      // Lock admin memberships in order so simultaneous demotions retain an active admin.
       const admins = await tx.select({ userId: memberships.userId, userActive: users.active }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true))).orderBy(asc(memberships.userId)).for('update', { of: memberships });
       if (admins.filter((admin) => admin.userActive).length <= 1) throw new Error('The company must retain an active admin');
     }
@@ -115,6 +121,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     if (input.active === false && deactivateAccount) {
       await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
       await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, targetUserId), isNull(recoveryTokens.usedAt)));
+      await audit(tx, companyId, actorUserId, 'account.deactivated', {}, targetUserId);
     }
     await audit(tx, companyId, actorUserId, 'person.updated', { changes: input }, targetUserId);
     return { id: row.user.id, email: row.user.email, name: row.user.name, ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === undefined ? {} : { active: input.active }), role: input.role ?? row.membership.role, active: input.active ?? (row.user.active && row.membership.active), departmentId: input.departmentId === undefined ? row.membership.departmentId : input.departmentId, siteId: input.siteId === undefined ? row.membership.siteId : input.siteId, groupId: input.groupId === undefined ? row.membership.groupId : input.groupId };

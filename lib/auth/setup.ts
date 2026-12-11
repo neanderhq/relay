@@ -4,7 +4,7 @@ import { getDb } from '../../db/client.ts';
 import { companies, memberships, sessions, users, slaPolicies } from '../../db/schema.ts';
 import { defaultTargets, defaultWorkingHours } from '../sla/service.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { initializePassword, lockIdentity } from './managed-identity.ts';
+import { initializePassword, lockIdentity, requireCurrentProviderAuthentication } from './managed-identity.ts';
 import { setPublisherPassword } from './publisher.ts';
 
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
@@ -36,7 +36,10 @@ export async function createFirstCompany(input: { companyName: string; timezone:
     if ((await tx.select({ id: companies.id }).from(companies).where(realCompany).limit(1)).length) return null;
     await lockIdentity(tx, email);
     const verified = await setPublisherPassword(email, input.password, input.code);
-    const credentials = await initializePassword(verified.identity, { email, name: adminName, managedIdentity: verified.managedIdentity }, input.password);
+    const account = { email, name: adminName, managedIdentity: verified.managedIdentity };
+    const { credentials, providerAuthenticatedAt } = await initializePassword(verified.identity, account, input.password);
+    const createdAt = new Date();
+    await requireCurrentProviderAuthentication(account, createdAt, providerAuthenticatedAt);
     const [company] = await tx.insert(companies).values({
       name: companyName,
       slug: `${companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'relay'}-${randomUUID().slice(0, 8)}`,
@@ -47,7 +50,8 @@ export async function createFirstCompany(input: { companyName: string; timezone:
     const [user] = await tx.insert(users).values({ email, name: adminName, ...credentials }).returning();
     await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
     const token = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) });
+    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), providerAuthenticatedAt, createdAt,
+      localCredential: credentials.managedIdentity === null, expiresAt: new Date(createdAt.getTime() + 14 * 24 * 60 * 60 * 1000) });
     return { company, user, token };
   });
 }

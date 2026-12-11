@@ -1,3 +1,8 @@
+allowBuilds:
+  '@firebase/util': set this to true or false
+  esbuild: set this to true or false
+  protobufjs: set this to true or false
+  re2: set this to true or false
 overrides:
   "minimatch@>=7.0.0 <11.0.10": "11.0.10"
   cross-spawn: "7.1.2"

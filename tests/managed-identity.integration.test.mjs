@@ -150,10 +150,15 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   const previous = await createSession(demo.id);
   assert.equal(await signIn(demo.email, password), null);
   assert.equal((await signIn(demo.email, seedPassword)).user.id, demo.id);
-  assert.equal((await getSession(previous, companyId)).publicUser.id, demo.id);
+  const enrolled = await native.getUserByEmail(demo.email);
+  const legacySession = await getSession(previous, companyId);
+  const cutoff = enrolled.tokensValidAfterTime ? Date.parse(enrolled.tokensValidAfterTime) : 0;
+  const createdAt = Date.parse(enrolled.metadata.creationTime);
+  if (cutoff >= createdAt) assert.equal(legacySession, null);
+  else assert.equal(legacySession?.publicUser.id, demo.id);
   const [updated] = await sql`select id,password_hash,managed_identity from users where id=${demo.id}`;
   assert.equal(updated.password_hash, 'managed');
-  assert.equal(updated.managed_identity.split('/').at(-1), (await native.getUserByEmail(demo.email)).uid);
+  assert.equal(updated.managed_identity.split('/').at(-1), enrolled.uid);
   assert.equal(await seedTemplate(sql, seedPassword), 'already_initialized');
   assert.equal((await sql`select id,password_hash,managed_identity from users where id=${demo.id}`)[0].managed_identity, updated.managed_identity);
 });
