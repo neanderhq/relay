@@ -3,6 +3,7 @@ import SetupForm from './form';
 import { setupIsOpen } from '../../lib/auth/setup.ts';
 
 export const dynamic = 'force-dynamic';
+export const metadata = { referrer: 'no-referrer' } as const;
 
 export default async function SetupPage() {
   if (await setupIsOpen()) return <SetupForm />;

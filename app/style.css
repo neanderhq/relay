@@ -80,3 +80,7 @@ a:focus-visible, button:focus-visible {
   input:not([type="checkbox"]):not([type="radio"]), select { min-height: 44px; }
   label:has(> input[type="checkbox"]), label:has(> input[type="radio"]) { display: flex; align-items: center; min-height: 44px; }
 }
+
+.setupCard :is(a, button, input, h1, .authError) { scroll-margin-block: 10px; }
+
+.workspaceStart h2[tabindex] { scroll-margin-block: 10px; }
