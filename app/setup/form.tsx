@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
+import AuthFrame from '../../components/auth-frame';
 
 export default function SetupForm() {
   const [error, setError] = useState('');
@@ -42,9 +43,8 @@ export default function SetupForm() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to set up Relay.'); }
     finally { setSubmitting(false); }
   }
-  return <main className="authPage"><section className="authCard setupCard">
-    <Link className="brandMark" href="/" aria-label="Relay home">Relay</Link>
-    <p className="eyebrow">First run</p><h1 ref={heading} tabIndex={-1}>Set up Relay</h1><p className="authIntro">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
+  return <AuthFrame wide>
+    <h1 ref={heading} tabIndex={-1}>Set up Relay</h1><p className="authIntro">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
     <form className="authForm" onSubmit={submit}>
       {code && <>
         <label>Company name<Input name="companyName" autoComplete="organization" maxLength={200} required /></label>
@@ -61,6 +61,6 @@ export default function SetupForm() {
       {error && <p role="alert" className="authError" ref={rejection} tabIndex={-1}>{error}</p>}
       {notice && <p role="status">{notice}</p>}
     </form>
-    <nav className="authLinks">{code && <Button type="button" variant="link" onClick={()=>{setCode('');setError('');heading.current?.focus();}}>Request a new sign-in link</Button>}<Link href="/login">Already have an account? Sign in</Link></nav>
-  </section></main>;
+    <nav className="authLinks" aria-label="Other options">{code && <Button type="button" variant="secondary" className="authSecondary" onClick={()=>{setCode('');setError('');heading.current?.focus();}}>Request a new sign-in link</Button>}<Link className={code ? 'authGhost' : 'authSecondary'} href="/login">Already have an account? Sign in</Link></nav>
+  </AuthFrame>;
 }

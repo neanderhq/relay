@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import { Button } from '../../components/ui/button';
 import { Input } from '../../components/ui/input';
+import AuthFrame from '../../components/auth-frame';
 
 export default function LoginForm({ setupOpen }: { setupOpen: boolean }) {
   const [email, setEmail] = useState('');
@@ -24,15 +25,14 @@ export default function LoginForm({ setupOpen }: { setupOpen: boolean }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to sign in. Try again.'); }
     finally { setSubmitting(false); }
   }
-  return <main className="authPage"><section className="authCard">
-    <Link className="brandMark" href="/" aria-label="Relay home">Relay</Link>
-    <p className="eyebrow">Your service desk</p><h1>Welcome back</h1><p className="authIntro">Sign in to your Relay workspace.</p>
+  return <AuthFrame>
+    <h1>Welcome back</h1><p className="authIntro">Sign in to your Relay workspace.</p>
     <form className="authForm" onSubmit={submit}>
       <label>Email address<Input name="email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-      <label>Password<Input name="password" type="password" autoComplete="current-password" required /></label>
+      <div className="authField"><div className="authLabelRow"><label htmlFor="login-password">Password</label><Link href="/forgot-password">Forgot password?</Link></div><Input id="login-password" name="password" type="password" autoComplete="current-password" required /></div>
       <Button type="submit" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</Button>
       {error && <p role="alert" className="authError">{error}</p>}
     </form>
-    <nav className="authLinks"><Link href="/forgot-password">Forgot your password?</Link>{setupOpen && <Link href="/setup">First time here? Set up Relay</Link>}</nav>
-  </section></main>;
+    {setupOpen && <nav className="authLinks" aria-label="Other options"><Link className="authSecondary" href="/setup">Set up Relay</Link></nav>}
+  </AuthFrame>;
 }

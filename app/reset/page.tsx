@@ -2,6 +2,7 @@
 
 import { Suspense, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
+import AuthFrame from '../../components/auth-frame';
 
 function ResetForm() {
   const token = useSearchParams().get('token') ?? '';
@@ -17,10 +18,10 @@ function ResetForm() {
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to reset password'); }
     finally { setSubmitting(false); }
   }
-  return <main className="authPage"><section className="authCard"><h1>Reset your password</h1>{token ? <form className="authForm" onSubmit={submit}>
+  return <AuthFrame><h1>Reset your password</h1>{token ? <form className="authForm" onSubmit={submit}>
     <label>New password <input name="password" type="password" autoComplete="new-password" minLength={12} required /></label>
     <button type="submit" disabled={submitting}>{submitting ? 'Saving…' : 'Reset password'}</button>
     {error && <p role="alert" className="authError">{error}</p>}
-  </form> : <p role="alert" className="authError">This reset link is missing its token.</p>}</section></main>;
+  </form> : <p role="alert" className="authError">This reset link is missing its token.</p>}</AuthFrame>;
 }
-export default function ResetPage() { return <Suspense fallback={<main className="authPage"><section className="authCard"><h1>Reset your password</h1><p>Loading reset link…</p></section></main>}><ResetForm /></Suspense>; }
+export default function ResetPage() { return <Suspense fallback={<AuthFrame><h1>Reset your password</h1><p className="authIntro">Loading reset link…</p></AuthFrame>}><ResetForm /></Suspense>; }
