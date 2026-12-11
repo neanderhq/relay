@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile, open } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, open } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,7 @@ export async function startAuthEmulator() {
     auth: { host, port: auth }, hub: { host, port: hub }, logging: { host, port: logging }, ui: { enabled: false },
   } }));
   const path = join(directory, 'firebase.log');
-  const log = await open(path, 'w', 0o600);
+  const log = await open(path, 'wx+', 0o600);
   const processHandle = spawn(process.execPath, [require.resolve('firebase-tools/lib/bin/firebase.js'), 'emulators:start',
     '--only', 'auth', '--project', project, '--config', config], {
     cwd: directory, stdio: ['ignore', log.fd, log.fd], env: { ...process.env, CI: 'true', FIREBASE_CLI_DISABLE_UPDATE_CHECK: 'true' },
@@ -40,7 +40,10 @@ export async function startAuthEmulator() {
       } catch {}
       await wait(250);
     }
-    throw new Error('The official Firebase Auth emulator did not start: ' + (await readFile(path,'utf8')).slice(-1500));
+    const { size } = await log.stat();
+    const tail = Buffer.alloc(Math.min(size,1500));
+    const { bytesRead } = await log.read(tail,0,tail.length,size-tail.length);
+    throw new Error('The official Firebase Auth emulator did not start: ' + tail.toString('utf8',0,bytesRead));
   } catch (error) { await close(); throw error; }
 }
 
