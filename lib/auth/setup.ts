@@ -37,7 +37,7 @@ export async function createFirstCompany(input: { companyName: string; timezone:
     await lockIdentity(tx, email);
     const verified = await setPublisherPassword(email, input.password, input.code);
     const account = { email, name: adminName, managedIdentity: verified.managedIdentity };
-    const { credentials, providerAuthenticatedAt } = await initializePassword(verified.identity, account, input.password);
+    const { credentials, providerAuthenticatedAt } = await initializePassword(verified.identity, account, input.password, true);
     const createdAt = new Date();
     await requireCurrentProviderAuthentication(account, createdAt, providerAuthenticatedAt);
     const [company] = await tx.insert(companies).values({

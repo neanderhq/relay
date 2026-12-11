@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type UserRecord } from 'firebase-admin/auth';
 import { sql } from 'drizzle-orm';
@@ -134,12 +135,21 @@ function linkedValues(identity: NonNullable<Runtime>, uid: string): PasswordValu
   return { managedIdentity: identity.realm + uid, passwordHash: 'managed' };
 }
 
-export async function initializePassword(identity: Runtime, account: Account, password: string): Promise<Authentication> {
+export async function initializePassword(
+  identity: Runtime, account: Account, password: string, afterPasswordChange = false,
+): Promise<Authentication> {
   assertPassword(password);
   if (!identity) return { credentials: { managedIdentity: null, passwordHash: await hashPassword(password) }, providerAuthenticatedAt: null };
   const uid = expectedUid(identity, account);
   const user = await findNativeUser(identity, account.email) ?? await createNativeUser(identity, account, uid, password);
   if (user.uid !== uid || user.disabled) throw new IdentityMismatch();
+  if (afterPasswordChange && 'tokensValidAfterTime' in user && typeof user.tokensValidAfterTime === 'string') {
+    // Password updates revoke tokens in the same whole second. Authenticate in the next one.
+    const cutoff = Date.parse(user.tokensValidAfterTime);
+    const wait = Math.floor(cutoff / 1000) * 1000 + 1000 - Date.now();
+    if (!Number.isFinite(wait) || wait > 1000) throw new IdentityUnavailable();
+    if (wait > 0) await delay(wait);
+  }
   const providerAuthenticatedAt = await nativePasswordAuthTime(identity, account.email, password, uid);
   if (!providerAuthenticatedAt) throw new IdentityMismatch();
   return { credentials: linkedValues(identity, uid), providerAuthenticatedAt };
