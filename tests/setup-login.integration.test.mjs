@@ -136,20 +136,57 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   const people = await context.newPage();
   await people.goto(`${serverOrigin}/people`);
+  await people.getByRole('heading', { name: 'New directory record' }).waitFor();
   const create = people.getByRole('button', { name: 'Create', exact: true });
   const nameField = people.getByLabel('Name', { exact: true });
-  const typeField = people.getByLabel('Type', { exact: true });
+  const typeField = people.getByRole('combobox', { name: /^Type\b/ });
   await typeField.selectOption('site');
   await nameField.fill('Fictional field office');
 
+  const directory = await context.newPage();
+  await directory.goto(`${serverOrigin}/people`);
+  const directoryType = directory.getByRole('combobox', { name: /^Type\b/ });
+  const directoryName = directory.getByLabel('Name', { exact: true });
+  const sensitive = directory.getByRole('checkbox', { name: /^Sensitive group/ });
+  await directoryType.selectOption('group');
+  await directoryName.fill('Fictional support group');
+  await sensitive.check();
+  await directory.getByLabel('Email', { exact: true }).fill('unsent-invitation@example.test');
+  const invite = directory.getByRole('button', { name: 'Queue invitation' });
+
+  const { createTicket } = await import('../lib/tickets/service.ts');
+  const bulkTicket = await createTicket(company.id, identity.id, 'admin', {
+    type: 'incident', subject: 'Fictional printer issue', description: 'The printer stopped responding.', impact: 3, urgency: 3,
+  });
+  const bulkPath = '/api/tickets/bulk';
+  async function openTicketWorkspace(tab) {
+    const initialRequests = ['/api/tickets/views', '/api/tickets/options'].map((path) =>
+      tab.waitForResponse((response) => new URL(response.url()).pathname === path));
+    await tab.goto(`${serverOrigin}/tickets`);
+    for (const response of await Promise.all(initialRequests)) assert.equal(response.status(), 200);
+  }
+  let bulkPosts = 0;
+  context.on('request', (request) => {
+    if (new URL(request.url()).pathname === bulkPath && request.method() === 'POST') bulkPosts++;
+  });
+  const bulkTab = await context.newPage();
+  await openTicketWorkspace(bulkTab);
+  const bulkSelection = bulkTab.getByRole('checkbox', { name: `Select ${bulkTicket.subject}` });
+  const bulkResolution = bulkTab.getByRole('textbox', { name: /^Resolution/ });
+  const applyBulk = bulkTab.getByRole('button', { name: 'Apply bulk update' });
+  await bulkSelection.check();
+  await bulkResolution.fill('The replacement printer is ready.');
+
   const tickets = await context.newPage();
-  await tickets.goto(`${serverOrigin}/tickets`);
+  await openTicketWorkspace(tickets);
   const subjectField = tickets.getByLabel('Subject', { exact: true });
   const detailsField = tickets.getByLabel('Details', { exact: true });
   await subjectField.fill('Unsent request for a monitor');
   await detailsField.fill('The spare monitor needs a stand.');
   const help = await context.newPage();
-  await help.goto(`${serverOrigin}/tickets`);
+  await openTicketWorkspace(help);
+  const helpResolution = help.getByRole('textbox', { name: /^Resolution/ });
+  await helpResolution.fill('Keep the spare printer on this floor.');
   await help.getByLabel('Search articles and visible tickets').fill('Monitor');
 
   const token = newOpaqueToken();
@@ -176,7 +213,9 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const search = help.getByRole('button', { name: 'Search', exact: true });
   for (const [tab, control, path, method, status] of [
     [people, create, '/api/people', 'POST', 403],
+    [directory, invite, '/api/people/invitations', 'POST', 403],
     [tickets, submitTicket, '/api/tickets', 'POST', 401],
+    [bulkTab, applyBulk, bulkPath, 'POST', 401],
     [help, search, '/api/help', 'GET', 401],
   ]) {
     const response = tab.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === method);
@@ -186,6 +225,9 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await expect(control).toHaveCount(0);
   }
   await expect(people.getByText(publisherEmail)).toHaveCount(0);
+  await expect(directoryName).toHaveCount(0);
+  await expect(bulkResolution).toHaveCount(0);
+  await expect(helpResolution).toHaveCount(0);
   await expect(tickets.getByRole('button', { name: 'Search', exact: true })).toHaveCount(0);
 
   for (const [tab, path, control] of [[people, 'people', create], [tickets, 'tickets', submitTicket]]) {
@@ -204,7 +246,20 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await people.goto(`${serverOrigin}/people`);
   await expect(nameField).toHaveValue('Fictional field office');
   await expect(typeField).toHaveValue('site');
-  assert.equal((await sql`select count(*)::int as count from tickets where company_id=${company.id}`)[0].count, 0);
+  await directory.goto(`${serverOrigin}/people`);
+  await expect(directoryName).toHaveValue('Fictional support group');
+  await expect(directoryType).toHaveValue('group');
+  await expect(sensitive).toBeChecked();
+  await bulkTab.goto(`${serverOrigin}/tickets`);
+  await expect(bulkResolution).toHaveValue('The replacement printer is ready.');
+  await expect(bulkSelection).not.toBeChecked();
+  await expect(applyBulk).toBeDisabled();
+  await help.goto(`${serverOrigin}/tickets`);
+  await expect(helpResolution).toHaveValue('Keep the spare printer on this floor.');
+  assert.equal(bulkPosts, 1, 'signing in again must not replay the rejected bulk update');
+  const [storedTicket] = await sql`select status, resolution, version from tickets where id=${bulkTicket.id}`;
+  assert.deepEqual(storedTicket, { status: bulkTicket.status, resolution: bulkTicket.resolution, version: bulkTicket.version });
+  assert.equal((await sql`select count(*)::int as count from tickets where company_id=${company.id}`)[0].count, 1);
   assert.equal((await sql`select count(*)::int as count from sites where company_id=${company.id} and name='Fictional field office'`)[0].count, 0);
 
   // A separate requester exercises the actual home link with session loading held open.
