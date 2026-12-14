@@ -4,7 +4,8 @@ import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { after, test } from 'node:test';
 import postgres from 'postgres';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
+import { newOpaqueToken, tokenDigest } from '../lib/auth/crypto.ts';
 import { requireDatabaseUrl } from './integration-support.mjs';
 import { freePort, waitReady } from '../scripts/test-server.mjs';
 
@@ -25,7 +26,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const sql = postgres(databaseUrl, { prepare: false });
   t.after(async () => {
     await sql`delete from companies where slug like 'first-run-relay-%'`;
-    await sql`delete from users where email='first-admin@example.test'`;
+    await sql`delete from users where email in (${publisherEmail}, 'first-requester@example.test')`;
     await sql.end();
   });
   const [before] = await sql`select count(*)::int as count from companies`;
@@ -130,8 +131,117 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForURL(serverOrigin);
   await page.goto(serverOrigin);
-  assert.equal(await page.getByRole('button', { name: 'Sign out' }).count(), 1);
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  const signOut = page.getByRole('button', { name: 'Sign out' });
+  await signOut.waitFor();
+
+  const people = await context.newPage();
+  await people.goto(`${serverOrigin}/people`);
+  const create = people.getByRole('button', { name: 'Create', exact: true });
+  const nameField = people.getByLabel('Name', { exact: true });
+  const typeField = people.getByLabel('Type', { exact: true });
+  await typeField.selectOption('site');
+  await nameField.fill('Fictional field office');
+
+  const tickets = await context.newPage();
+  await tickets.goto(`${serverOrigin}/tickets`);
+  const subjectField = tickets.getByLabel('Subject', { exact: true });
+  const detailsField = tickets.getByLabel('Details', { exact: true });
+  await subjectField.fill('Unsent request for a monitor');
+  await detailsField.fill('The spare monitor needs a stand.');
+  const help = await context.newPage();
+  await help.goto(`${serverOrigin}/tickets`);
+  await help.getByLabel('Search articles and visible tickets').fill('Monitor');
+
+  const token = newOpaqueToken();
+  await sql`insert into recovery_tokens (user_id, token_hash, expires_at)
+    values (${identity.id}, ${tokenDigest(token)}, now() + interval '1 hour')`;
+  const resetContext = await browser.newContext();
+  const newPassword = 'another secure first run password 34';
+  try {
+    const reset = await resetContext.newPage();
+    await reset.goto(`${serverOrigin}/reset?token=${token}`);
+    await reset.getByLabel('New password').fill(newPassword);
+    await reset.getByRole('button', { name: 'Reset password' }).click();
+    await reset.waitForURL(serverOrigin);
+  } finally {
+    await resetContext.close();
+  }
+
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+  await expect(signOut).toHaveCount(0);
+
+  const submitTicket = tickets.getByRole('button', { name: 'Submit ticket' });
+  const search = help.getByRole('button', { name: 'Search', exact: true });
+  for (const [tab, control, path, method, status] of [
+    [people, create, '/api/people', 'POST', 403],
+    [tickets, submitTicket, '/api/tickets', 'POST', 401],
+    [help, search, '/api/help', 'GET', 401],
+  ]) {
+    const response = tab.waitForResponse((r) => new URL(r.url()).pathname === path && r.request().method() === method);
+    await control.click();
+    assert.equal((await response).status(), status);
+    await tab.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+    await expect(control).toHaveCount(0);
+  }
+  await expect(people.getByText(publisherEmail)).toHaveCount(0);
+  await expect(tickets.getByRole('button', { name: 'Search', exact: true })).toHaveCount(0);
+
+  for (const [tab, path, control] of [[people, 'people', create], [tickets, 'tickets', submitTicket]]) {
+    await tab.goto(`${serverOrigin}/${path}`);
+    await tab.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+    await expect(control).toHaveCount(0);
+  }
+  await tickets.getByRole('link', { name: 'Sign in', exact: true }).click();
+  await tickets.getByLabel('Email address').fill(payload.email);
+  await tickets.getByLabel('Password').fill(newPassword);
+  await tickets.getByRole('button', { name: 'Sign in' }).click();
+  await tickets.waitForURL(serverOrigin);
+  await tickets.goto(`${serverOrigin}/tickets`);
+  await expect(subjectField).toHaveValue('Unsent request for a monitor');
+  await expect(detailsField).toHaveValue('The spare monitor needs a stand.');
+  await people.goto(`${serverOrigin}/people`);
+  await expect(nameField).toHaveValue('Fictional field office');
+  await expect(typeField).toHaveValue('site');
+  assert.equal((await sql`select count(*)::int as count from tickets where company_id=${company.id}`)[0].count, 0);
+  assert.equal((await sql`select count(*)::int as count from sites where company_id=${company.id} and name='Fictional field office'`)[0].count, 0);
+
+  // A separate requester exercises the actual home link with session loading held open.
+  const [requester] = await sql`insert into users (email, name, password_hash)
+    values ('first-requester@example.test', 'Relay requester', 'unused-fixture-hash') returning id`;
+  await sql`insert into memberships (user_id, company_id, role) values (${requester.id}, ${company.id}, 'requester')`;
+  const { createSession } = await import('../lib/auth/service.ts');
+  const requesterContext = await browser.newContext({ viewport: { width: 375, height: 650 } });
+  try {
+    await requesterContext.addCookies([{ name: 'relay_session', value: await createSession(requester.id), url: serverOrigin }]);
+    const requesterPage = await requesterContext.newPage();
+    await requesterPage.goto(`${serverOrigin}/people`);
+    await expect(requesterPage.getByRole('status')).toHaveText('People administration access is required.');
+    await expect(requesterPage.getByRole('link', { name: 'Sign in', exact: true })).toHaveCount(0);
+    await expect(requesterPage.getByRole('button', { name: 'Create', exact: true })).toHaveCount(0);
+    await requesterPage.goto(serverOrigin);
+    const session = Promise.withResolvers();
+    await requesterPage.route('**/api/me', async (route) => {
+      await session.promise;
+      await route.continue();
+    });
+    try {
+      await requesterPage.getByRole('link', { name: 'Submit a request', exact: true }).click();
+      await requesterPage.waitForURL(`${serverOrigin}/tickets#submit-request`);
+      await expect(requesterPage.locator('#submit-request')).toBeAttached();
+      await expect(requesterPage.getByRole('button', { name: 'Submit ticket' })).toHaveCount(0);
+    } finally {
+      session.resolve();
+    }
+    await expect(requesterPage.locator('#submit-request h2')).toBeInViewport();
+    await expect(requesterPage.getByRole('button', { name: 'Submit ticket' })).toBeEnabled();
+  } finally {
+    await requesterContext.close();
+  }
+
+  await page.goto(serverOrigin);
+  await signOut.click();
   await page.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
   await context.close();
 });

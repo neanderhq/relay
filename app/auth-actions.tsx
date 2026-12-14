@@ -15,6 +15,27 @@ export function WorkspaceStartHeading() {
 
 export default function SignOutButton() {
   const router = useRouter();
+  useEffect(() => {
+    let frame = 0;
+    function refresh() {
+      if (document.visibilityState !== 'visible') return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => router.refresh());
+    }
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) refresh();
+    }
+    window.addEventListener('focus', refresh);
+    window.addEventListener('pageshow', restore);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('pageshow', restore);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [router]);
+
   async function signOut() {
     await fetch('/api/auth/sign-out', { method: 'POST' });
     router.refresh();
