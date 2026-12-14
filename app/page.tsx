@@ -3,7 +3,7 @@ import { sessionToken } from '../lib/auth/http.ts';
 import { getSession } from '../lib/auth/service.ts';
 import { setupIsOpen } from '../lib/auth/setup.ts';
 import { Button } from '../components/ui/button';
-import SignOutButton, { WorkspaceStartHeading } from './auth-actions';
+import SignOutButton, { RefreshSessionOnReturn, WorkspaceStartHeading } from './auth-actions';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,6 +29,7 @@ export default async function Home() {
         <span className={`statusDot ${current ? 'signedIn' : ''}`} aria-hidden="true" />
         <div className="identityDetails">
           {current ? <>
+            <RefreshSessionOnReturn />
             <strong>{current.publicUser.name}</strong>
             <span>{current.publicUser.role.replace('_', ' ')} · signed in</span>
             <SignOutButton />

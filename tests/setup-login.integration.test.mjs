@@ -7,6 +7,7 @@ import postgres from 'postgres';
 import { chromium } from '@playwright/test';
 import { requireDatabaseUrl } from './integration-support.mjs';
 import { freePort, waitReady } from '../scripts/test-server.mjs';
+import { newOpaqueToken, tokenDigest } from '../lib/auth/crypto.ts';
 
 import { project, publisherFixture, publisherLink } from './publisher-fixture.mjs';
 
@@ -130,8 +131,85 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForURL(serverOrigin);
   await page.goto(serverOrigin);
-  assert.equal(await page.getByRole('button', { name: 'Sign out' }).count(), 1);
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  const signOut = page.getByRole('button', { name: 'Sign out' });
+  await signOut.waitFor();
+
+  const people = await context.newPage();
+  await people.goto(`${serverOrigin}/people`);
+  const createRecord = people.getByRole('button', { name: 'Create', exact: true });
+  await createRecord.waitFor();
+  await people.getByLabel('Name', { exact: true }).fill('Fictional directory record');
+
+  const tickets = await context.newPage();
+  const ticketOptions = tickets.waitForResponse((response) => new URL(response.url()).pathname === '/api/tickets/options');
+  await tickets.goto(`${serverOrigin}/tickets`);
+  const subject = 'Unsent request for a fictional monitor';
+  const details = 'The spare monitor needs a stand.';
+  await tickets.getByLabel('Subject', { exact: true }).fill(subject);
+  await tickets.getByLabel('Details', { exact: true }).fill(details);
+  assert.equal((await ticketOptions).status(), 200);
+
+  const help = await context.newPage();
+  const helpOptions = help.waitForResponse((response) => new URL(response.url()).pathname === '/api/tickets/options');
+  await help.goto(`${serverOrigin}/tickets`);
+  await help.getByLabel('Search articles and visible tickets').fill('Fictional monitor');
+  assert.equal((await helpOptions).status(), 200);
+
+  const token = newOpaqueToken();
+  await sql`insert into recovery_tokens (user_id, token_hash, expires_at)
+    values (${identity.id}, ${tokenDigest(token)}, now() + interval '1 hour')`;
+  const resetContext = await browser.newContext();
+  try {
+    const reset = await resetContext.newPage();
+    await reset.goto(`${serverOrigin}/reset?token=${token}`);
+    const newPassword = 'another secure first run password 34';
+    await reset.getByLabel('New password').fill(newPassword);
+    await reset.getByRole('button', { name: 'Reset password' }).click();
+    await reset.waitForURL(serverOrigin);
+
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await signOut.count(), 0);
+
+    await createRecord.click();
+    await people.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await createRecord.count(), 0);
+    assert.equal(await people.getByText(publisherEmail, { exact: false }).count(), 0);
+
+    const search = help.getByRole('button', { name: 'Search', exact: true });
+    await search.click();
+    await help.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await search.count(), 0);
+
+    await tickets.getByRole('button', { name: 'Submit ticket' }).click();
+    await tickets.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await tickets.getByRole('button', { name: 'Search', exact: true }).count(), 0);
+    assert.equal(await tickets.getByRole('button', { name: 'Submit ticket' }).count(), 0);
+
+    for (const [tab, path, control] of [[people, 'people', createRecord], [tickets, 'tickets', tickets.getByRole('button', { name: 'Search', exact: true })]]) {
+      await tab.goto(`${serverOrigin}/${path}`);
+      await tab.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+      assert.equal(await control.count(), 0);
+    }
+
+    await tickets.getByRole('link', { name: 'Sign in', exact: true }).click();
+    await tickets.getByLabel('Email address').fill(payload.email);
+    await tickets.getByLabel('Password').fill(newPassword);
+    await tickets.getByRole('button', { name: 'Sign in' }).click();
+    await tickets.waitForURL(serverOrigin);
+    await tickets.goto(`${serverOrigin}/tickets`);
+    assert.equal(await tickets.getByLabel('Subject', { exact: true }).inputValue(), subject);
+    assert.equal(await tickets.getByLabel('Details', { exact: true }).inputValue(), details);
+    assert.equal((await sql`select count(*)::int as count from tickets where company_id=${company.id}`)[0].count, 0);
+    assert.equal((await sql`select count(*)::int as count from departments where company_id=${company.id} and name='Fictional directory record'`)[0].count, 0);
+  } finally {
+    await resetContext.close();
+  }
+
+  await page.goto(serverOrigin);
+  await signOut.waitFor();
+  await signOut.click();
   await page.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
   await context.close();
 });
