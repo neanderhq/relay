@@ -42,9 +42,12 @@ export async function publishArticle(companyId: string, actorUserId: string, act
   if (!staff.includes(actorRole)) throw new ForbiddenError('Only IT staff may publish articles');
   const version = requireArticleVersion(expectedVersion);
   const db = getDb();
-  const assignedArticle = and(
+  const companyArticle = and(
     eq(knowledgeArticles.companyId, companyId),
     eq(knowledgeArticles.id, id),
+  );
+  const assignedArticle = and(
+    companyArticle,
     eq(knowledgeArticles.reviewerId, actorUserId),
     ne(knowledgeArticles.ownerId, actorUserId),
   );
@@ -54,8 +57,14 @@ export async function publishArticle(companyId: string, actorUserId: string, act
     .returning();
   if (row) return row;
 
-  const [article] = await db.select({ id: knowledgeArticles.id }).from(knowledgeArticles).where(assignedArticle);
-  if (article) throw new ConflictError('Article changed. Reload before publishing.');
+  const [article] = await db.select({
+    version: knowledgeArticles.version,
+    ownerId: knowledgeArticles.ownerId,
+    reviewerId: knowledgeArticles.reviewerId,
+  }).from(knowledgeArticles).where(companyArticle);
+  if (article && (article.version !== version || canPublish(article.ownerId, article.reviewerId, actorUserId, actorRole))) {
+    throw new ConflictError('Article changed. Reload before publishing.');
+  }
   throw new Error('Only the assigned independent reviewer may publish');
 }
 export async function archiveArticle(companyId:string, actorUserId:string, actorRole:Role, id:string) { if(!staff.includes(actorRole))throw new ForbiddenError('Only IT staff may archive articles'); const db=getDb(); const [row]=await db.update(knowledgeArticles).set({status:'archived',reviewerId:null,version:sql`${knowledgeArticles.version} + 1`,updatedAt:new Date()}).where(and(eq(knowledgeArticles.companyId,companyId),eq(knowledgeArticles.id,id),inArray(knowledgeArticles.status,['draft','published']))).returning(); if(row)return row; const exists=(await db.select({id:knowledgeArticles.id}).from(knowledgeArticles).where(and(eq(knowledgeArticles.companyId,companyId),eq(knowledgeArticles.id,id))))[0]; if(exists)throw new ConflictError('Only draft or published articles can be archived'); throw new NotFoundError('Article not found'); }

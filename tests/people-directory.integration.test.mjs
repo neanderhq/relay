@@ -146,29 +146,47 @@ test('knowledge review and publication require the article revision the actor lo
   const { article: revised } = await edit.json();
   assert.equal(revised.version, original.version + 1);
 
+  const staleDraftPublication = await patch(reviewerSession, { action: 'publish', version: firstReview.version });
+  assert.equal(staleDraftPublication.status, 409);
+  assert.match((await staleDraftPublication.json()).error, /reload/i);
+  const revisedDraft = { version: revised.version, status: 'draft', reviewer_id: null, published_at: null, body: revised.body };
+  assert.deepEqual(await readStoredArticle(), revisedDraft);
+
+  const unassignedPublication = await patch(reviewerSession, { action: 'publish', version: revised.version });
+  assert.equal(unassignedPublication.status, 400);
+  assert.equal((await unassignedPublication.json()).error, 'Only the assigned independent reviewer may publish');
+
   const staleReview = await patch(ownerSession, { ...requestReview, version: original.version });
   assert.equal(staleReview.status, 409);
   assert.match((await staleReview.json()).error, /reload/i);
-  assert.deepEqual(await readStoredArticle(), {
-    version: revised.version, status: 'draft', reviewer_id: null, published_at: null, body: revised.body,
-  });
-  assert.equal((await patch(ownerSession, { ...requestReview, version: revised.version })).status, 200);
+  assert.deepEqual(await readStoredArticle(), revisedDraft);
+  const revisedReviewRequest = { ...requestReview, version: revised.version };
+  assert.equal((await patch(ownerSession, revisedReviewRequest)).status, 200);
+  const revisedInReview = { ...revisedDraft, status: 'review', reviewer_id: reviewer.id };
+
+  const duplicateReview = await patch(ownerSession, revisedReviewRequest);
+  assert.equal(duplicateReview.status, 409);
+  assert.deepEqual(await readStoredArticle(), revisedInReview);
 
   assert.equal((await patch(reviewerSession, { action: 'publish' })).status, 400);
   const stalePublication = await patch(reviewerSession, { action: 'publish', version: firstReview.version });
   assert.equal(stalePublication.status, 409);
   assert.match((await stalePublication.json()).error, /reload/i);
-  assert.deepEqual(await readStoredArticle(), {
-    version: revised.version, status: 'review', reviewer_id: reviewer.id, published_at: null, body: revised.body,
-  });
+  assert.deepEqual(await readStoredArticle(), revisedInReview);
 
   const currentReview = await readReview();
   assert.equal(currentReview.version, revised.version);
   assert.equal(currentReview.body, revised.body);
-  const publication = await patch(reviewerSession, { action: 'publish', version: currentReview.version });
+  const publishRequest = { action: 'publish', version: currentReview.version };
+  const publication = await patch(reviewerSession, publishRequest);
   assert.equal(publication.status, 200);
   const { article: published } = await publication.json();
   assert.equal(published.status, 'published');
   assert.equal(published.version, currentReview.version);
-  assert.equal((await readStoredArticle()).status, 'published');
+  const storedPublication = await readStoredArticle();
+  assert.deepEqual(storedPublication, { ...revisedInReview, status: 'published', published_at: new Date(published.publishedAt) });
+
+  const duplicatePublication = await patch(reviewerSession, publishRequest);
+  assert.equal(duplicatePublication.status, 409);
+  assert.deepEqual(await readStoredArticle(), storedPublication);
 });
