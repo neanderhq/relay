@@ -129,8 +129,10 @@ test('aged public recovery work holds capacity until bounded receipt reconciliat
   assert.deepEqual(await submitRecovery(agedOwner.email), acceptedRequest);
   const frozenRequest = seal('{}');
   const [aged] = await sql`update delivery_jobs
-    set status='retry', attempts=1, managed_request=${frozenRequest}, created_at=now()-interval '2 hours 5 minutes'
-    where company_id=${agedWorkspace.companyId} and kind='password_reset' returning id`;
+    set status='retry', attempts=1, managed_request=${frozenRequest},
+      created_at=date_trunc('milliseconds', now())-interval '2 hours 20 minutes'
+    where company_id=${agedWorkspace.companyId} and kind='password_reset'
+    returning id, created_at + interval '2 hours 30 minutes' as deadline`;
   assert.ok(aged);
   await sql`update recovery_tokens set expires_at=now()-interval '5 minutes' where user_id=${agedOwner.id}`;
 
@@ -166,6 +168,8 @@ test('aged public recovery work holds capacity until bounded receipt reconciliat
     assert.equal(await scheduledCount(), 50);
   }
   assert.deepEqual(requests, Array.from({ length: 2 }, () => ['GET', `/v1/send/${aged.id}`, undefined]));
+  const [scheduledReceipt] = await sql`select next_at from delivery_jobs where id=${aged.id}`;
+  assert.deepEqual(scheduledReceipt.next_at, aged.deadline, 'the next receipt check must stop at the stored job deadline');
 
   await sql`update delivery_jobs set created_at=now()-interval '3 hours', next_at=now() where id=${aged.id}`;
   assert.deepEqual(await runJobs(transport, agedWorkspace.companyId), { processed: 1, accepted: 0 });

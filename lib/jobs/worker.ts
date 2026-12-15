@@ -13,7 +13,7 @@ export type MailPayload = {
 };
 type Job = {
   id: string; kind: string; payload: string; attempts: number;
-  event_key: string; created_at: Date;
+  event_key: string; created_at_ms: number;
   managed_request: string | null; managed_receipt_seen: boolean; ticket_id: string | null;
 };
 type JobResult = {
@@ -136,7 +136,7 @@ async function recoveryGrantIsLive(id: string) {
 }
 
 async function reconcilePublicRecovery(job: Job, claim: string, transport: MailTransport): Promise<JobResult> {
-  const deadline = job.created_at.getTime() + publicRecoveryReceiptWindowMs;
+  const deadline = job.created_at_ms + publicRecoveryReceiptWindowMs;
   const hasFrozenSend = Boolean(job.managed_request || job.managed_receipt_seen);
   if (Date.now() >= deadline && hasFrozenSend) {
     return { status: 'uncertain', detail: 'Reset delivery receipt window ended; review required', noAttempt: true };
@@ -171,7 +171,8 @@ export async function runJobs(transport: MailTransport = fetch, companyId?: stri
         AND (status='pending' OR (managed_request IS NOT NULL AND status IN ('retry','queued','uncertain'))
              OR (status='processing' AND managed_claim IS NOT NULL))
         ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING *`);
+      RETURNING id, kind, payload, attempts, event_key, managed_request, managed_receipt_seen, ticket_id,
+        (extract(epoch FROM created_at) * 1000)::double precision AS created_at_ms`);
     const [job] = claimed.rows as unknown as Job[];
     if (!job) break;
     const publicRecovery = job.kind === 'password_reset' && job.event_key.startsWith(publicRecoveryJobPrefix);
