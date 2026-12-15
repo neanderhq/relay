@@ -81,11 +81,13 @@ function scopedRoutingRules(tables: RecoveryManifest['tables'], companyId: unkno
     const invalidAssignee = rule.target_assignee_id != null && !assignees.has(rule.target_assignee_id);
     const invalidGroup = rule.target_group_id != null && !groups.has(rule.target_group_id);
     if (!invalidAssignee && !invalidGroup) return rule;
+    const targetAssigneeId = invalidAssignee ? null : rule.target_assignee_id;
+    const targetGroupId = invalidGroup ? null : rule.target_group_id;
     return {
       ...rule,
-      target_assignee_id: invalidAssignee ? null : rule.target_assignee_id,
-      target_group_id: invalidGroup ? null : rule.target_group_id,
-      active: false,
+      target_assignee_id: targetAssigneeId,
+      target_group_id: targetGroupId,
+      active: rule.active === true && (targetAssigneeId != null || targetGroupId != null),
     };
   });
 }

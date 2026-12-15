@@ -23,7 +23,10 @@ WITH invalid_targets AS (
 UPDATE "routing_rules" AS rule
 SET "target_assignee_id" = CASE WHEN invalid.invalid_assignee THEN NULL ELSE rule.target_assignee_id END,
     "target_group_id" = CASE WHEN invalid.invalid_group THEN NULL ELSE rule.target_group_id END,
-    "active" = false
+    "active" = rule.active AND (
+      (rule.target_assignee_id IS NOT NULL AND NOT invalid.invalid_assignee)
+      OR (rule.target_group_id IS NOT NULL AND NOT invalid.invalid_group)
+    )
 FROM invalid_targets AS invalid
 WHERE rule.id = invalid.id AND (invalid.invalid_assignee OR invalid.invalid_group);
 --> statement-breakpoint

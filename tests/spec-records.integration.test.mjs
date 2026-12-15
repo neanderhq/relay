@@ -166,15 +166,17 @@ test('ticket, catalog, routing, asset, problem, change and knowledge requirement
     const denied = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, technicianSession, { method: 'POST', body: { name: 'Technician rule', priority: 'p2', targetAssigneeId: target.id } });
     assert.equal(denied.status, 403);
     assert.equal((await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { name: '' } })).status, 400);
-    for (const body of [
-      { targetAssigneeId: foreignStaff.id },
-      { targetAssigneeId: inactiveMember.id },
-      { targetAssigneeId: inactiveUser.id },
-      { targetAssigneeId: requesterId },
-      { targetGroupId: foreignGroup.id, targetAssigneeId: target.id },
+    const assigneeError = 'Routing assignee must be active IT staff in this company';
+    for (const [body, error] of [
+      [{ targetAssigneeId: foreignStaff.id }, assigneeError],
+      [{ targetAssigneeId: inactiveMember.id }, assigneeError],
+      [{ targetAssigneeId: inactiveUser.id }, assigneeError],
+      [{ targetAssigneeId: requesterId }, assigneeError],
+      [{ targetGroupId: foreignGroup.id, targetAssigneeId: target.id }, 'Routing group must belong to this company'],
     ]) {
       const rejected = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { ...body, name: 'Rejected rule' } });
       assert.equal(rejected.status, 400);
+      assert.deepEqual(await rejected.json(), { error });
     }
     assert.equal((await sql`select id from routing_rules where company_id = ${companyId} and name = 'Rejected rule'`).length, 0);
     const created = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { name: 'High priority to target', priority: 'p2', targetAssigneeId: target.id, targetGroupId: localGroup.id, sortOrder: 1 } });
