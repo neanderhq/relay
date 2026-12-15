@@ -47,9 +47,10 @@ export async function startAuthEmulator() {
   } catch (error) { await close(); throw error; }
 }
 
-export async function publisherFixture(email) {
-  const server = createServer((request, response) => {
+export async function publisherFixture(email, beforeResponse) {
+  const server = createServer(async (request, response) => {
     if (request.method !== 'POST' || request.url !== '/cloud/auth/first-publisher') { response.writeHead(404).end(); return; }
+    await beforeResponse?.();
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ email }));
   });
   server.listen(0, '127.0.0.1');

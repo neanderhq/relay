@@ -56,7 +56,7 @@ export async function requestPublisherLink(email: string, origin: string) {
   if (!response.ok) throw new IdentityUnavailable();
 }
 
-export async function setPublisherPassword(email: string, password: string, code: string) {
+export async function verifyPublisherClaim(email: string, code: string) {
   if (email !== await firstPublisherEmail()) throw new PublisherSetupError(403, 'Use the email address you published with in Neander.');
   const identity = managedIdentity();
   if (!identity) throw new IdentityUnavailable();
@@ -68,7 +68,10 @@ export async function setPublisherPassword(email: string, password: string, code
   if (claim.email?.toLowerCase() !== email || !claim.email_verified || claim.firebase.tenant !== identity.tenantId) {
     throw new PublisherSetupError(403, 'Use the email address you published with in Neander.');
   }
-  const updated = await identityRequest(identity, 'update', { idToken, password, returnSecureToken: true });
+  return { identity, idToken, managedIdentity: identity.realm + claim.uid };
+}
+
+export async function setPublisherPassword(publisher: Awaited<ReturnType<typeof verifyPublisherClaim>>, password: string) {
+  const updated = await identityRequest(publisher.identity, 'update', { idToken: publisher.idToken, password, returnSecureToken: true });
   if (!updated.ok) throw new PublisherSetupError(401, 'Request a new sign-in link to finish setting up Relay.');
-  return { identity, managedIdentity: identity.realm + claim.uid };
 }

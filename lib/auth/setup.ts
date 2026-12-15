@@ -5,10 +5,11 @@ import { companies, memberships, sessions, users, slaPolicies } from '../../db/s
 import { defaultTargets, defaultWorkingHours } from '../sla/service.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
 import { initializePassword, lockIdentity } from './managed-identity.ts';
-import { setPublisherPassword } from './publisher.ts';
+import { PublisherSetupError, setPublisherPassword, verifyPublisherClaim } from './publisher.ts';
 
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 export class SetupInputError extends Error {}
+let claimInProgress = false;
 const realCompany = sql`NOT EXISTS (
   SELECT 1 FROM people_audit a WHERE a.company_id=${companies.id} AND a.action='template.initialized'
     AND a.details @> '{"fictional":true,"template":"relay"}'::jsonb
@@ -30,20 +31,36 @@ export async function createFirstCompany(input: { companyName: string; timezone:
   try { new Intl.DateTimeFormat('en', { timeZone: input.timezone }).format(); }
   catch { throw new SetupInputError('Choose a valid timezone'); }
 
+  if (claimInProgress) throw new PublisherSetupError(409, 'Another setup request is in progress. Try again shortly.');
+  claimInProgress = true;
+  try {
+    if (!(await setupIsOpen())) return null;
+    const publisher = await verifyPublisherClaim(email, input.code);
+    return await provisionCompany({ companyName, adminName, email, timezone: input.timezone, password: input.password }, publisher);
+  } finally {
+    claimInProgress = false;
+  }
+}
+
+function provisionCompany(
+  { companyName, adminName, email, timezone, password }: { companyName: string; adminName: string; email: string; timezone: string; password: string },
+  publisher: Awaited<ReturnType<typeof verifyPublisherClaim>>,
+) {
   return getDb().transaction(async (tx) => {
-    // Serialize first-run attempts so two app instances cannot both claim an empty database.
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(731904221)`);
+    // Serialize provisioning across instances without waiting on a competing transaction.
+    const { rows: [lock] } = await tx.execute<{ acquired: boolean }>(sql`SELECT pg_try_advisory_xact_lock(731904221) AS acquired`);
+    if (!lock?.acquired) throw new PublisherSetupError(409, 'Another setup request is finishing. If setup stays open, request a new sign-in link.');
     if ((await tx.select({ id: companies.id }).from(companies).where(realCompany).limit(1)).length) return null;
     await lockIdentity(tx, email);
-    const verified = await setPublisherPassword(email, input.password, input.code);
-    const credentials = await initializePassword(verified.identity, { email, name: adminName, managedIdentity: verified.managedIdentity }, input.password);
+    await setPublisherPassword(publisher, password);
+    const credentials = await initializePassword(publisher.identity, { email, name: adminName, managedIdentity: publisher.managedIdentity }, password);
     const [company] = await tx.insert(companies).values({
       name: companyName,
       slug: `${companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'relay'}-${randomUUID().slice(0, 8)}`,
-      timezone: input.timezone,
+      timezone,
       ownerEmail: email,
     }).returning();
-    await tx.insert(slaPolicies).values({ companyId: company.id, name: 'Business hours', timezone: input.timezone, targets: defaultTargets, workingHours: defaultWorkingHours, allowedPauseStatuses: ['pending'] });
+    await tx.insert(slaPolicies).values({ companyId: company.id, name: 'Business hours', timezone, targets: defaultTargets, workingHours: defaultWorkingHours, allowedPauseStatuses: ['pending'] });
     const [user] = await tx.insert(users).values({ email, name: adminName, ...credentials }).returning();
     await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
     const token = newOpaqueToken();
