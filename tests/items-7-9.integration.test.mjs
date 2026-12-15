@@ -10,13 +10,15 @@ import { listJobs, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
-import { createSession, resetPassword } from '../lib/auth/service.ts';
+import { createSession, getSession, resetPassword } from '../lib/auth/service.ts';
 import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest } from '../lib/recovery/service.ts';
 import { createProblem } from '../lib/problems/service.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
 import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
 import { POST as recordOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { GET as getOwnerRoute } from '../app/api/recovery/owner/route.ts';
+import { PATCH as updatePersonRoute } from '../app/api/people/[userId]/route.ts';
+import { GET as getTicketRoute, PATCH as updateTicketRoute } from '../app/api/tickets/[ticketId]/route.ts';
 import { getDb } from '../db/client.ts';
 
 test('items 7–9 emergency change, independent knowledge review, durable mail, and isolated restore', async (t) => {
@@ -156,4 +158,90 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [bytes]=await sql`select content from attachment_blobs where attachment_id=${restored.attachmentChecksums[0].attachmentId}`;
   assert.equal(Buffer.from(bytes.content,'base64').toString(),'bytes-ok');
   await sql`delete from companies where id=${restored.company}`;
+});
+
+test('company restore reauthorizes access and keeps open tickets workable', async (t) => {
+  const { sql, companyId, otherCompanyId, userId, addUser } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${userId}`;
+  const demoted = await addUser('admin');
+  const deactivated = await addUser('technician');
+  const removed = await addUser('technician');
+  const promoted = await addUser('requester');
+  const unchanged = await addUser('technician');
+  const moved = await addUser('technician');
+  const [group] = await sql`insert into groups (company_id,name,sensitive) values (${companyId},'Private queue',true) returning id`;
+  await sql`update memberships set group_id=${group.id} where company_id=${companyId} and user_id in (${unchanged.id},${moved.id})`;
+  await sql`update companies set owner_email=${demoted.email} where id=${companyId}`;
+  for (const member of [deactivated, removed]) {
+    await sql`insert into memberships (company_id,user_id,role) values (${otherCompanyId},${member.id},'requester')`;
+  }
+
+  const input = { type: 'incident', description: 'Synthetic recovery record', impact: 2, urgency: 2 };
+  await createTicket(companyId, userId, 'admin', { ...input, subject: 'Reassign during recovery', assigneeId: demoted.id });
+  await createTicket(companyId, userId, 'admin', { ...input, subject: 'Keep eligible assignment', assigneeId: unchanged.id, groupId: group.id });
+  await createTicket(companyId, userId, 'admin', { ...input, subject: 'Clear restricted assignment', assigneeId: moved.id, groupId: group.id });
+  const sensitiveTicket = await createTicket(companyId, promoted.id, 'requester', { ...input, subject: 'Private queue record' });
+  await sql`update tickets set group_id=${group.id} where id=${sensitiveTicket.id}`;
+  const backup = await backupCompany(companyId, userId, 'admin');
+
+  const request = (path, company, token, method = 'GET', body) => new Request(`http://localhost/api/${path}?companyId=${company}`, {
+    method, headers: { cookie: `relay_session=${encodeURIComponent(token)}`, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const updatePerson = (company, token, target, body) => updatePersonRoute(request(`people/${target}`, company, token, 'PATCH', body), { params: Promise.resolve({ userId: target }) });
+  const ticketRequest = (route, company, token, ticketId, method, body) => route(request(`tickets/${ticketId}`, company, token, method, body), { params: Promise.resolve({ ticketId }) });
+  const sourceToken = await createSession(userId);
+  const inactiveToken = await createSession(deactivated.id);
+  const removedToken = await createSession(removed.id);
+  assert.equal((await updatePerson(companyId, sourceToken, demoted.id, { role: 'requester' })).status, 200);
+  assert.equal((await updatePerson(companyId, sourceToken, deactivated.id, { active: false })).status, 200);
+  assert.equal((await sql`select active from memberships where company_id=${companyId} and user_id=${deactivated.id}`)[0].active, false);
+  await sql`delete from memberships where company_id=${companyId} and user_id=${removed.id}`;
+  assert.ok(await getSession(inactiveToken, otherCompanyId));
+  assert.ok(await getSession(removedToken, otherCompanyId));
+  assert.equal((await updatePerson(companyId, sourceToken, promoted.id, { role: 'technician' })).status, 200);
+  assert.equal((await updatePerson(companyId, sourceToken, moved.id, { groupId: null })).status, 200);
+  const promotedToken = await createSession(promoted.id);
+  assert.equal((await ticketRequest(getTicketRoute, companyId, promotedToken, sensitiveTicket.id)).status, 404);
+  const demotedToken = await createSession(demoted.id);
+  await assert.rejects(() => restoreCompany(backup, companyId, demoted.id, 'admin'), /current administrators/);
+
+  const recoveryAdmin = await addUser('admin');
+  const recoveryToken = await createSession(recoveryAdmin.id);
+  const response = await restoreRoute(request('recovery/restore', companyId, recoveryToken, 'POST', backup));
+  assert.equal(response.status, 201);
+  const { company: restored } = await response.json();
+  try {
+    const [open] = await sql`select id,version,assignee_id from tickets where company_id=${restored} and subject='Reassign during recovery'`;
+    const [eligible] = await sql`select id,assignee_id from tickets where company_id=${restored} and subject='Keep eligible assignment'`;
+    const [restricted] = await sql`select id,assignee_id from tickets where company_id=${restored} and subject='Clear restricted assignment'`;
+    const [sensitive] = await sql`select id from tickets where company_id=${restored} and subject='Private queue record'`;
+    assert.equal(open.assignee_id, null);
+    assert.equal(eligible.assignee_id, unchanged.id);
+    assert.equal(restricted.assignee_id, null);
+    assert.equal((await ticketRequest(getTicketRoute, restored, await createSession(unchanged.id), eligible.id)).status, 200);
+    assert.equal((await ticketRequest(getTicketRoute, restored, await createSession(moved.id), restricted.id)).status, 404);
+    assert.equal((await ticketRequest(getTicketRoute, restored, inactiveToken, open.id)).status, 401);
+    assert.equal((await ticketRequest(getTicketRoute, restored, removedToken, open.id)).status, 401);
+    assert.equal((await ticketRequest(getTicketRoute, restored, promotedToken, sensitive.id)).status, 401);
+    assert.equal((await updatePerson(restored, demotedToken, demoted.id, { role: 'admin', active: true })).status, 403);
+
+    const [assignment] = await sql`select details from ticket_audit where ticket_id=${open.id} and action='ticket.restore_assignment_cleared'`;
+    assert.equal(assignment.details.previousAssigneeId, demoted.id);
+    const [history] = await sql`select details from people_audit where company_id=${restored} and action='recovery.restored'`;
+    assert.deepEqual(history.details.snapshotMemberships, backup.manifest.tables.memberships);
+    const owner = await getOwnerRoute(request('recovery/owner', restored, recoveryToken));
+    assert.equal(owner.status, 200);
+    assert.equal((await owner.json()).ownerEmail, null);
+    const statusUpdate = await ticketRequest(updateTicketRoute, restored, recoveryToken, open.id, 'PATCH', { version: open.version, status: 'in_progress' });
+    assert.equal(statusUpdate.status, 200);
+    assert.equal((await statusUpdate.json()).ticket.status, 'in_progress');
+
+    assert.equal((await updatePerson(restored, recoveryToken, demoted.id, { role: 'requester', active: true })).status, 200);
+    assert.equal((await getSession(demotedToken, restored)).membership.role, 'requester');
+    assert.equal((await updatePerson(restored, demotedToken, demoted.id, { role: 'admin' })).status, 403);
+  } finally {
+    await sql`delete from companies where id=${restored}`;
+  }
 });

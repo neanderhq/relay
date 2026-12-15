@@ -27,6 +27,19 @@ retention schedule and backup policy.
 
 ## Backups and attachment recovery
 
+The current source administrator who restores a backup gets administrator access
+to the recovered company. Other people keep automatic access only if their
+account and source membership are active, their snapshot membership was active,
+and their role is unchanged. Directory assignments carry forward when they match
+the current source membership. Relay records the snapshot memberships in the
+restore audit and clears ineligible assignees from open tickets, with the previous
+assignee recorded in the ticket's audit history.
+
+To grant access explicitly, use `PATCH /api/people/{userId}?companyId={restoredCompanyId}`
+with the restored administrator's session and a JSON body containing `active: true`
+and the chosen `role`. Set the restored company's owner email in recovery settings
+if it needs break-glass recovery.
+
 Company backup manifests and checksums can be created and verified by the
 recovery service, and ticket archive records can be restored. These checks do
 not replace a tested PostgreSQL backup, durable attachment storage, encryption

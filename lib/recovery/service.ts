@@ -5,6 +5,7 @@ import { getDb, getSql } from '../../db/client.ts';
 import { archivedTickets, attachmentBlobs, backupManifests, tickets } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
 import type { Role } from '../auth/authorization.ts';
+import { staffRoles } from '../tickets/access.ts';
 import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 const staff = ['admin','it_manager'];
 export function assertRecoveryRole(role: Role) { if (!staff.includes(role)) throw new ForbiddenError('Only administrators or IT managers may perform recovery actions'); }
@@ -20,8 +21,9 @@ export async function createBackupManifest(companyId:string|null, kind:'database
 export function verifyBackupManifest(manifest:Record<string,unknown>, expected:string) { return manifest.version===1 && typeof manifest.recordCount==='number' && verifyChecksum(manifest,expected); }
 
 const scopes: Record<string,string> = {
-  companies:'id=$1', users:'id IN (SELECT user_id FROM memberships WHERE company_id=$1)', memberships:'company_id=$1', invitations:'company_id=$1',
-  departments:'company_id=$1', sites:'company_id=$1', groups:'company_id=$1', people_audit:'company_id=$1',
+  companies:'id=$1', users:'id IN (SELECT user_id FROM memberships WHERE company_id=$1)',
+  departments:'company_id=$1', sites:'company_id=$1', groups:'company_id=$1',
+  memberships:'company_id=$1', invitations:'company_id=$1', people_audit:'company_id=$1',
   tickets:'company_id=$1', ticket_messages:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_tasks:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_links:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1) OR linked_ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_attachments:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_audit:'company_id=$1',
   catalog_forms:'company_id=$1', catalog_requests:'company_id=$1', catalog_approvals:'company_id=$1', catalog_tasks:'request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)', catalog_audit:'company_id=$1',
   sla_policies:'company_id=$1', sla_holidays:'company_id=$1', routing_rules:'company_id=$1', ticket_sla_snapshots:'company_id=$1', sla_events:'company_id=$1',
@@ -57,6 +59,38 @@ async function foreignKeyColumns(tx: RawTransaction) {
 }
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
+
+type SourceMembership = { user_id: string; role: Role } & Record<'department_id' | 'site_id' | 'group_id' | 'manager_id', string | null>;
+
+function reauthorizeMembership(row: BackupRow, snapshot: BackupRow, current: SourceMembership | undefined, actorUserId: string) {
+  const isRestoringAdmin = row.user_id === actorUserId && snapshot.user_id === actorUserId;
+  // Roles are not ordered by access. Requesters and technicians can see different tickets.
+  const unchangedRole = row.user_id === snapshot.user_id && snapshot.active === true && current?.role === snapshot.role ? current?.role : undefined;
+  row.active = isRestoringAdmin || unchangedRole !== undefined;
+  row.role = isRestoringAdmin ? 'admin' : (unchangedRole ?? 'requester');
+  for (const field of ['department_id', 'site_id', 'group_id', 'manager_id'] as const) {
+    if (!current || !row.active || current[field] !== snapshot[field]) row[field] = null;
+  }
+}
+
+async function clearIneligibleAssignments(tx: RawTransaction, companyId: string, actorUserId: string) {
+  await tx.unsafe(`WITH ineligible AS (
+    SELECT t.id, t.assignee_id FROM tickets t
+    LEFT JOIN groups g ON g.id=t.group_id AND g.company_id=t.company_id
+    WHERE t.company_id=$1 AND t.assignee_id IS NOT NULL AND t.status NOT IN ('resolved','closed','cancelled')
+      AND NOT EXISTS (
+        SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
+        WHERE m.company_id=t.company_id AND m.user_id=t.assignee_id AND m.active AND u.active
+          AND m.role=ANY($3::role[]) AND (m.role<>'technician' OR g.sensitive IS NOT TRUE OR m.group_id=g.id)
+      )
+  ), cleared AS (
+    UPDATE tickets t SET assignee_id=NULL FROM ineligible i WHERE t.id=i.id RETURNING t.id,i.assignee_id
+  )
+  INSERT INTO ticket_audit(company_id,ticket_id,actor_user_id,action,details)
+    SELECT $1,id,$2,'ticket.restore_assignment_cleared',jsonb_build_object('previousAssigneeId',assignee_id) FROM cleared`,
+  [companyId, actorUserId, staffRoles]);
+}
+
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
   if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
   return withTransaction(async (tx) => {
@@ -95,6 +129,12 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
   if(!manifest.tables.companies?.some((row)=>row.id===manifest.sourceCompanyId)) throw new Error('Backup source company is missing');
   for(const file of manifest.files??[]){const bytes=Buffer.from(file.content,'base64');if(bytes.length!==file.bytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256)throw new Error('Attachment byte verification failed');}
   return withTransaction(async(tx)=>{
+    const sourceRows = await tx.unsafe(`SELECT m.user_id,m.role,m.department_id,m.site_id,m.group_id,m.manager_id
+      FROM memberships m JOIN users u ON u.id=m.user_id
+      WHERE m.company_id=$1 AND m.active AND u.active ORDER BY m.user_id FOR SHARE OF m`, [sourceCompanyId]) as SourceMembership[];
+    const currentMemberships = new Map(sourceRows.map((member) => [member.user_id, member]));
+    if (currentMemberships.get(actorUserId)?.role !== 'admin') throw new ForbiddenError('Only current administrators may restore a company');
+
     const mapping=new Map<string,string>();
     const companyId=randomUUID();mapping.set(manifest.sourceCompanyId,companyId);
     for(const old of manifest.tables.users??[]){if(typeof old.email!=='string'||typeof old.id!=='string')throw new Error('Backup user identity is invalid');const existing=await tx.unsafe('SELECT id FROM users WHERE email=$1',[old.email]) as Array<{id:string}>;const id=existing[0]?.id??randomUUID();mapping.set(old.id,id);}
@@ -112,7 +152,8 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
       if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
-      if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;}
+      if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;row.owner_email=null;}
+      if (table === 'memberships') reauthorizeMembership(row, original, currentMemberships.get(String(original.user_id)), actorUserId);
       if(table==='ticket_attachments')row.storage_key=`recovery/${companyId}/${String(row.id)}`;
       if (table === 'delivery_jobs') {
         // Accepted receipts still identify ticket threads. Restored rows never authorize a send.
@@ -135,7 +176,11 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       restoredCounts[table]=rows[0]?.count??0;
       if(restoredCounts[table]!==manifest.tables[table]?.length)throw new Error(`Restore row count mismatch for ${table}`);
     }
-    await tx.unsafe('INSERT INTO people_audit(company_id,actor_user_id,action,details) VALUES($1,$2,$3,$4)',[companyId,actorUserId,'recovery.restored',JSON.stringify({sourceCompanyId:manifest.sourceCompanyId,checksum:backup.checksum})]);
+    // The restoring administrator may have joined the source after the snapshot.
+    await tx.unsafe(`INSERT INTO memberships(company_id,user_id,role,active) VALUES($1,$2,'admin',true)
+      ON CONFLICT(company_id,user_id) DO UPDATE SET active=true,role='admin'`, [companyId, actorUserId]);
+    await clearIneligibleAssignments(tx, companyId, actorUserId);
+    await tx.unsafe('INSERT INTO people_audit(company_id,actor_user_id,action,details) VALUES($1,$2,$3,$4)',[companyId,actorUserId,'recovery.restored',JSON.stringify({sourceCompanyId:manifest.sourceCompanyId,checksum:backup.checksum,snapshotMemberships:manifest.tables.memberships ?? []})]);
     const verified=await tx.unsafe(`SELECT a.id,b.content,b.sha256 FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1`,[companyId]) as Array<{id:string;content:string;sha256:string}>;
     for(const file of verified)if(createHash('sha256').update(Buffer.from(file.content,'base64')).digest('hex')!==file.sha256)throw new Error('Restored attachment checksum mismatch');
     return {company:typeof restoredCompany?.id==='string'?restoredCompany.id:companyId,restoredTables:tableOrder.length,counts:restoredCounts,attachmentsVerified:verified.length,attachmentChecksums:verified.map((r)=>({attachmentId:r.id,sha256:r.sha256,bytes:Buffer.from(r.content,'base64').length}))};
