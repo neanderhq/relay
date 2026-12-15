@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './integration-support.mjs';
 import { createArticle, publishArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { createChange, approveChange, updateChange } from '../lib/changes/service.ts';
@@ -17,6 +18,7 @@ import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest 
 import { createProblem } from '../lib/problems/service.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
 import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
+import { POST as resetRoute } from '../app/api/auth/recovery/reset/route.ts';
 import { POST as recordOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { GET as getOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { getDb } from '../db/client.ts';
@@ -167,7 +169,8 @@ test('break-glass recovery rejects superseded and unbound grants', async (t) => 
   }
 
   const accountState = async (id) => (await sql`
-    select u.password_hash, u.password_changed_at, m.role
+    select u.password_hash, u.password_changed_at, u.active as user_active,
+      m.role, m.active as membership_active
     from users u join memberships m on m.user_id=u.id
     where u.id=${id} and m.company_id=${companyId}
   `)[0];
@@ -201,4 +204,64 @@ test('break-glass recovery rejects superseded and unbound grants', async (t) => 
   const recovered = await accountState(currentOwner.id);
   assert.equal(recovered.role, 'admin');
   assert.notEqual(recovered.password_hash, currentAccount.password_hash);
+
+  async function assertResetRejectsAfterCompanyUpdate(updateCompany) {
+    const owner = await addUser('requester');
+    await setOwner(owner.email);
+    const token = await issueGrant(owner.email);
+    await sql`update users set active=false where id=${owner.id}`;
+    await sql`update memberships set active=false where company_id=${companyId} and user_id=${owner.id}`;
+    const before = await accountState(owner.id);
+
+    let reset;
+    let settled;
+    try {
+      await sql.begin(async (tx) => {
+        await updateCompany(tx);
+        const [{ pid }] = await tx`select pg_backend_pid() as pid`;
+        reset = resetRoute(new Request('http://localhost/api/auth/recovery/reset', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ token, password }),
+        }));
+        let finished = false;
+        const markFinished = () => { finished = true; };
+        settled = reset.then(markFinished, markFinished);
+
+        // Observe the company read from a separate connection while the update is uncommitted.
+        const deadline = performance.now() + 5_000;
+        while (!finished && performance.now() < deadline) {
+          const [waiter] = await sql`
+            select pid from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+              and query like 'select% from "companies"%'
+              and ${pid}::int = any(pg_blocking_pids(pid))
+          `;
+          if (waiter) return;
+          await delay(20);
+        }
+        assert.fail('Expected the reset company read to wait for the pending company update');
+      });
+    } finally {
+      // Let the handler finish after commit or rollback before cleaning up the fixture.
+      await settled;
+    }
+
+    const response = await reset;
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'Invalid or expired token' });
+    assert.deepEqual(await accountState(owner.id), before);
+  }
+
+  await t.test('reset waits for owner replacement and rejects the former owner grant', async () => {
+    await assertResetRejectsAfterCompanyUpdate((tx) => tx`
+      update companies set owner_email=${currentOwner.email} where id=${companyId}
+    `);
+  });
+
+  await t.test('reset waits for company deactivation and rejects the owner grant', async () => {
+    await assertResetRejectsAfterCompanyUpdate((tx) => tx`
+      update companies set active=false where id=${companyId}
+    `);
+  });
 });
