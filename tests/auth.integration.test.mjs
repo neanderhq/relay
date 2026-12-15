@@ -21,6 +21,7 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     assert.equal((await getSession(token, '00000000-0000-0000-0000-000000000000')), null);
     const email = `person-${suffix}@example.test`;
     const olderRecovery = await requestRecovery(email);
+    await sql`update recovery_tokens set created_at=now()-interval '6 minutes' where user_id=${user.id}`;
     const recovery = await requestRecovery(email);
     assert.ok(olderRecovery);
     assert.ok(recovery);
@@ -30,13 +31,12 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     assert.equal(await getSession(token, companyA.id), null);
 
     const nextSession = await createSession(user.id);
-    const first = await requestRecovery(email);
-    const second = await requestRecovery(email);
-    assert.ok(first && second);
-    assert.notEqual(first, second);
+    await sql`update recovery_tokens set created_at=now()-interval '6 minutes' where user_id=${user.id}`;
+    const concurrentRecovery = await requestRecovery(email);
+    assert.ok(concurrentRecovery);
     const results = await Promise.all([
-      resetPassword(first, 'first fictional recovery password'),
-      resetPassword(second, 'second fictional recovery password'),
+      resetPassword(concurrentRecovery, 'first fictional recovery password'),
+      resetPassword(concurrentRecovery, 'second fictional recovery password'),
     ]);
     assert.equal(results.filter(Boolean).length, 1);
     const [remaining] = await sql`select count(*)::int as total from recovery_tokens where user_id = ${user.id} and used_at is null`;
@@ -44,6 +44,7 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     const [session] = await sql`select revoked_at from sessions where token_hash = ${tokenDigest(nextSession)}`;
     assert.ok(session.revoked_at);
 
+    await sql`update recovery_tokens set created_at=now()-interval '6 minutes' where user_id=${user.id}`;
     const stale = await requestRecovery(email);
     assert.ok(stale);
     await sql`update recovery_tokens set password_changed_at = password_changed_at - interval '1 second' where token_hash = ${tokenDigest(stale)}`;

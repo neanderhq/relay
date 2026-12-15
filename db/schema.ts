@@ -42,7 +42,7 @@ export const recoveryTokens = pgTable('recovery_tokens', {
   id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), createdAt: createdAt(), passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }),
   breakGlassCompanyId: uuid('break_glass_company_id').references(() => companies.id, { onDelete: 'cascade' }),
   breakGlassOwnerVersion: integer('break_glass_owner_version'),
-}, (t) => [uniqueIndex('recovery_token_hash_idx').on(t.tokenHash)]);
+}, (t) => [uniqueIndex('recovery_token_hash_idx').on(t.tokenHash), index('recovery_tokens_user_created_idx').on(t.userId, t.createdAt)]);
 export const sessions = pgTable('sessions', { id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), revokedAt: timestamp('revoked_at', { withTimezone: true }), createdAt: createdAt() }, (t) => [uniqueIndex('sessions_token_hash_idx').on(t.tokenHash)]);
 export const peopleAudit = pgTable('people_audit', {
   id: id(),
@@ -211,6 +211,7 @@ export const deliveryJobs = pgTable('delivery_jobs', {
   managedRequest: text('managed_request'), managedReceiptSeen: boolean('managed_receipt_seen').default(false).notNull(),
   managedClaim: uuid('managed_claim'),
 }, (t) => [uniqueIndex('delivery_jobs_event_key_idx').on(t.companyId, t.eventKey),
+  index('delivery_jobs_kind_schedule_idx').on(t.kind, t.nextAt),
   index('delivery_jobs_outbound_message_idx').on(t.companyId, t.outboundMessageId),
   index('delivery_jobs_provider_id_idx').on(t.companyId, t.providerId)]);
 export const deliveryAttempts = pgTable('delivery_attempts', { id: id(), jobId: uuid('job_id').notNull().references(() => deliveryJobs.id, { onDelete: 'cascade' }), status: text('status').notNull(), detail: text('detail').notNull(), createdAt: createdAt() });

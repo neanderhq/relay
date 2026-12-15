@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './integration-support.mjs';
 import { createArticle, publishArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { createChange, approveChange, updateChange } from '../lib/changes/service.ts';
-import { queueMail, seal, unseal } from '../lib/jobs/queue.ts';
+import { publicRecoveryJobPrefix, queueMail, seal, unseal } from '../lib/jobs/queue.ts';
 import { listJobs, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
@@ -17,6 +17,7 @@ import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest 
 import { createProblem } from '../lib/problems/service.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
 import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
+import { POST as requestRecoveryRoute } from '../app/api/auth/recovery/request/route.ts';
 import { POST as resetRoute } from '../app/api/auth/recovery/reset/route.ts';
 import { POST as recordOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { GET as getOwnerRoute } from '../app/api/recovery/owner/route.ts';
@@ -215,6 +216,24 @@ test('break-glass recovery rejects superseded and unbound grants', async (t) => 
   assert.equal(await resetPassword(supersededGrant, password), false, 'restoring the address leaves old grants invalid');
   assert.deepEqual(await accountState(formerOwner.id), formerAccount);
   await setOwner(currentOwner.email);
+
+  await sql`update recovery_tokens set created_at=now()-interval '6 minutes' where token_hash=${tokenDigest(supersededGrant)}`;
+  const requested = await requestRecoveryRoute(new Request('http://localhost/api/auth/recovery/request', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: formerOwner.email }),
+  }));
+  assert.equal(requested.status, 200);
+  assert.deepEqual(await requested.json(), { ok: true });
+  const publicJobs = await sql`select payload from delivery_jobs
+    where company_id=${companyId} and kind='password_reset' and event_key like ${publicRecoveryJobPrefix + '%'}`;
+  assert.equal(publicJobs.length, 1, 'the former owner can request ordinary recovery after the cooldown');
+  const publicMail = unseal(publicJobs[0].payload);
+  assert.equal(publicMail.email, formerOwner.email);
+  const publicGrant = new URL(publicMail.actionUrl).searchParams.get('token');
+  assert.ok(publicGrant);
+  assert.equal(await resetPassword(supersededGrant, password), false);
+  assert.deepEqual(await accountState(formerOwner.id), formerAccount);
+  assert.equal(await resetPassword(publicGrant, password), true);
+  assert.equal((await accountState(formerOwner.id)).role, 'requester');
 
   const legacyGrant = randomUUID();
   const [legacy] = await sql`insert into recovery_tokens (user_id, token_hash, expires_at)
