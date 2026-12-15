@@ -1,7 +1,8 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { useSessionResume } from '../components/workspace-session';
 
 export function WorkspaceStartHeading() {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -15,6 +16,9 @@ export function WorkspaceStartHeading() {
 
 export default function SignOutButton() {
   const router = useRouter();
+  const refreshSession = useCallback(() => router.refresh(), [router]);
+  useSessionResume(refreshSession);
+
   async function signOut() {
     await fetch('/api/auth/sign-out', { method: 'POST' });
     router.refresh();

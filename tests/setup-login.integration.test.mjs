@@ -6,7 +6,8 @@ import { getAuth } from 'firebase-admin/auth';
 import { after, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import postgres from 'postgres';
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
+import { newOpaqueToken, tokenDigest } from '../lib/auth/crypto.ts';
 import { requireDatabaseUrl } from './integration-support.mjs';
 import { freePort, waitReady } from '../scripts/test-server.mjs';
 
@@ -206,8 +207,94 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForURL(serverOrigin);
   await page.goto(serverOrigin);
-  assert.equal(await page.getByRole('button', { name: 'Sign out' }).count(), 1);
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  const signOut = page.getByRole('button', { name: 'Sign out' });
+  await expect(signOut).toBeVisible();
+
+  const people = await context.newPage();
+  await people.goto(`${serverOrigin}/people`);
+  const directoryName = people.getByRole('textbox', { name: 'Name', exact: true });
+  const directoryType = people.getByRole('combobox', { name: /^Type\b/ });
+  await directoryType.selectOption('site');
+  await directoryName.fill('Fictional field office');
+
+  const { createTicket } = await import('../lib/tickets/service.ts');
+  const queued = await createTicket(company.id, identity.id, 'admin', {
+    type: 'incident', subject: 'Fictional printer issue', description: 'The printer stopped responding.', impact: 3, urgency: 3,
+  });
+  const tickets = await context.newPage();
+  await tickets.goto(`${serverOrigin}/tickets`);
+  const subject = tickets.getByRole('textbox', { name: 'Subject', exact: true });
+  const details = tickets.getByRole('textbox', { name: 'Details', exact: true });
+  const resolution = tickets.getByRole('textbox', { name: /^Resolution/ });
+  const checkbox = tickets.getByRole('checkbox', { name: `Select ${queued.subject}` });
+  const applyBulk = tickets.getByRole('button', { name: 'Apply bulk update' });
+  await subject.fill('Unsent request for a monitor');
+  await details.fill('The spare monitor needs a stand.');
+  // The label supplies the phone-sized tap target and can intercept a click on the input.
+  await tickets.locator('label.rowSelect').filter({ has: checkbox }).click();
+  await expect(checkbox).toBeChecked();
+  await resolution.fill('The replacement printer is ready.');
+  await expect(applyBulk).toBeEnabled();
+  await tickets.bringToFront();
+
+  const token = newOpaqueToken();
+  const password = 'another secure first run password 34';
+  await sql`insert into recovery_tokens (user_id, token_hash, expires_at)
+    values (${identity.id}, ${tokenDigest(token)}, now() + interval '1 hour')`;
+  const resetContext = await browser.newContext();
+  try {
+    // Reset from a separate context without moving focus away from the open queue.
+    const reset = await resetContext.request.post(`${serverOrigin}/api/auth/recovery/reset`, {
+      headers: { origin: serverOrigin }, data: { token, password },
+    });
+    assert.equal(reset.status(), 200);
+  } finally {
+    await resetContext.close();
+  }
+
+  const denied = tickets.waitForResponse((response) => new URL(response.url()).pathname === '/api/tickets/bulk'
+    && response.request().method() === 'POST');
+  await applyBulk.click();
+  assert.equal((await denied).status(), 401);
+  const signInLink = (tab) => tab.getByRole('link', { name: 'Sign in', exact: true });
+  await expect(signInLink(tickets)).toBeVisible();
+  await expect(applyBulk).toHaveCount(0);
+  await expect(tickets.getByRole('button', { name: 'Search', exact: true })).toHaveCount(0);
+  await expect(tickets.getByText(queued.subject, { exact: true })).toHaveCount(0);
+
+  for (const tab of [people, page]) {
+    await tab.bringToFront();
+    await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(signInLink(tab)).toBeVisible();
+  }
+  const create = people.getByRole('button', { name: 'Create', exact: true });
+  await expect(create).toHaveCount(0);
+  await expect(signOut).toHaveCount(0);
+  for (const [tab, path] of [[people, '/people'], [tickets, '/tickets']]) {
+    await tab.goto(`${serverOrigin}${path}`);
+    await expect(signInLink(tab)).toBeVisible();
+    await expect(tab.getByRole('button', { name: /^(Create|Search|Submit ticket)$/ })).toHaveCount(0);
+  }
+
+  await signInLink(tickets).click();
+  await tickets.getByLabel('Email address').fill(payload.email);
+  await tickets.getByLabel('Password').fill(password);
+  await tickets.getByRole('button', { name: 'Sign in' }).click();
+  await tickets.waitForURL(serverOrigin);
+  await tickets.goto(`${serverOrigin}/tickets`);
+  await expect(subject).toHaveValue('Unsent request for a monitor');
+  await expect(details).toHaveValue('The spare monitor needs a stand.');
+  await expect(resolution).toHaveValue('The replacement printer is ready.');
+  await expect(checkbox).not.toBeChecked();
+  await expect(applyBulk).toBeDisabled();
+  await people.goto(`${serverOrigin}/people`);
+  await expect(directoryName).toHaveValue('Fictional field office');
+  await expect(directoryType).toHaveValue('site');
+  const [stored] = await sql`select status, resolution, version from tickets where id=${queued.id}`;
+  assert.deepEqual(stored, { status: queued.status, resolution: queued.resolution, version: queued.version });
+
+  await page.goto(serverOrigin);
+  await signOut.click();
   await page.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
   await context.close();
 });
