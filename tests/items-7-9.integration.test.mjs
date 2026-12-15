@@ -5,10 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { fixture } from './integration-support.mjs';
 import { createArticle, publishArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { createChange, approveChange, updateChange } from '../lib/changes/service.ts';
-import { queueMail } from '../lib/jobs/queue.ts';
-import { runJobs } from '../lib/jobs/worker.ts';
+import { queueMail, seal, unseal } from '../lib/jobs/queue.ts';
+import { listJobs, prepareMail, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
-import { unseal } from '../lib/jobs/queue.ts';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
 import { createSession, resetPassword } from '../lib/auth/service.ts';
@@ -129,4 +128,55 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [bytes]=await sql`select content from attachment_blobs where attachment_id=${restored.attachmentChecksums[0].attachmentId}`;
   assert.equal(Buffer.from(bytes.content,'base64').toString(),'bytes-ok');
   await sql`delete from companies where id=${restored.company}`;
+});
+
+test('restored mail remains in delivery history and cannot be sent or retried', async (t) => {
+  const { sql, companyId, userId } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  setManagedMailEnv(t);
+  await sql`update memberships set role = 'admin' where company_id = ${companyId} and user_id = ${userId}`;
+
+  const eventKey = 'historical-reply';
+  const payload = { email: 'fixture@example.invalid', subject: 'Historical reply', text: 'Fictional content' };
+  const formatted = prepareMail(payload);
+  assert.ok('request' in formatted);
+  const [source] = await sql`insert into delivery_jobs
+    (company_id, kind, event_key, payload, status, attempts, next_at, managed_request, managed_claim)
+    values (${companyId}, 'ticket_reply', ${eventKey}, ${seal(payload)}, 'retry', 1,
+      now(), ${seal(formatted.request)}, ${randomUUID()}) returning id`;
+  await sql`insert into delivery_attempts (job_id, status, detail)
+    values (${source.id}, 'retry', 'Acknowledgement unavailable')`;
+
+  const signedBackup = await backupCompany(companyId, userId, 'admin');
+  const restored = await restoreCompany(signedBackup, companyId, userId, 'admin');
+  try {
+    const [job] = await sql`select id, status, payload, managed_request, managed_claim, managed_receipt_seen,
+      next_at > now() as unscheduled from delivery_jobs where company_id = ${restored.company} and event_key = ${eventKey}`;
+    assert.ok(job);
+    assert.notEqual(job.id, source.id);
+    assert.equal(job.status, 'restored');
+    assert.equal(job.payload, '');
+    assert.equal(job.managed_request, null);
+    assert.equal(job.managed_claim, null);
+    assert.equal(job.managed_receipt_seen, false);
+    assert.equal(job.unscheduled, true);
+
+    let providerCalls = 0;
+    const transport = async () => {
+      providerCalls++;
+      throw new Error('Delivery history must never contact the provider');
+    };
+    await assert.rejects(retryJob(restored.company, job.id), /Only failed or not-configured jobs may be retried/);
+    assert.deepEqual(await runJobs(transport, restored.company), { processed: 0, accepted: 0 });
+    assert.equal(providerCalls, 0);
+    const [history] = await listJobs(restored.company);
+    assert.equal(history.id, job.id);
+    assert.equal(history.status, 'restored');
+    assert.equal(history.attempts, 1);
+    assert.deepEqual(history.deliveryAttempts.map(({ status, detail }) => ({ status, detail })), [
+      { status: 'retry', detail: 'Acknowledgement unavailable' },
+    ]);
+  } finally {
+    await sql`delete from companies where id = ${restored.company}`;
+  }
 });
