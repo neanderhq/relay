@@ -166,17 +166,19 @@ test('ticket, catalog, routing, asset, problem, change and knowledge requirement
     await sql`update users set active=false where id=${inactiveAccount.id}`;
     const [localGroup] = await sql`insert into groups (company_id, name) values (${companyId}, 'Routing queue') returning id`;
     const [foreignGroup] = await sql`insert into groups (company_id, name) values (${otherCompanyId}, 'Other queue') returning id`;
-    for (const targets of [
-      { targetAssigneeId: foreignStaff.id },
-      { targetGroupId: foreignGroup.id },
-      { targetAssigneeId: requesterId },
-      { targetAssigneeId: inactiveMembership.id },
-      { targetAssigneeId: inactiveAccount.id },
+    const assigneeError = 'Routing assignee must be active IT staff in this company';
+    for (const [targets, error] of [
+      [{ targetAssigneeId: foreignStaff.id }, assigneeError],
+      [{ targetGroupId: foreignGroup.id }, 'Routing group must belong to this company'],
+      [{ targetAssigneeId: requesterId }, assigneeError],
+      [{ targetAssigneeId: inactiveMembership.id }, assigneeError],
+      [{ targetAssigneeId: inactiveAccount.id }, assigneeError],
     ]) {
       const rejected = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, {
         method: 'POST', body: { name: 'Invalid target', ...targets },
       });
       assert.equal(rejected.status, 400);
+      assert.deepEqual(await rejected.json(), { error });
     }
     assert.equal((await sql`select count(*)::int as n from routing_rules where company_id=${companyId}`).at(0).n, 0);
     const created = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { name: 'High priority to target', priority: 'p2', targetAssigneeId: target.id, targetGroupId: localGroup.id, sortOrder: 1 } });

@@ -32,6 +32,14 @@ const backupUserScope = `id IN (
     ON a.ticket_id=t.id AND a.company_id=t.company_id AND a.actor_user_id=t.requester_id
     WHERE t.company_id=$1 AND a.action='ticket.created'
   UNION ALL
+  SELECT r.requester_id FROM catalog_requests r JOIN catalog_audit a
+    ON a.request_id=r.id AND a.company_id=r.company_id AND a.actor_user_id=r.requester_id
+    WHERE r.company_id=$1 AND a.action='catalog.request_created'
+  UNION ALL
+  SELECT c.requester_id FROM changes c JOIN change_audit a
+    ON a.change_id=c.id AND a.company_id=c.company_id AND a.actor_user_id=c.requester_id
+    WHERE c.company_id=$1 AND a.action='change.created'
+  UNION ALL
   SELECT custodian.id FROM asset_history h JOIN assets a ON a.id=h.asset_id AND a.company_id=h.company_id
     JOIN users custodian ON custodian.id IN (h.from_custodian_id, h.to_custodian_id)
     WHERE h.company_id=$1
