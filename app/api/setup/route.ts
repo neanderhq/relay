@@ -1,13 +1,14 @@
-import { setSessionCookie, text } from '../../../lib/auth/http.ts';
+import { jsonBody, rejectNonJson, setSessionCookie, text } from '../../../lib/auth/http.ts';
 import { identityErrorResponse } from '../../../lib/auth/managed-identity.ts';
 import { createFirstCompany, setupIsOpen, SetupInputError } from '../../../lib/auth/setup.ts';
 import { PublisherSetupError, requestPublisherLink } from '../../../lib/auth/publisher.ts';
-import { jsonBody } from '../../../lib/auth/http.ts';
 import { publicOrigin } from '../../../lib/jobs/queue.ts';
 
 export async function POST(request: Request) {
   const origin = request.headers.get('origin');
   if (!origin || origin !== publicOrigin()) return Response.json({ error: 'Request must come from this site' }, { status: 403 });
+  const rejection = rejectNonJson(request);
+  if (rejection) return rejection;
   const body = await jsonBody(request);
   if (!body) return Response.json({ error: 'Check the setup form and try again.' }, { status: 400 });
   try {
