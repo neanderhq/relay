@@ -21,8 +21,12 @@ const defaultForms: Record<CatalogItemType, { title: string; schema: Record<stri
 
 function cleanText(value: unknown, field: string, max = 1000) { if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${field} is required`); return value.trim(); }
 function isStaff(role: Role) { return staffRoles.includes(role); }
+async function findActiveUser(tx: DatabaseExecutor, companyId: string, userId: string) {
+  const [row] = await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true)));
+  return row;
+}
 async function activeUser(tx: DatabaseExecutor, companyId: string, userId: string) {
-  const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true))))[0];
+  const row = await findActiveUser(tx, companyId, userId);
   if (!row) throw new Error('User is not active in this company');
   return row;
 }
@@ -142,7 +146,7 @@ export async function decideCatalogApproval(companyId: string, actorUserId: stri
     await tx.update(catalogRequests).set({ status: nextStatus, revision: request.revision + 1, updatedAt: new Date(), cancellationReason: decision === 'rejected' ? (comment?.trim() || 'Rejected') : null }).where(eq(catalogRequests.id, requestId));
     if (decision === 'approved' && stage === 'manager') {
       const owner = steps.find((s) => s.stage === 'service_owner');
-      if (owner) await queueApproval(tx, { ...request, revision: request.revision + 1 }, owner.approverId, 'service_owner');
+      if (owner) await queueApproval(tx, { ...request, revision: request.revision + 1 }, owner.approverId, 'service_owner', { skipInactive: true });
     }
     if (nextStatus === 'approved') for (const [index, title] of checklists[request.itemType].entries()) await tx.insert(catalogTasks).values({ companyId, requestId, title, idempotencyKey: `checklist:${index}` }).onConflictDoNothing();
     await audit(tx, companyId, requestId, actorUserId, `catalog.${stage}_${decision}`, { revision: request.revision, comment: comment ?? null });
@@ -198,8 +202,11 @@ export async function updateCatalogTask(companyId: string, actorUserId: string, 
   if (!isStaff(actorRole)) throw new ForbiddenError('Only staff may update fulfillment tasks'); if (!['open','in_progress','completed','cancelled'].includes(status)) throw new Error('Invalid staff task update'); return getDb().transaction(async (tx) => { const request = await companyRequest(tx, companyId, requestId, true); if (request.status !== 'approved' && request.status !== 'in_fulfillment') throw new Error('Fulfillment tasks require an approved request'); const task = (await tx.select().from(catalogTasks).where(and(eq(catalogTasks.id, taskId), eq(catalogTasks.requestId, requestId), eq(catalogTasks.companyId, companyId))))[0]; if (!task) throw new NotFoundError('Fulfillment task not found'); const now = new Date(); const [updated] = await tx.update(catalogTasks).set({ status, startedAt: status === 'in_progress' ? task.startedAt ?? now : task.startedAt, completedAt: status === 'completed' ? task.completedAt ?? now : task.completedAt, updatedAt: now }).where(eq(catalogTasks.id, taskId)).returning(); await tx.update(catalogRequests).set({ status: status === 'in_progress' ? 'in_fulfillment' : request.status, updatedAt: now }).where(eq(catalogRequests.id, requestId)); await audit(tx, companyId, requestId, actorUserId, 'catalog.task_updated', { taskId, status }); return updated; });
 }
 
-async function queueApproval(tx: DatabaseExecutor, request: typeof catalogRequests.$inferSelect, approverId: string, stage: ApprovalStage) {
-  const candidate = await activeUser(tx, request.companyId, approverId);
+async function queueApproval(tx: DatabaseExecutor, request: typeof catalogRequests.$inferSelect, approverId: string, stage: ApprovalStage, { skipInactive = false } = {}) {
+  const candidate = skipInactive
+    ? await findActiveUser(tx, request.companyId, approverId)
+    : await activeUser(tx, request.companyId, approverId);
+  if (!candidate) return; // Keep the pending approval available for reassignment.
   // An approval notice contains no ticket note or attachment data.
   const reviewUrl = `${publicOrigin()}/catalog/${request.id}`;
   await queueMail(tx, request.companyId, 'approval', `approval:${request.id}:${stage}:${request.revision}:${approverId}`, { email: candidate.user.email, subject: 'Relay approval required', preview: 'A service request is ready for your review.', text: `Review the ${request.itemType} request in Relay.`, actionUrl: reviewUrl, actionLabel: 'Review request', requestId: request.id, revision: request.revision, stage, approverId });

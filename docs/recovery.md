@@ -32,8 +32,8 @@ to the recovered company. Other people keep automatic access only if their
 account and source membership are active, their snapshot membership was active,
 and their role is unchanged. Directory assignments carry forward when they match
 the current source membership. Relay records the snapshot memberships in the
-restore audit and clears ineligible assignees from open tickets, with the previous
-assignee recorded in the ticket's audit history.
+restore audit and clears ineligible assignees from tickets that can still be
+worked or reopened. The ticket's audit history records the previous assignee.
 
 To grant access explicitly, use `PATCH /api/people/{userId}?companyId={restoredCompanyId}`
 with the restored administrator's session and a JSON body containing `active: true`

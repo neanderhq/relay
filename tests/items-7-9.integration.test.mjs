@@ -8,7 +8,8 @@ import { createChange, approveChange, updateChange } from '../lib/changes/servic
 import { queueMail, seal, unseal } from '../lib/jobs/queue.ts';
 import { listJobs, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
-import { addAttachment, createTicket } from '../lib/tickets/service.ts';
+import { addAttachment, createTicket, updateTicket } from '../lib/tickets/service.ts';
+import { createCatalogRequest, decideCatalogApproval, getCatalogRequest, listCatalogForms, reassignCatalogApproval, setCatalogOwner } from '../lib/catalog/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
 import { createSession, getSession, resetPassword } from '../lib/auth/service.ts';
 import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest } from '../lib/recovery/service.ts';
@@ -160,8 +161,8 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   await sql`delete from companies where id=${restored.company}`;
 });
 
-test('company restore reauthorizes access and keeps open tickets workable', async (t) => {
-  const { sql, companyId, otherCompanyId, userId, addUser } = await fixture(t);
+test('company restore reauthorizes access and keeps tickets workable', async (t) => {
+  const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
   process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
   await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${userId}`;
   const demoted = await addUser('admin');
@@ -183,6 +184,12 @@ test('company restore reauthorizes access and keeps open tickets workable', asyn
   await createTicket(companyId, userId, 'admin', { ...input, subject: 'Clear restricted assignment', assigneeId: moved.id, groupId: group.id });
   const sensitiveTicket = await createTicket(companyId, promoted.id, 'requester', { ...input, subject: 'Private queue record' });
   await sql`update tickets set group_id=${group.id} where id=${sensitiveTicket.id}`;
+  for (const status of ['resolved', 'closed']) {
+    const ticket = await createTicket(companyId, requesterId, 'requester', { ...input, subject: `Reopen ${status} ticket` });
+    await updateTicket(companyId, userId, 'admin', ticket.id, {
+      version: ticket.version, status, assigneeId: demoted.id, resolution: 'Completed before backup',
+    });
+  }
   const backup = await backupCompany(companyId, userId, 'admin');
 
   const request = (path, company, token, method = 'GET', body) => new Request(`http://localhost/api/${path}?companyId=${company}`, {
@@ -238,9 +245,62 @@ test('company restore reauthorizes access and keeps open tickets workable', asyn
     assert.equal(statusUpdate.status, 200);
     assert.equal((await statusUpdate.json()).ticket.status, 'in_progress');
 
+    const requesterToken = await createSession(requesterId);
+    for (const status of ['resolved', 'closed']) {
+      const [ticket] = await sql`select id,version,status,assignee_id from tickets where company_id=${restored} and subject=${`Reopen ${status} ticket`}`;
+      assert.equal(ticket.status, status);
+      assert.equal(ticket.assignee_id, null);
+      const [audit] = await sql`select details from ticket_audit where ticket_id=${ticket.id} and action='ticket.restore_assignment_cleared'`;
+      assert.equal(audit.details.previousAssigneeId, demoted.id);
+      const reopened = await ticketRequest(updateTicketRoute, restored, requesterToken, ticket.id, 'PATCH', { version: ticket.version, status: 'reopened' });
+      assert.equal(reopened.status, 200);
+      assert.equal((await reopened.json()).ticket.status, 'reopened');
+    }
+
     assert.equal((await updatePerson(restored, recoveryToken, demoted.id, { role: 'requester', active: true })).status, 200);
     assert.equal((await getSession(demotedToken, restored)).membership.role, 'requester');
     assert.equal((await updatePerson(restored, demotedToken, demoted.id, { role: 'admin' })).status, 403);
+  } finally {
+    await sql`delete from companies where id=${restored}`;
+  }
+});
+
+test('restored catalog manager approval persists when the service owner needs replacement', async (t) => {
+  const { sql, companyId, userId, requesterId, addUser } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${userId}`;
+  const manager = await addUser('it_manager');
+  const owner = await addUser('approver');
+  const replacement = await addUser('approver');
+  await sql`update memberships set manager_id=${manager.id} where company_id=${companyId} and user_id=${requesterId}`;
+  const form = (await listCatalogForms(companyId)).find(({ itemType }) => itemType === 'laptop');
+  await setCatalogOwner(companyId, 'admin', form.id, owner.id);
+  await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', {
+    model: 'Standard', startDate: '2030-01-15', reason: 'Replacement laptop',
+  });
+  const backup = await backupCompany(companyId, userId, 'admin');
+  await sql`update memberships set active=false where company_id=${companyId} and user_id=${owner.id}`;
+  const { company: restored } = await restoreCompany(backup, companyId, userId, 'admin');
+  try {
+    const [request] = await sql`select id,revision from catalog_requests where company_id=${restored}`;
+    const approval = await decideCatalogApproval(restored, manager.id, 'it_manager', request.id, 'manager', 'approved', request.revision);
+    assert.equal(approval.decision, 'approved');
+    const pending = await getCatalogRequest(restored, userId, 'admin', request.id);
+    assert.equal(pending.request.status, 'pending_approval');
+    assert.equal(pending.request.revision, request.revision + 1);
+    assert.equal(pending.approvals.find(({ stage }) => stage === 'manager').decisionBy, manager.id);
+    const serviceOwner = pending.approvals.find(({ stage }) => stage === 'service_owner');
+    assert.equal(serviceOwner.decision, 'pending');
+    assert.equal(serviceOwner.approverId, owner.id);
+
+    const noticePattern = `approval:${request.id}:service_owner:%`;
+    const notices = await sql`select id from delivery_jobs where company_id=${restored} and event_key like ${noticePattern}`;
+    assert.equal(notices.length, 0);
+    await reassignCatalogApproval(restored, userId, 'admin', request.id, 'service_owner', replacement.id);
+    const [notice] = await sql`select payload from delivery_jobs where company_id=${restored} and event_key like ${noticePattern}`;
+    assert.equal(unseal(notice.payload).email, replacement.email);
+    await decideCatalogApproval(restored, replacement.id, 'approver', request.id, 'service_owner', 'approved', request.revision + 2);
+    assert.equal((await getCatalogRequest(restored, userId, 'admin', request.id)).request.status, 'approved');
   } finally {
     await sql`delete from companies where id=${restored}`;
   }

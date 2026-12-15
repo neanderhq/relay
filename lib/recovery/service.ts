@@ -77,7 +77,7 @@ async function clearIneligibleAssignments(tx: RawTransaction, companyId: string,
   await tx.unsafe(`WITH ineligible AS (
     SELECT t.id, t.assignee_id FROM tickets t
     LEFT JOIN groups g ON g.id=t.group_id AND g.company_id=t.company_id
-    WHERE t.company_id=$1 AND t.assignee_id IS NOT NULL AND t.status NOT IN ('resolved','closed','cancelled')
+    WHERE t.company_id=$1 AND t.assignee_id IS NOT NULL AND t.status<>'cancelled'
       AND NOT EXISTS (
         SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
         WHERE m.company_id=t.company_id AND m.user_id=t.assignee_id AND m.active AND u.active
