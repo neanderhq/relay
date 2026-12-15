@@ -17,6 +17,11 @@ import { companyId, people } from '../scripts/template-fixtures.mjs';
 import { unseal } from '../lib/jobs/queue.ts';
 import { project, publisherFixture, publisherLink } from './publisher-fixture.mjs';
 import { requestPublisherLink } from '../lib/auth/publisher.ts';
+import { POST as peopleRoute } from '../app/api/people/route.ts';
+import { POST as acceptRoute } from '../app/api/auth/invitations/accept/route.ts';
+import { POST as recoveryRoute } from '../app/api/auth/recovery/request/route.ts';
+import { POST as resetRoute } from '../app/api/auth/recovery/reset/route.ts';
+import { POST as signInRoute } from '../app/api/auth/sign-in/route.ts';
 
 const emulator = process.env.RELAY_IDENTITY_TEST_EMULATOR_HOST;
 const password = 'Fictional Relay identity password phrase';
@@ -94,6 +99,89 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
       (${company},${email},${role},${tokenDigest(value)},now()+interval '1 hour',${inviter})`;
     return value;
   }
+
+  await t.test('an imported employee enrolls with a current invitation before managed recovery', async () => {
+    const company = owner.company.id;
+    const email = 'imported@example.invalid';
+    const name = 'Imported employee';
+    const peoplePath = `/api/people?companyId=${company}`;
+    async function post(handler, path, body, cookie) {
+      return handler(new Request(`http://localhost${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
+        body: JSON.stringify(body),
+      }));
+    }
+    const cookie = `relay_session=${owner.token}`;
+    const preview = await post(peopleRoute, peoplePath, {
+      type: 'import', idempotencyKey: 'managed-identity-import',
+      csv: `email,name,role,department,site,group\n${email},${name},admin,,,\n`,
+    }, cookie);
+    assert.equal(preview.status, 200);
+    const { batch } = await preview.json();
+    assert.equal((await post(peopleRoute, peoplePath, { type: 'apply_import', batchId: batch.id }, cookie)).status, 200);
+    const [employee] = await sql`select u.id, u.active, m.active as member_active, u.managed_identity
+      from users u join memberships m on m.user_id=u.id where u.email=${email} and m.company_id=${company}`;
+    assert.equal(employee.active, false);
+    assert.equal(employee.member_active, false);
+    assert.equal(employee.managed_identity, null);
+
+    const [initialMail] = await sql`select payload from delivery_jobs where company_id=${company} and kind='invitation'`;
+    const initialInvite = unseal(initialMail.payload);
+    await sql`update invitations set expires_at=now() - interval '1 minute' where id=${initialInvite.invitationId}`;
+    const accept = (token) => post(acceptRoute, '/api/auth/invitations/accept', { token, name, password });
+    const recover = () => post(recoveryRoute, '/api/auth/recovery/request', { email });
+    const reset = (token) => post(resetRoute, '/api/auth/recovery/reset', { token, password: nextPassword });
+    const login = () => post(signInRoute, '/api/auth/sign-in', { email, password: nextPassword });
+    const expired = await accept(new URL(initialInvite.actionUrl).searchParams.get('token'));
+    assert.equal(expired.status, 400);
+    assert.equal(expired.headers.get('set-cookie'), null);
+
+    // Model a legacy placeholder to exercise the pending marker with both active flags set.
+    await sql`update users set active=true where id=${employee.id}`;
+    await sql`update memberships set active=true where company_id=${company} and user_id=${employee.id}`;
+    const requested = await recover();
+    assert.equal(requested.status, 200);
+    assert.deepEqual(await requested.json(), { ok: true });
+    assert.equal((await sql`select count(*)::int as n from recovery_tokens where user_id=${employee.id}`)[0].n, 0);
+    assert.equal((await sql`select count(*)::int as n from delivery_jobs where company_id=${company} and kind='password_reset'`)[0].n, 0);
+    const outstanding = randomUUID();
+    await sql`insert into recovery_tokens(user_id,token_hash,expires_at,password_changed_at)
+      select id,${tokenDigest(outstanding)},now()+interval '1 hour',password_changed_at from users where id=${employee.id}`;
+    const deniedReset = await reset(outstanding);
+    assert.equal(deniedReset.status, 400);
+    assert.equal(deniedReset.headers.get('set-cookie'), null);
+    const deniedLogin = await login();
+    assert.equal(deniedLogin.status, 401);
+    assert.equal(deniedLogin.headers.get('set-cookie'), null);
+    assert.equal((await sql`select count(*)::int as n from sessions where user_id=${employee.id}`)[0].n, 0);
+    assert.equal((await sql`select managed_identity from users where id=${employee.id}`)[0].managed_identity, null);
+    await assert.rejects(() => native.getUserByEmail(email), { code: 'auth/user-not-found' });
+
+    const accepted = await accept(await invite(company, email, 'admin'));
+    assert.equal(accepted.status, 200);
+    async function assertEmployeeSession(response) {
+      const sessionToken = /relay_session=([^;]+)/.exec(response.headers.get('set-cookie') ?? '')?.[1];
+      assert.ok(sessionToken);
+      const session = await getSession(decodeURIComponent(sessionToken), company);
+      assert.equal(session?.user.id, employee.id);
+      assert.equal(session.membership.role, 'admin');
+    }
+    await assertEmployeeSession(accepted);
+    const [linked] = await sql`select managed_identity from users where id=${employee.id}`;
+    assert.equal(linked.managed_identity.split('/').at(-1), (await native.getUserByEmail(email)).uid);
+    assert.equal((await reset(outstanding)).status, 400);
+
+    assert.equal((await recover()).status, 200);
+    const [mail] = await sql`select payload from delivery_jobs where company_id=${company} and kind='password_reset'`;
+    const recoveryToken = new URL(unseal(mail.payload).actionUrl).searchParams.get('token');
+    assert.equal((await reset(recoveryToken)).status, 200);
+    assert.equal(await signIn(email, password), null);
+    const signedIn = await login();
+    assert.equal(signedIn.status, 200);
+    await assertEmployeeSession(signedIn);
+  });
+
   const conflictingEmail = 'unrelated@example.invalid';
   await native.createUser({ email: conflictingEmail, password, displayName: 'Independent identity' });
   const conflicting = await invite(owner.company.id, conflictingEmail, 'requester');

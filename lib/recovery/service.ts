@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg';
 import { getDb, getSql } from '../../db/client.ts';
 import { archivedTickets, attachmentBlobs, backupManifests, tickets } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
+import { AWAITING_INVITATION } from '../auth/invitation-state.ts';
 import type { Role } from '../auth/authorization.ts';
 import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 const staff = ['admin','it_manager'];
@@ -129,6 +130,11 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       const result=await tx.unsafe(`INSERT INTO "${table}" SELECT * FROM jsonb_populate_record(NULL::"${table}",$1::jsonb) RETURNING *`,[JSON.stringify(row)]) as BackupRow[];
       if(table==='companies')restoredCompany=result[0];
     }
+    await tx.unsafe(`UPDATE memberships AS member SET active=false
+      WHERE member.company_id=$1 AND member.active AND EXISTS (
+        SELECT 1 FROM people_audit AS audit
+        WHERE audit.company_id=member.company_id AND audit.target_user_id=member.user_id AND audit.action=$2
+      )`, [companyId, AWAITING_INVITATION]);
     const restoredCounts:Record<string,number>={};
     for(const table of ['companies',...tableOrder]){
       const rows=table==='users' ? await tx.unsafe('SELECT count(*)::int AS count FROM users WHERE id=ANY($1::uuid[])',[[...mapping.values()]]) as Array<{count:number}> : await tx.unsafe(`SELECT count(*)::int AS count FROM "${table}" WHERE ${scopes[table]}`,[companyId]) as Array<{count:number}>;

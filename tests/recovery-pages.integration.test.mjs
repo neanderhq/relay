@@ -10,7 +10,8 @@ import { POST as acceptInvitation } from '../app/api/auth/invitations/accept/rou
 import { POST as requestRecovery } from '../app/api/auth/recovery/request/route.ts';
 import { POST as resetPassword } from '../app/api/auth/recovery/reset/route.ts';
 import { POST as signIn } from '../app/api/auth/sign-in/route.ts';
-import { POST as people } from '../app/api/people/route.ts';
+import { GET as getPeople, POST as people } from '../app/api/people/route.ts';
+import { PATCH as patchPerson } from '../app/api/people/[userId]/route.ts';
 import { POST as invite } from '../app/api/people/invitations/route.ts';
 import { POST as setRecoveryOwner } from '../app/api/recovery/owner/route.ts';
 import { GET as exportAudit } from '../app/api/reports/export/audit/route.ts';
@@ -136,18 +137,49 @@ test('imported employees require a current invitation before password recovery',
       assert.equal(denied.headers.get('set-cookie'), null);
       assert.equal((await sql`select count(*)::int as n from sessions where user_id=${employee.id}`)[0].n, 0);
 
-      const renewed = await invite(request(`/api/people/invitations?companyId=${companyId}`, { email, role: 'admin' }, adminCookie));
-      assert.equal(renewed.status, 201);
-      const { invitation } = await renewed.json();
-      const invitations = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='invitation'`;
-      const current = invitations.map(({ payload }) => unseal(payload)).find((mail) => mail.invitationId === invitation.id);
-      const accepted = await accept(new URL(current.actionUrl).searchParams.get('token'));
+      async function renewInvitation() {
+        const renewed = await invite(request(`/api/people/invitations?companyId=${companyId}`, { email, role: 'admin' }, adminCookie));
+        assert.equal(renewed.status, 201);
+        const { invitation } = await renewed.json();
+        const invitations = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='invitation'`;
+        const current = invitations.map(({ payload }) => unseal(payload)).find((mail) => mail.invitationId === invitation.id);
+        return new URL(current.actionUrl).searchParams.get('token');
+      }
+      const cancel = () => patchPerson(new Request(`http://localhost/api/people/${employee.id}?companyId=${companyId}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ cancelInvitation: true }),
+      }), { params: Promise.resolve({ userId: employee.id }) });
+      async function directoryEmployee() {
+        const response = await getPeople(new Request(`http://localhost${peoplePath}`, { headers: { cookie: adminCookie } }));
+        assert.equal(response.status, 200);
+        return (await response.json()).people.find(({ id }) => id === employee.id);
+      }
+
+      const cancelledToken = await renewInvitation();
+      const beforeCancellation = await directoryEmployee();
+      assert.equal(beforeCancellation.active, false);
+      assert.equal(beforeCancellation.awaitingInvitation, true);
+      assert.equal(beforeCancellation.hasCurrentInvitation, true);
+      assert.equal((await cancel()).status, 200);
+      const afterCancellation = await directoryEmployee();
+      assert.equal(afterCancellation.awaitingInvitation, true);
+      assert.equal(afterCancellation.hasCurrentInvitation, false);
+      const cancelled = await accept(cancelledToken);
+      assert.equal(cancelled.status, 400);
+      assert.equal(cancelled.headers.get('set-cookie'), null);
+      assert.equal((await sql`select count(*)::int as n from sessions where user_id=${employee.id}`)[0].n, 0);
+
+      const accepted = await accept(await renewInvitation());
       assert.equal(accepted.status, 200);
       const cookie = accepted.headers.get('set-cookie');
       assert.ok(cookie);
       const session = await getSession(cookie.split(';')[0].slice('relay_session='.length), companyId);
       assert.equal(session?.user.id, employee.id);
       assert.equal(session.membership.role, 'admin');
+      assert.equal((await directoryEmployee()).awaitingInvitation, false);
+      assert.equal((await cancel()).status, 409);
+      assert.equal((await directoryEmployee()).active, true);
       assert.equal((await reset(outstanding)).status, 400);
 
       assert.equal((await recover()).status, 200);

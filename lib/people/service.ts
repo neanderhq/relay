@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, ne, notInArray } from 'drizzle-orm';
+import { and, asc, eq, exists, gt, isNull, ne, notInArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { assetHistory, assets, catalogRequests, departments, groups, invitations, memberships, peopleAudit, recoveryTokens, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
 import { initializePassword, lockIdentity, managedIdentity } from '../auth/managed-identity.ts';
@@ -7,7 +7,7 @@ import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
 import { reassignInactiveApprovalsInTransaction } from '../catalog/service.ts';
 import { assertCanWork } from '../tickets/access.ts';
-import { NotFoundError } from '../validation.ts';
+import { ConflictError, NotFoundError } from '../validation.ts';
 
 export type DirectoryResource = 'departments' | 'sites' | 'groups';
 const resourceTables = { departments, sites, groups } as const;
@@ -32,13 +32,24 @@ async function audit(tx: { insert: (table: typeof peopleAudit) => { values: (val
 }
 
 export async function listPeople(companyId: string) {
+  const db = getDb();
   const [people, companyDepartments, companySites, companyGroups] = await Promise.all([
-    getDb().select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.companyId, companyId)),
+    db.select({
+      user: users,
+      membership: memberships,
+      awaitingInvitation: exists(pendingInvitations(db, users.id, memberships.companyId)).mapWith(Boolean),
+      hasCurrentInvitation: exists(db.select({ id: invitations.id }).from(invitations).where(and(
+        eq(invitations.companyId, memberships.companyId),
+        eq(invitations.email, users.email),
+        isNull(invitations.usedAt),
+        gt(invitations.expiresAt, new Date()),
+      ))).mapWith(Boolean),
+    }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.companyId, companyId)),
     getDb().select().from(departments).where(eq(departments.companyId, companyId)),
     getDb().select().from(sites).where(eq(sites.companyId, companyId)),
     getDb().select().from(groups).where(eq(groups.companyId, companyId)),
   ]);
-  return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
+  return { people: people.map(({ user, membership, awaitingInvitation, hasCurrentInvitation }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active && !awaitingInvitation, awaitingInvitation, hasCurrentInvitation, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
 }
 
 export async function listActiveDirectory(companyId: string) {
@@ -67,15 +78,36 @@ export async function createPerson(companyId: string, actorUserId: string, actor
   });
 }
 
+async function lockPerson(tx: DatabaseExecutor, companyId: string, targetUserId: string, actorRole: Role) {
+  const [user] = await tx.select().from(users).where(eq(users.id, targetUserId)).for('no key update');
+  const [membership] = user ? await tx.select().from(memberships).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))) : [];
+  if (!user || !membership) throw new NotFoundError('Person not found');
+  if (!canManageRole(actorRole, membership.role)) throw new Error('Role is not permitted');
+  return { user, membership };
+}
+
+function revokeInvitations(tx: DatabaseExecutor, companyId: string, email: string, now: Date) {
+  return tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.companyId, companyId), eq(invitations.email, email), isNull(invitations.usedAt)));
+}
+
+export async function cancelPendingInvitation(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string) {
+  return getDb().transaction(async (tx) => {
+    const { user } = await lockPerson(tx, companyId, targetUserId, actorRole);
+    if (!(await pendingInvitations(tx, targetUserId, companyId).limit(1)).length) {
+      throw new ConflictError('This person is no longer awaiting invitation acceptance');
+    }
+    const revoked = await revokeInvitations(tx, companyId, user.email, new Date()).returning({ id: invitations.id });
+    if (revoked.length) await audit(tx, companyId, actorUserId, 'invitation.cancelled', {}, targetUserId);
+  });
+}
+
 export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null; managerId?: string | null; reassignTo?: string }) {
   return getDb().transaction(async (tx) => {
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
-    const [user] = await tx.select().from(users).where(eq(users.id, targetUserId)).for('no key update');
-    const [membership] = user ? await tx.select().from(memberships).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, targetUserId))) : [];
-    if (!user || !membership) throw new NotFoundError('Person not found');
-    const row = { user, membership };
-    if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
+    const row = await lockPerson(tx, companyId, targetUserId, actorRole);
+    const { user, membership } = row;
+    if (input.role && !canManageRole(actorRole, input.role)) throw new Error('Role is not permitted');
     if (input.active === true && (await pendingInvitations(tx, targetUserId, companyId).limit(1)).length) {
       throw new ConflictError('The employee must accept an invitation before activation');
     }
@@ -119,7 +151,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     const membershipChanges = { ...(input.managerId === undefined ? {} : { managerId: input.managerId }), ...(input.role === undefined ? {} : { role: input.role }), ...(input.active === undefined ? {} : { active: input.active }), ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }), ...(input.siteId === undefined ? {} : { siteId: input.siteId }), ...(input.groupId === undefined ? {} : { groupId: input.groupId }) };
     if (Object.keys(membershipChanges).length) await tx.update(memberships).set(membershipChanges).where(and(eq(memberships.userId, targetUserId), eq(memberships.companyId, companyId)));
     if (input.active === false || (input.role !== undefined && input.role !== membership.role)) {
-      await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.companyId, companyId), eq(invitations.email, user.email), isNull(invitations.usedAt)));
+      await revokeInvitations(tx, companyId, user.email, now);
     }
     if (input.active === false && deactivateAccount) {
       await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));

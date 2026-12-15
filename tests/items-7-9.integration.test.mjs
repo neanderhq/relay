@@ -18,6 +18,7 @@ import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/ro
 import { POST as recordOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { GET as getOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { getDb } from '../db/client.ts';
+import { listActiveDirectory } from '../lib/people/service.ts';
 
 test('items 7–9 emergency change, independent knowledge review, durable mail, and isolated restore', async (t) => {
   const f=await fixture(t);const {sql,companyId,userId,requesterId,addUser}=f;
@@ -103,7 +104,12 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
     (company_id, ticket_id, kind, event_key, payload, status, attempts, managed_request, next_at)
     values (${companyId}, ${ticket.id}, 'ticket_reply', 'restore-mail-history', ${seal(payload)}, 'retry', 1, ${request}, now() - interval '1 minute') returning id`;
   await sql`insert into delivery_attempts(job_id, status, detail) values (${retry.id}, 'retry', 'Fixture attempt')`;
+  // A pre-upgrade backup recorded the pending marker alongside an active membership.
+  const legacyImport = await addUser('requester');
+  await sql`insert into people_audit(company_id,actor_user_id,target_user_id,action,details)
+    values (${companyId},${userId},${legacyImport.id},'person.awaiting_invitation','{}')`;
   const backup=await backupCompany(companyId,userId,'admin');
+  assert.equal(backup.manifest.tables.memberships.find(({ user_id }) => user_id === legacyImport.id).active, true);
   const backupJson=JSON.stringify(backup);
   assert.doesNotMatch(backupJson,/password_hash|token_hash/);
   const tampered=structuredClone(backup);tampered.manifest.createdAt='2000-01-01T00:00:00.000Z';
@@ -121,6 +127,13 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   await assert.rejects(()=>restoreCompany(foreignReference,companyId,userId,'admin'),/foreign UUID reference/);
   const [{ password_hash: previousPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
   const restored=await restoreCompany(backup,companyId,userId,'admin');
+  const { people: restoredDirectory } = await listActiveDirectory(restored.company);
+  assert.equal(restoredDirectory.some(({ id }) => id === legacyImport.id), false);
+  assert.equal(restoredDirectory.some(({ id }) => id === requesterId), true);
+  const [pending] = await sql`select active from memberships where company_id=${restored.company} and user_id=${legacyImport.id}`;
+  assert.equal(pending.active, false);
+  const [source] = await sql`select active from memberships where company_id=${companyId} and user_id=${legacyImport.id}`;
+  assert.equal(source.active, true);
   let providerCalls = 0;
   const counts = await runJobs(async () => {
     providerCalls++;
