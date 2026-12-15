@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './integration-support.mjs';
+import { POST as acceptInvitationRoute } from '../app/api/auth/invitations/accept/route.ts';
 import { acceptInvitation, createSession, getSession } from '../lib/auth/service.ts';
 import { hashPassword, tokenDigest } from '../lib/auth/crypto.ts';
 import { unseal } from '../lib/jobs/queue.ts';
@@ -93,4 +95,62 @@ test('membership changes invalidate company invitations and redemption preserves
   trackUser(session.user.id);
   assert.equal(session.user.email, email);
   assert.equal(session.membership.role, 'technician');
+});
+
+async function waitForBlockedTransaction(sql, blockerPid, description) {
+  const deadline = performance.now() + 5_000;
+  while (performance.now() < deadline) {
+    const [waiter] = await sql`select pid from pg_locks
+      where not granted and ${blockerPid}::integer = any(pg_blocking_pids(pid))`;
+    if (waiter) return waiter.pid;
+    await delay(20);
+  }
+  assert.fail(description);
+}
+
+test('invitation acceptance rejects an administrator grant revoked during redemption', async (t) => {
+  const { sql, companyId, addUser } = await fixture(t);
+  const admin = await addUser('admin');
+  const deputy = await addUser('admin');
+  const password = 'Fictional invitation password 123!';
+  const passwordHash = await hashPassword(password);
+  await sql`update users set password_hash=${passwordHash} where id=${deputy.id}`;
+  const token = randomUUID();
+  const [grant] = await sql`insert into invitations (company_id, email, role, token_hash, expires_at, invited_by)
+    values (${companyId}, ${deputy.email}, 'admin', ${tokenDigest(token)}, now() + interval '1 hour', ${admin.id})
+    returning id`;
+
+  let revocation;
+  let redemption;
+  try {
+    await sql.begin(async (guard) => {
+      // Pause the People update at invitation invalidation while it holds the user's lock.
+      await guard`select id from invitations where id=${grant.id} for update`;
+      const [{ pid: guardPid }] = await guard`select pg_backend_pid() as pid`;
+      revocation = updatePerson(companyId, admin.id, 'admin', deputy.id, { role: 'requester' });
+      void revocation.catch(() => {});
+      const revocationPid = await waitForBlockedTransaction(sql, guardPid, 'Revocation did not reach invitation invalidation');
+
+      redemption = acceptInvitationRoute(new Request('http://localhost/api/auth/invitations/accept', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token, name: 'CI deputy', password }),
+      }));
+      void redemption.catch(() => {});
+      // Release the guard only after PostgreSQL observes acceptance waiting on revocation.
+      await waitForBlockedTransaction(sql, revocationPid, 'Invitation acceptance did not wait for revocation');
+    });
+  } finally {
+    await Promise.allSettled([revocation, redemption]);
+  }
+
+  await revocation;
+  const response = await redemption;
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: 'Invalid or expired invitation' });
+  assert.equal(response.headers.get('set-cookie'), null);
+  const [member] = await sql`select role, active from memberships where company_id=${companyId} and user_id=${deputy.id}`;
+  assert.deepEqual(member, { role: 'requester', active: true });
+  const [sessions] = await sql`select count(*)::int as count from sessions where user_id=${deputy.id}`;
+  assert.equal(sessions.count, 0);
 });
