@@ -7,8 +7,12 @@ import { test } from 'node:test';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
+import { getDb, getSql } from '../db/client.ts';
+import { queueMail, seal } from '../lib/jobs/queue.ts';
+import { listJobs, prepareMail, retryJob, runJobs } from '../lib/jobs/worker.ts';
+import { setManagedMailEnv } from './managed-mail-fixture.mjs';
 
-test('migrating a populated legacy queue preserves sent evidence and holds attempted sends', async () => {
+test('migrating a populated legacy queue preserves sent evidence and quarantines restored jobs', async (t) => {
   const database = new URL(process.env.DATABASE_URL);
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname));
   const source = new URL(database);
@@ -20,7 +24,11 @@ test('migrating a populated legacy queue preserves sent evidence and holds attem
   try {
     await admin.query('CREATE DATABASE "' + dbName + '"');
     database.pathname = '/' + dbName;
-    pool = new pg.Pool({ connectionString: database.href });
+    setManagedMailEnv(t, {
+      DATABASE_URL: database.href,
+      RELAY_QUEUE_SECRET: 'isolated-migration-fixture-queue-secret',
+    });
+    pool = getSql();
     const oldDir = process.cwd() + '/drizzle';
     const journal = JSON.parse(await readFile(join(oldDir, 'meta/_journal.json'), 'utf8'));
     const managedMailIndex = journal.entries.findIndex(({ tag }) => tag === '0020_managed_mail');
@@ -66,6 +74,28 @@ test('migrating a populated legacy queue preserves sent evidence and holds attem
         'v1.fixture', 'v1.request', $2, true, 2),
         ($1, 'ticket_reply', 'active-uncertain', 'uncertain', 'Saved managed receipt could not be read',
         'v1.fixture', 'v1.request', $2, true, 2)`, [company.id, claim]);
+
+    const { rows: [restoredCompany] } = await pool.query(
+      "insert into companies(name, slug) values ('Restored fixture', 'restored-fixture') returning id");
+    const { rows: [actor] } = await pool.query(
+      "insert into users(name, email, password_hash) values ('Fixture admin', 'admin@example.invalid', 'unused') returning id");
+    const restoredAt = '2020-02-01T00:00:00Z';
+    await pool.query(`insert into people_audit (company_id, actor_user_id, action, details, created_at)
+      values ($1, $2, 'recovery.restored', $3, $4)`,
+      [restoredCompany.id, actor.id, { sourceCompanyId: company.id }, restoredAt]);
+
+    const payload = { email: 'fixture@example.invalid', subject: 'Fictional reply', text: 'Fixture content' };
+    const formatted = prepareMail(payload);
+    assert.ok('request' in formatted);
+    const previousError = 'Managed queue acknowledgement unavailable; retrying the same key and request';
+    const { rows: [imported] } = await pool.query(`insert into delivery_jobs
+      (company_id, kind, event_key, status, last_error, payload, managed_request, attempts, created_at)
+      values ($1, 'ticket_reply', 'imported-retry', 'retry', $2, $3, $4, 1, '2020-01-31T00:00:00Z')
+      returning id`, [restoredCompany.id, previousError, seal(payload), seal(formatted.request)]);
+    await pool.query("insert into delivery_attempts (job_id, status, detail) values ($1, 'retry', $2)",
+      [imported.id, previousError]);
+    const [newJob] = await queueMail(getDb(), restoredCompany.id, 'ticket_reply', 'post-restore', payload);
+
     await migrate(drizzle(pool), { migrationsFolder: './drizzle' });
     const { rows: [active, restored] } = await pool.query(`select status, payload, managed_request,
       managed_claim, managed_receipt_seen, attempts, next_at > now() as unscheduled
@@ -78,6 +108,28 @@ test('migrating a populated legacy queue preserves sent evidence and holds attem
       status: 'uncertain', payload: 'v1.fixture', managed_request: 'v1.request',
       managed_claim: claim, managed_receipt_seen: true, attempts: 2, unscheduled: false,
     });
+
+    const { rows: [importedState] } = await pool.query(`select status, payload, managed_request,
+      managed_claim, managed_receipt_seen, attempts, next_at > now() as unscheduled
+      from delivery_jobs where id = $1`, [imported.id]);
+    assert.deepEqual(importedState, {
+      status: 'restored', payload: '', managed_request: null, managed_claim: null,
+      managed_receipt_seen: false, attempts: 1, unscheduled: true,
+    });
+    await assert.rejects(retryJob(restoredCompany.id, imported.id), /Only failed or not-configured jobs may be retried/);
+    const submissions = [];
+    const transport = async (_url, init) => {
+      submissions.push([init.method, new Headers(init.headers).get('idempotency-key')]);
+      return Response.json({ status: 'accepted', provider_message_id: 'fixture-receipt' });
+    };
+    assert.deepEqual(await runJobs(transport, restoredCompany.id), { processed: 1, accepted: 1 });
+    assert.deepEqual(submissions, [['POST', newJob.id]]);
+    const history = (await listJobs(restoredCompany.id)).find(job => job.id === imported.id);
+    assert.equal(history.status, 'restored');
+    assert.equal(history.attempts, 1);
+    assert.deepEqual(history.deliveryAttempts.map(({ status, detail }) => ({ status, detail })), [
+      { status: 'retry', detail: previousError },
+    ]);
   } finally {
     await pool?.end();
     await admin.query('DROP DATABASE IF EXISTS "' + dbName + '" WITH (FORCE)');
