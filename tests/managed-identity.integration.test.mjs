@@ -186,14 +186,17 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
     };
     const accept = (token) => acceptRoute(request('/api/auth/invitations/accept', { token, name: 'Imported Admin', password }));
     assert.equal((await accept(await mailFor(expired.id))).status, 400);
-    const resetJobs = () => sql`select id, payload from delivery_jobs where company_id=${company} and kind='password_reset' order by id`;
+    const resetJobs = async () => {
+      const jobs = await sql`select id, payload from delivery_jobs where company_id=${company} and kind='password_reset' order by id`;
+      return [...jobs];
+    };
     const grants = () => sql`select id from recovery_tokens where user_id=${employee.id}`;
     const beforeJobs = await resetJobs();
     const recover = () => recoveryRoute(request('/api/auth/recovery/request', { email }));
     const publicResponse = await recover();
     assert.equal(publicResponse.status, 200);
     assert.deepEqual(await publicResponse.json(), { ok: true });
-    assert.deepEqual(await grants(), []);
+    assert.equal((await grants()).length, 0, 'pending imports receive no reset grant');
     assert.deepEqual(await resetJobs(), beforeJobs);
     const previousSession = await createSession(employee.id);
     assert.equal(await getSession(previousSession, company), null);
@@ -216,7 +219,7 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
       body: JSON.stringify({ companyId: company }),
     }));
     assert.equal(requested.status, 404);
-    assert.deepEqual(await grants(), [{ id: ordinary.id }]);
+    assert.deepEqual((await grants()).map(({ id }) => id), [ordinary.id]);
     assert.deepEqual(await resetJobs(), beforeJobs);
     const emergency = await legacyGrant();
     await sql`insert into people_audit(company_id,actor_user_id,target_user_id,action,details)
@@ -245,8 +248,9 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
     assert.equal((await signIn(email, password)).user.id, employee.id);
 
     assert.equal((await recover()).status, 200);
-    const newJob = (await resetJobs()).find((job) => !beforeJobs.some(({ id }) => id === job.id));
-    assert.ok(newJob);
+    const newJobs = (await resetJobs()).filter((job) => !beforeJobs.some(({ id }) => id === job.id));
+    assert.equal(newJobs.length, 1, 'recovery queues one reset email after enrollment');
+    const [newJob] = newJobs;
     assert.equal((await reset(new URL(unseal(newJob.payload).actionUrl).searchParams.get('token'))).status, 200);
     assert.equal((await signIn(email, nextPassword)).user.role, 'admin');
   });

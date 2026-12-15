@@ -7,7 +7,6 @@ import { getDb, getSql } from '../db/client.ts';
 import { queueMail } from '../lib/jobs/queue.ts';
 import { retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { ingestInbound } from '../lib/mail/service.ts';
-import { createTicket } from '../lib/tickets/service.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { withDatabaseBefore } from './migration-fixture.mjs';
 
@@ -48,9 +47,9 @@ test('migrating restored delivery history preserves provider references and fres
       const [user] = (await pool.query('insert into users(email,name,password_hash) values($1,$2,$3) returning id',
         [sender, 'Fictional staff', 'unused-fixture-hash'])).rows;
       await pool.query("insert into memberships(company_id,user_id,role) values($1,$2,'admin')", [company.id, user.id]);
-      const ticket = await createTicket(company.id, user.id, 'admin', {
-        type: 'incident', subject: 'Existing ticket', description: 'Migration fixture', impact: 2, urgency: 2,
-      });
+      // Seed the historical ticket using columns available before the migrations under test.
+      const [ticket] = (await pool.query(`insert into tickets(company_id,requester_id,type,subject,description,impact,urgency,priority)
+        values($1,$2,'incident','Existing ticket','Migration fixture',2,2,'p2') returning id`, [company.id, user.id])).rows;
       await pool.query(`insert into people_audit(company_id,actor_user_id,action,details,created_at)
         values($1,$2,'recovery.restored','{}',now() - interval '1 day')`, [company.id, user.id]);
       await pool.query(`insert into delivery_jobs(company_id,ticket_id,kind,event_key,payload,status,provider_id,
@@ -89,6 +88,8 @@ test('migrating restored delivery history preserves provider references and fres
       });
       assert.equal(reply.ticketId, ticket.id);
       assert.ok(reply.ticketMessageId);
+      const { rows: messages } = await pool.query('select ticket_id, author_user_id, body from ticket_messages where id=$1', [reply.ticketMessageId]);
+      assert.deepEqual(messages, [{ ticket_id: ticket.id, author_user_id: user.id, body: 'A reply to the existing ticket.' }]);
     } finally {
       await getSql().end();
       process.env.DATABASE_URL = previousUrl;
