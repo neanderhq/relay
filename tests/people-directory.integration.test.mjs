@@ -10,6 +10,7 @@ import { ValidationError } from '../lib/validation.ts';
 import { GET as getDirectory } from '../app/api/people/directory/route.ts';
 import { POST as createChangeRoute } from '../app/api/changes/route.ts';
 import { PATCH as patchChangeRoute } from '../app/api/changes/[changeId]/route.ts';
+import { GET as listArticlesRoute } from '../app/api/knowledge/route.ts';
 import { PATCH as patchArticleRoute } from '../app/api/knowledge/[articleId]/route.ts';
 import { POST as createProblemRoute } from '../app/api/problems/route.ts';
 import { PATCH as patchProblemRoute } from '../app/api/problems/[problemId]/route.ts';
@@ -83,11 +84,12 @@ test('people directory exposes only id, name and role, and IT record owners and 
   await t.test('requesting knowledge review from a non-staff reviewer is rejected with 400', async () => {
     const [article] = await createArticle(companyId, technician.id, 'technician', { title: 'Reviewer check', body: 'Body', visibility: 'employee' });
     for (const reviewerId of [requesterId, approver.id, otherCompanyTechnician.id]) {
-      const response = await call(patchArticleRoute, `/api/knowledge/${article.id}?companyId=${companyId}`, technicianSession, { method: 'PATCH', params: { articleId: article.id }, body: { action: 'review', reviewerId } });
+      const response = await call(patchArticleRoute, `/api/knowledge/${article.id}?companyId=${companyId}`, technicianSession, { method: 'PATCH', params: { articleId: article.id }, body: { action: 'review', reviewerId, version: article.version } });
       assert.equal(response.status, 400, `reviewer ${reviewerId}`);
+      assert.match((await response.json()).error, /Reviewer must be/);
     }
     assert.deepEqual({ ...(await sql`select status, reviewer_id from knowledge_articles where id=${article.id}`)[0] }, { status: 'draft', reviewer_id: null });
-    const accepted = await call(patchArticleRoute, `/api/knowledge/${article.id}?companyId=${companyId}`, technicianSession, { method: 'PATCH', params: { articleId: article.id }, body: { action: 'review', reviewerId: reviewerTechnician.id } });
+    const accepted = await call(patchArticleRoute, `/api/knowledge/${article.id}?companyId=${companyId}`, technicianSession, { method: 'PATCH', params: { articleId: article.id }, body: { action: 'review', reviewerId: reviewerTechnician.id, version: article.version } });
     assert.equal(accepted.status, 200, await accepted.clone().text());
     assert.equal((await accepted.json()).article.reviewerId, reviewerTechnician.id);
   });
@@ -107,4 +109,66 @@ test('people directory exposes only id, name and role, and IT record owners and 
     assert.equal(reassigned.status, 400);
     assert.equal((await sql`select owner_id from problems where id=${problem.id}`)[0].owner_id, reviewerTechnician.id);
   });
+});
+
+test('knowledge review and publication require the article revision the actor loaded', async (t) => {
+  const { sql, companyId, userId, addUser } = await fixture(t);
+  const reviewer = await addUser('technician');
+  const ownerSession = await createSession(userId);
+  const reviewerSession = await createSession(reviewer.id);
+  const input = { title: 'Studio equipment guide', body: 'Original instructions', visibility: 'employee' };
+  const [original] = await createArticle(companyId, userId, 'it_manager', input);
+  const patch = (session, body) => call(patchArticleRoute, `/api/knowledge/${original.id}?companyId=${companyId}`, session, {
+    method: 'PATCH', params: { articleId: original.id }, body,
+  });
+  const requestReview = { action: 'review', reviewerId: reviewer.id };
+  const reviewPath = `/api/knowledge?companyId=${companyId}&status=review`;
+  const readReview = async () => {
+    const response = await call(listArticlesRoute, reviewPath, reviewerSession);
+    assert.equal(response.status, 200);
+    const { articles } = await response.json();
+    const article = articles.find((article) => article.id === original.id);
+    assert.ok(article);
+    return article;
+  };
+  const readStoredArticle = async () => {
+    const [article] = await sql`select version, status, reviewer_id, published_at, body from knowledge_articles where id = ${original.id}`;
+    return { ...article };
+  };
+
+  assert.equal((await patch(ownerSession, requestReview)).status, 400);
+  assert.equal((await patch(ownerSession, { ...requestReview, version: original.version })).status, 200);
+  const firstReview = await readReview();
+  assert.equal(firstReview.version, original.version);
+
+  const edit = await patch(ownerSession, { ...input, body: 'Updated instructions', version: original.version });
+  assert.equal(edit.status, 200);
+  const { article: revised } = await edit.json();
+  assert.equal(revised.version, original.version + 1);
+
+  const staleReview = await patch(ownerSession, { ...requestReview, version: original.version });
+  assert.equal(staleReview.status, 409);
+  assert.match((await staleReview.json()).error, /reload/i);
+  assert.deepEqual(await readStoredArticle(), {
+    version: revised.version, status: 'draft', reviewer_id: null, published_at: null, body: revised.body,
+  });
+  assert.equal((await patch(ownerSession, { ...requestReview, version: revised.version })).status, 200);
+
+  assert.equal((await patch(reviewerSession, { action: 'publish' })).status, 400);
+  const stalePublication = await patch(reviewerSession, { action: 'publish', version: firstReview.version });
+  assert.equal(stalePublication.status, 409);
+  assert.match((await stalePublication.json()).error, /reload/i);
+  assert.deepEqual(await readStoredArticle(), {
+    version: revised.version, status: 'review', reviewer_id: reviewer.id, published_at: null, body: revised.body,
+  });
+
+  const currentReview = await readReview();
+  assert.equal(currentReview.version, revised.version);
+  assert.equal(currentReview.body, revised.body);
+  const publication = await patch(reviewerSession, { action: 'publish', version: currentReview.version });
+  assert.equal(publication.status, 200);
+  const { article: published } = await publication.json();
+  assert.equal(published.status, 'published');
+  assert.equal(published.version, currentReview.version);
+  assert.equal((await readStoredArticle()).status, 'published');
 });
