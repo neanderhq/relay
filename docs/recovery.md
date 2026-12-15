@@ -27,6 +27,10 @@ retention schedule and backup policy.
 
 ## Backups and attachment recovery
 
+Company backups include user profiles only for members and identities with
+verified company history, such as the audited author of a ticket reply or
+private note. A routing rule alone does not establish that association.
+
 Company backup manifests and checksums can be created and verified by the
 recovery service, and ticket archive records can be restored. These checks do
 not replace a tested PostgreSQL backup, durable attachment storage, encryption

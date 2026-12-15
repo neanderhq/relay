@@ -19,8 +19,45 @@ export async function saveAttachmentBytes(attachmentId:string, content:Buffer) {
 export async function createBackupManifest(companyId:string|null, kind:'database'|'attachments'|'configuration', records:unknown[]) { const manifest={version:1,kind,companyId,recordCount:records.length,records}; const [row]=await getDb().insert(backupManifests).values({companyId,kind,manifest,checksum:checksum(manifest)}).returning(); return row; }
 export function verifyBackupManifest(manifest:Record<string,unknown>, expected:string) { return manifest.version===1 && typeof manifest.recordCount==='number' && verifyChecksum(manifest,expected); }
 
+const backupUserScope = `id IN (
+  SELECT user_id FROM memberships WHERE company_id=$1
+  UNION ALL
+  SELECT target_user_id FROM people_audit
+    WHERE company_id=$1 AND action IN ('person.created', 'person.updated', 'person.invitation_activated')
+  UNION ALL
+  SELECT actor_user_id FROM people_audit WHERE company_id=$1 AND action='recovery.restored'
+  UNION ALL
+  SELECT audit.actor_user_id FROM ticket_audit audit
+    JOIN tickets ticket ON ticket.id=audit.ticket_id AND ticket.company_id=audit.company_id
+    WHERE audit.company_id=$1 AND (
+      (audit.action='ticket.created' AND ticket.requester_id=audit.actor_user_id)
+      OR EXISTS (
+        SELECT 1 FROM ticket_messages message
+        WHERE message.ticket_id=ticket.id AND message.author_user_id=audit.actor_user_id
+          AND ((audit.action='ticket.reply_added' AND message.visibility='public')
+            OR (audit.action='ticket.private_note_added' AND message.visibility='private'))
+      )
+    )
+  UNION ALL
+  SELECT request.requester_id FROM catalog_requests request JOIN catalog_audit audit
+    ON audit.request_id=request.id AND audit.company_id=request.company_id AND audit.actor_user_id=request.requester_id
+    WHERE request.company_id=$1 AND audit.action='catalog.request_created'
+  UNION ALL
+  SELECT change_record.requester_id FROM changes change_record JOIN change_audit audit
+    ON audit.change_id=change_record.id AND audit.company_id=change_record.company_id AND audit.actor_user_id=change_record.requester_id
+    WHERE change_record.company_id=$1 AND audit.action='change.created'
+  UNION ALL
+  SELECT history.to_custodian_id FROM asset_history history
+    JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id
+    WHERE history.company_id=$1 AND history.action IN ('assign', 'transfer', 'import', 'deactivation_transfer')
+  UNION ALL
+  SELECT history.from_custodian_id FROM asset_history history
+    JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id
+    WHERE history.company_id=$1 AND history.action IN ('return', 'transfer', 'deactivation_transfer')
+)`;
+
 const scopes: Record<string,string> = {
-  companies:'id=$1', users:'id IN (SELECT user_id FROM memberships WHERE company_id=$1)', memberships:'company_id=$1', invitations:'company_id=$1',
+  companies:'id=$1', users:backupUserScope, memberships:'company_id=$1', invitations:'company_id=$1',
   departments:'company_id=$1', sites:'company_id=$1', groups:'company_id=$1', people_audit:'company_id=$1',
   tickets:'company_id=$1', ticket_messages:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_tasks:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_links:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1) OR linked_ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_attachments:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_audit:'company_id=$1',
   catalog_forms:'company_id=$1', catalog_requests:'company_id=$1', catalog_approvals:'company_id=$1', catalog_tasks:'request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)', catalog_audit:'company_id=$1',
@@ -47,13 +84,12 @@ async function withTransaction<T>(callback: (tx: RawTransaction) => Promise<T>):
   }
 }
 async function foreignKeyColumns(tx: RawTransaction) {
-  return await tx.unsafe(`SELECT source.relname AS table_name, source_col.attname AS column_name, target.relname AS referenced_table
+  return await tx.unsafe(`SELECT DISTINCT source.relname AS table_name, source_col.attname AS column_name
     FROM pg_constraint fk JOIN pg_class source ON source.oid=fk.conrelid
     JOIN pg_namespace ns ON ns.oid=source.relnamespace
-    JOIN pg_class target ON target.oid=fk.confrelid
-    JOIN unnest(fk.conkey) WITH ORDINALITY AS key(attnum, position) ON true
+    JOIN unnest(fk.conkey) AS key(attnum) ON true
     JOIN pg_attribute source_col ON source_col.attrelid=source.oid AND source_col.attnum=key.attnum
-    WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string;referenced_table:string}>;
+    WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string}>;
 }
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
@@ -70,13 +106,14 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
         return r.row;
       });
     }
-    const foreignKeys=await foreignKeyColumns(tx);
-    const referencedUsers=new Set<string>();
-    for(const fk of foreignKeys.filter((item)=>item.referenced_table==='users')) for(const row of tables[fk.table_name]??[]) if(typeof row[fk.column_name]==='string') referencedUsers.add(row[fk.column_name] as string);
-    const memberUsers=new Set((tables.memberships??[]).map((row)=>row.user_id).filter((id):id is string=>typeof id==='string'));
-    for(const id of referencedUsers) if(!memberUsers.has(id)) {
-      const [user]=await tx.unsafe('SELECT to_jsonb(u) AS row FROM users u WHERE u.id=$1',[id]) as Array<{row:BackupRow}>;
-      if(user) { const safe={...user.row};delete safe.password_hash;delete safe.managed_identity;tables.users.push(safe); }
+    const memberIds = new Set(tables.memberships.map((row) => row.user_id));
+    const groupIds = new Set(tables.groups.map((row) => row.id));
+    for (const rule of tables.routing_rules) {
+      const invalidAssignee = rule.target_assignee_id != null && !memberIds.has(rule.target_assignee_id);
+      const invalidGroup = rule.target_group_id != null && !groupIds.has(rule.target_group_id);
+      if (invalidAssignee) rule.target_assignee_id = null;
+      if (invalidGroup) rule.target_group_id = null;
+      if ((invalidAssignee || invalidGroup) && rule.target_assignee_id == null && rule.target_group_id == null) rule.active = false;
     }
     const files=await tx.unsafe(`SELECT a.id,a.filename,b.content,b.sha256,octet_length(decode(b.content,'base64')) AS bytes FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1 ORDER BY a.id`,[companyId]) as Array<{id:string;filename:string;content:string;sha256:string;bytes:number}>;
     for(const file of files) if(createHash('sha256').update(Buffer.from(file.content,'base64')).digest('hex')!==file.sha256) throw new Error('Attachment integrity mismatch before backup');
