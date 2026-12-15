@@ -37,6 +37,11 @@ const backupUserScope = `id IN (
           AND ((audit.action='ticket.reply_added' AND message.visibility='public')
             OR (audit.action='ticket.private_note_added' AND message.visibility='private'))
       )
+      OR (audit.action='ticket.attachment_added' AND EXISTS (
+        SELECT 1 FROM ticket_attachments attachment
+        WHERE attachment.ticket_id=ticket.id AND attachment.uploaded_by=audit.actor_user_id
+          AND attachment.id::text=audit.details->>'attachmentId'
+      ))
     )
   UNION ALL
   SELECT request.requester_id FROM catalog_requests request JOIN catalog_audit audit

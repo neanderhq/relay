@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -9,9 +9,9 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
 import { backupCompany, restoreCompany } from '../lib/recovery/service.ts';
-import { addMessage, createTicket } from '../lib/tickets/service.ts';
+import { addAttachment, addMessage, createTicket } from '../lib/tickets/service.ts';
 
-test('routing migration and backups retain only company targets and preserve audited message authors', async () => {
+test('routing migration and backups retain only company targets and preserve audited authors and uploaders', async () => {
   const database = new URL(process.env.DATABASE_URL);
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname));
   assert.equal(database.search, '');
@@ -55,7 +55,15 @@ test('routing migration and backups retain only company targets and preserve aud
     });
     await addMessage(source.id, replier.id, 'technician', ticket.id, 'Public reply', 'public');
     await addMessage(source.id, noteAuthor.id, 'technician', ticket.id, 'Private note', 'private');
-    await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id IN ($2,$3)', [source.id, replier.id, noteAuthor.id]);
+    const { rows: [uploader] } = await pool.query(`INSERT INTO users (name, email, password_hash)
+      VALUES ('Former uploader','uploader@example.test','unused') RETURNING id, email`);
+    await pool.query("INSERT INTO memberships (user_id, company_id, role) VALUES ($1,$2,'technician')", [uploader.id, source.id]);
+    const content = Buffer.from('Fictional attachment content');
+    const attachment = await addAttachment(source.id, uploader.id, 'technician', ticket.id, {
+      filename: 'fixture.txt', contentType: 'text/plain', bytes: content, visibility: 'public',
+    });
+    await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id IN ($2,$3,$4)',
+      [source.id, replier.id, noteAuthor.id, uploader.id]);
 
     await pool.query(`INSERT INTO routing_rules (company_id, name, target_assignee_id, target_group_id) VALUES
       ($1,'Foreign targets',$2,$3), ($1,'Inactive membership',$4,$7), ($1,'Inactive account',$5,NULL),
@@ -86,9 +94,9 @@ test('routing migration and backups retain only company targets and preserve aud
     }
 
     const backup = await backupCompany(source.id, manager.id, 'admin');
-    for (const author of [replier, noteAuthor]) {
-      const profile = backup.manifest.tables.users.find(({ id }) => id === author.id);
-      assert.equal(profile?.email, author.email);
+    for (const user of [replier, noteAuthor, uploader]) {
+      const profile = backup.manifest.tables.users.find(({ id }) => id === user.id);
+      assert.equal(profile?.email, user.email);
       assert.equal(Object.hasOwn(profile, 'password_hash'), false);
       assert.equal(Object.hasOwn(profile, 'managed_identity'), false);
     }
@@ -99,6 +107,23 @@ test('routing migration and backups retain only company targets and preserve aud
       { author_user_id: noteAuthor.id, visibility: 'private' },
       { author_user_id: replier.id, visibility: 'public' },
     ]);
+    const { rows: [restoredAttachment] } = await pool.query(`
+      SELECT attachment.id, attachment.filename, attachment.uploaded_by, audit.actor_user_id
+      FROM ticket_attachments attachment
+      JOIN tickets ticket ON ticket.id=attachment.ticket_id
+      JOIN ticket_audit audit ON audit.company_id=ticket.company_id AND audit.ticket_id=ticket.id
+        AND audit.action='ticket.attachment_added' AND audit.details->>'attachmentId'=attachment.id::text
+      WHERE ticket.company_id=$1`, [restored.company]);
+    assert.notEqual(restoredAttachment.id, attachment.id);
+    assert.equal(restoredAttachment.filename, attachment.filename);
+    assert.equal(restoredAttachment.uploaded_by, uploader.id);
+    assert.equal(restoredAttachment.actor_user_id, uploader.id);
+    assert.equal(restored.attachmentsVerified, 1);
+    assert.deepEqual(restored.attachmentChecksums, [{
+      attachmentId: restoredAttachment.id,
+      sha256: createHash('sha256').update(content).digest('hex'),
+      bytes: content.length,
+    }]);
     assert.equal(restored.counts.routing_rules, rules.length);
     await pool.query('DELETE FROM memberships WHERE user_id=$1 AND company_id=$2', [manager.id, source.id]);
     await pool.query('DELETE FROM groups WHERE id=$1', [queue.id]);
