@@ -8,6 +8,8 @@ import { queueMail, seal, unseal } from '../lib/jobs/queue.ts';
 import { retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { pollManagedInbox } from '../lib/mail/inbox.ts';
 import { ticketReplyAddress } from '../lib/mail/managed.ts';
+import { queueStaffEmail } from '../lib/mail/service.ts';
+import { updatePerson } from '../lib/people/service.ts';
 import { addMessage, createTicket } from '../lib/tickets/service.ts';
 import { fixture } from './integration-support.mjs';
 import { assertSigned, incoming, inboxFixture, setManagedMailEnv } from './managed-mail-fixture.mjs';
@@ -87,6 +89,63 @@ test('managed mail retries one immutable request after lost acknowledgement and 
   const [accepted] = await sql`select status, provider_id from delivery_jobs where id=${delayed.id}`;
   assert.deepEqual({ ...accepted }, { status: 'accepted', provider_id: 'ses-accepted-fixture' });
   assert.equal((await states())[unknown.id], 'uncertain', 'missing receipt does not authorize a new send');
+});
+
+test('staff mail requires current recipient membership for each submission', async (t) => {
+  const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
+  setManagedMailEnv(t);
+  const eligible = await addUser('requester');
+  const address = (id) => `${id}@example.invalid`;
+  for (const id of [requesterId, eligible.id]) {
+    await sql`update users set email=${address(id)} where id=${id}`;
+  }
+  await sql`insert into memberships (company_id, user_id, role) values (${otherCompanyId}, ${requesterId}, 'requester')`;
+  const queue = (recipient, label) => queueStaffEmail(companyId, userId, 'it_manager', {
+    userId: recipient, subject: label, body: 'Fictional staff message', idempotencyKey: label,
+  });
+  const awaitingReceipt = await queue(requesterId, 'Known managed receipt');
+  const lostAcknowledgement = await queue(requesterId, 'Lost managed acknowledgement');
+  const initialSubmissions = [];
+  await runJobs(async (_url, init) => {
+    const key = assertSigned(init).get('idempotency-key');
+    initialSubmissions.push([key, init.method]);
+    if (key === lostAcknowledgement.id) throw new Error('Fixture lost the acknowledgement');
+    return Response.json({ status: 'queued' });
+  }, companyId);
+  assert.deepEqual(initialSubmissions.sort(), [[awaitingReceipt.id, 'POST'], [lostAcknowledgement.id, 'POST']].sort());
+
+  const revoked = await queue(requesterId, 'Pending for revoked member');
+  const active = await queue(eligible.id, 'Pending for eligible member');
+  const [legacy] = await getDb().transaction(tx => queueMail(tx, companyId, 'ticket_reply', 'Legacy staff mail', {
+    toAddress: address(eligible.id), subject: 'Legacy staff mail', body: 'Fictional staff message',
+  }));
+  await updatePerson(companyId, userId, 'it_manager', requesterId, { active: false });
+  const [user] = await sql`select active from users where id=${requesterId}`;
+  assert.equal(user.active, true, 'membership in another company keeps the account active');
+  await sql`update delivery_jobs set next_at=now() where id in ${sql([awaitingReceipt.id, lostAcknowledgement.id])}`;
+
+  const submissions = [];
+  const lookups = [];
+  await runJobs(async (url, init) => {
+    const headers = assertSigned(init);
+    const path = new URL(url).pathname;
+    if (init.method === 'POST') {
+      submissions.push([path, headers.get('idempotency-key'), JSON.parse(init.body).to]);
+    } else {
+      lookups.push([init.method, path, init.body]);
+    }
+    return Response.json({ status: 'accepted', provider_message_id: 'staff-mail-fixture' });
+  }, companyId);
+
+  assert.deepEqual(submissions, [['/v1/send', active.id, [address(eligible.id)]]]);
+  assert.deepEqual(lookups.sort(), [awaitingReceipt.id, lostAcknowledgement.id].sort()
+    .map(id => ['GET', `/v1/send/${id}`, undefined]));
+  const states = Object.fromEntries((await sql`select id, status from delivery_jobs where company_id=${companyId}`)
+    .map(row => [row.id, row.status]));
+  assert.deepEqual(states, {
+    [revoked.id]: 'held', [legacy.id]: 'held', [active.id]: 'accepted',
+    [awaitingReceipt.id]: 'accepted', [lostAcknowledgement.id]: 'accepted',
+  });
 });
 
 test('managed inbox atomically links existing and new tickets and refuses unauthorized envelope and sender', async (t) => {

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
-import { deliveryAttempts, deliveryJobs } from '../../db/schema.ts';
+import { deliveryAttempts, deliveryJobs, memberships, users } from '../../db/schema.ts';
 import { MailApiError, managedMailConfigured, readSendReceipt, ticketReplyAddress, type MailTransport } from '../mail/managed.ts';
 import { escapeEmailHtml as escapeHtml, RELAY_EMAIL_V2, renderFormattedEmail } from './email.ts';
 import { seal, unseal } from './queue.ts';
@@ -9,10 +9,10 @@ import { seal, unseal } from './queue.ts';
 export type MailPayload = {
   toAddress?: string; email?: string; subject: string; body?: string; text?: string;
   messageId?: string; ticketId?: string; replyTo?: string; actionUrl?: string; actionLabel?: string;
-  preview?: string; emailFormat?: number;
+  preview?: string; emailFormat?: number; recipientUserId?: string;
 };
 type Job = {
-  id: string; kind: string; payload: string; attempts: number;
+  id: string; company_id: string; kind: string; payload: string; attempts: number;
   managed_request: string | null; managed_receipt_seen: boolean; ticket_id: string | null;
 };
 type JobResult = {
@@ -21,6 +21,11 @@ type JobResult = {
 
 const done = new Date('9999-12-31T00:00:00Z');
 const after = (milliseconds: number) => new Date(Date.now() + milliseconds);
+const recipientHeld: JobResult = {
+  status: 'held', detail: 'Staff mail recipient membership could not be verified', noAttempt: true,
+};
+
+class RecipientNotEligible extends Error {}
 
 export function renderEmail(subject: string, text: string, actionUrl?: string, actionLabel?: string) {
   const safe = escapeHtml(text).replaceAll('\n', '<br>');
@@ -63,9 +68,37 @@ async function reconcile(job: Job, claim: string, transport: MailTransport): Pro
     return { status: 'not_configured', detail: 'Asset reminder event has no notification recipient', noAttempt: true };
   }
   let request: string | undefined;
+  let submit = transport;
+  let recipientBlocked = false;
   const receiptOnly = job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5);
   if (!receiptOnly) {
-    if (job.managed_request) {
+    let payload: MailPayload | undefined;
+    if (!job.managed_request || job.kind === 'ticket_reply') {
+      try { payload = unseal(job.payload) as MailPayload; }
+      catch { /* A frozen ticket request can still be reconciled by key. */ }
+    }
+    if (!payload && !job.managed_request) {
+      return { status: 'failed', detail: 'Unable to decrypt or validate mail payload', noAttempt: true };
+    }
+    // Staff-composed mail uses toAddress. Ticket message notifications use email.
+    if (job.kind === 'ticket_reply' && (!payload || payload.toAddress !== undefined)) {
+      const { recipientUserId, toAddress } = payload ?? {};
+      if (typeof recipientUserId !== 'string' || typeof toAddress !== 'string') {
+        if (!job.managed_request) return recipientHeld;
+        recipientBlocked = true;
+      } else {
+        // Run after request signing, immediately before invoking the transport.
+        submit = async (url, init) => {
+          const [active] = await getDb().select({ userId: memberships.userId }).from(memberships)
+            .innerJoin(users, eq(users.id, memberships.userId))
+            .where(and(eq(memberships.companyId, job.company_id), eq(memberships.userId, recipientUserId),
+              eq(memberships.active, true), eq(users.active, true), eq(users.email, toAddress)));
+          if (!active) throw new RecipientNotEligible();
+          return transport(url, init);
+        };
+      }
+    }
+    if (job.managed_request && !recipientBlocked) {
       try {
         const stored = unseal(job.managed_request);
         if (typeof stored !== 'string') throw new Error('Invalid stored request');
@@ -73,9 +106,9 @@ async function reconcile(job: Job, claim: string, transport: MailTransport): Pro
       } catch {
         return { status: 'uncertain', detail: 'Frozen managed request is unavailable; review required', noAttempt: true };
       }
-    } else {
+    } else if (!job.managed_request && payload) {
       let formatted: ReturnType<typeof prepareMail>;
-      try { formatted = prepareMail(unseal(job.payload) as MailPayload, job.ticket_id); }
+      try { formatted = prepareMail(payload, job.ticket_id); }
       catch { return { status: 'failed', detail: 'Unable to decrypt or validate mail payload', noAttempt: true }; }
       if (!('request' in formatted)) return { status: formatted.status, detail: formatted.detail, noAttempt: true };
       if (!managedMailConfigured()) {
@@ -89,7 +122,13 @@ async function reconcile(job: Job, claim: string, transport: MailTransport): Pro
   }
 
   try {
-    const receipt = await readSendReceipt(job.id, request, transport);
+    const receipt = await readSendReceipt(job.id, request, request === undefined ? transport : submit).catch(error => {
+      if (!(error instanceof RecipientNotEligible) || !job.managed_request) throw error;
+      // A frozen request may already have reached the provider. Only read its receipt.
+      recipientBlocked = true;
+      request = undefined;
+      return readSendReceipt(job.id, undefined, transport);
+    });
     switch (receipt.status) {
       case 'queued':
         return { status: 'queued', detail: 'Neander saved the send job', receiptSeen: true, nextAt: after(60_000) };
@@ -104,10 +143,13 @@ async function reconcile(job: Job, claim: string, transport: MailTransport): Pro
           receiptSeen: true, nextAt: receipt.retry_at ? after(60_000) : after(15 * 60_000) };
     }
   } catch (error) {
+    if (error instanceof RecipientNotEligible || (recipientBlocked && error instanceof MailApiError && error.status === 404)) {
+      return recipientHeld;
+    }
     if (error instanceof MailApiError && error.status === 409) {
       return { status: 'uncertain', detail: 'Managed send key conflicted with the frozen request; review required' };
     }
-    if (receiptOnly) {
+    if (request === undefined) {
       return { status: 'uncertain', detail: 'Saved managed receipt could not be read; checking again', nextAt: after(60_000) };
     }
     if (error instanceof MailApiError && [400, 413, 422].includes(error.status)) {
