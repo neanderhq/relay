@@ -1,4 +1,4 @@
-import { and, eq, gt, gte, isNotNull, isNull, like, lt, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, gte, isNull, like, lt, or, sql } from 'drizzle-orm';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb, type DatabaseTransaction } from '../../db/client.ts';
 import { companies, deliveryJobs, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
@@ -75,6 +75,14 @@ function invalidateRecoveryTokens(tx: DatabaseTransaction, userId: string, now: 
   return tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, userId), isNull(recoveryTokens.usedAt)));
 }
 
+function recoveryMatchesPasswordEpoch() {
+  // Links issued before epoch binding use their issuance time.
+  return or(
+    eq(recoveryTokens.passwordChangedAt, users.passwordChangedAt),
+    and(isNull(recoveryTokens.passwordChangedAt), gte(recoveryTokens.createdAt, users.passwordChangedAt)),
+  );
+}
+
 export async function requestRecovery(email: string) {
   return getDb().transaction(async (tx) => {
     const [user] = await tx.select({ id: users.id, email: users.email, active: users.active }).from(users)
@@ -86,10 +94,21 @@ export async function requestRecovery(email: string) {
 
     const account = eq(recoveryTokens.userId, user.id);
     const live = and(isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, sql`statement_timestamp()`));
-    const [blocked] = await tx.select({ id: recoveryTokens.id }).from(recoveryTokens).where(and(account, or(
-      gt(recoveryTokens.createdAt, sql`statement_timestamp() - ${RECOVERY_COOLDOWN_MINUTES}::int * interval '1 minute'`),
-      and(live, isNotNull(recoveryTokens.breakGlassCompanyId)),
-    ))).limit(1);
+    // Read the owner binding without taking a company lock after the user lock.
+    const ownerBinding = exists(tx.select({ id: companies.id }).from(companies)
+      .innerJoin(memberships, eq(memberships.companyId, companies.id))
+      .where(and(
+        eq(companies.id, recoveryTokens.breakGlassCompanyId), eq(companies.active, true),
+        eq(companies.recoveryOwnerVersion, recoveryTokens.breakGlassOwnerVersion),
+        eq(sql`lower(btrim(${companies.ownerEmail}))`, user.email),
+        eq(memberships.userId, user.id),
+      )));
+    const [blocked] = await tx.select({ id: recoveryTokens.id }).from(recoveryTokens)
+      .innerJoin(users, eq(users.id, recoveryTokens.userId))
+      .where(and(account, or(
+        gt(recoveryTokens.createdAt, sql`statement_timestamp() - ${RECOVERY_COOLDOWN_MINUTES}::int * interval '1 minute'`),
+        and(live, ownerBinding, recoveryMatchesPasswordEpoch()),
+      ))).limit(1);
     if (blocked) return null;
 
     // Serialize the capacity check and enqueue across companies and app replicas.
@@ -167,15 +186,12 @@ export async function resetPassword(token: string, password: string) {
     if (identity) await lockIdentity(tx, candidate.email);
     const [user] = await tx.select().from(users).where(eq(users.id, candidate.userId)).for('no key update');
     if (!user) return false;
-    // Re-read after locking the user. Links issued before epoch binding use their issuance time.
+    // Re-read after locking the user.
     const [recovery] = await tx.select({
       id: recoveryTokens.id, companyId: recoveryTokens.breakGlassCompanyId, ownerVersion: recoveryTokens.breakGlassOwnerVersion,
     }).from(recoveryTokens)
       .innerJoin(users, eq(users.id, recoveryTokens.userId))
-      .where(and(unclaimed(), eq(recoveryTokens.userId, user.id), or(
-        eq(recoveryTokens.passwordChangedAt, users.passwordChangedAt),
-        and(isNull(recoveryTokens.passwordChangedAt), gte(recoveryTokens.createdAt, users.passwordChangedAt)),
-      )));
+      .where(and(unclaimed(), eq(recoveryTokens.userId, user.id), recoveryMatchesPasswordEpoch()));
     if (!recovery || recovery.companyId !== companyId) return false;
     const ownerMembership = companyId ? and(eq(memberships.userId, user.id), eq(memberships.companyId, companyId)) : undefined;
     if (ownerMembership) {
