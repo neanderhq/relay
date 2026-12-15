@@ -11,10 +11,15 @@ import { listJobs, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
-import { createSession, resetPassword } from '../lib/auth/service.ts';
+import { createSession, getSession, resetPassword } from '../lib/auth/service.ts';
 import { tokenDigest } from '../lib/auth/crypto.ts';
 import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest } from '../lib/recovery/service.ts';
 import { createProblem } from '../lib/problems/service.ts';
+import { createCatalogRequest, reassignCatalogApproval } from '../lib/catalog/service.ts';
+import { POST as catalogApprovalRoute } from '../app/api/catalog/[requestId]/approvals/route.ts';
+import { GET as getCatalogRoute, PATCH as editCatalogRoute } from '../app/api/catalog/[requestId]/route.ts';
+import { PATCH as updatePersonRoute } from '../app/api/people/[userId]/route.ts';
+import { GET as getTicketRoute, PATCH as updateTicketRoute } from '../app/api/tickets/[ticketId]/route.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
 import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
 import { POST as requestRecoveryRoute } from '../app/api/auth/recovery/request/route.ts';
@@ -163,6 +168,109 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [bytes]=await sql`select content from attachment_blobs where attachment_id=${restored.attachmentChecksums[0].attachmentId}`;
   assert.equal(Buffer.from(bytes.content,'base64').toString(),'bytes-ok');
   await sql`delete from companies where id=${restored.company}`;
+});
+
+test('signed restore reauthorizes memberships and leaves catalog approvals unassigned', async (t) => {
+  const { sql, companyId, otherCompanyId, userId, requesterId, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const removed = await addUser('requester');
+  const formerApprover = await addUser('approver');
+  const currentApprover = await addUser('approver');
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${userId}`;
+  await sql`insert into memberships (company_id,user_id,role) values (${otherCompanyId},${removed.id},'requester')`;
+  await sql`update memberships set manager_id=${formerApprover.id} where company_id=${companyId} and user_id=${requesterId}`;
+  await sql`update companies set owner_email=(select email from users where id=${userId}) where id=${companyId}`;
+  const ticket = await createTicket(companyId, removed.id, 'requester', {
+    type: 'incident', subject: 'Recovery fixture', description: 'Saved ticket', impact: 2, urgency: 2,
+  });
+  await sql`update tickets set assignee_id=${userId},status='resolved' where id=${ticket.id}`;
+  const formData = { model: 'Test laptop', startDate: '2027-01-10', reason: 'Fixture' };
+  const request = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', formData);
+  const [manager] = await sql`select approver_id from catalog_approvals where request_id=${request.id} and stage='manager'`;
+  assert.equal(manager.approver_id, formerApprover.id);
+  const backup = await backupCompany(companyId, userId, 'admin');
+
+  const recoveryAdmin = await addUser('admin');
+  await reassignCatalogApproval(companyId, recoveryAdmin.id, 'admin', request.id, 'manager', currentApprover.id);
+  await sql`update memberships set role='requester' where company_id=${companyId} and user_id=${userId}`;
+  await sql`delete from memberships where company_id=${companyId} and user_id=${removed.id}`;
+  await sql`update memberships set manager_id=${currentApprover.id} where company_id=${companyId} and user_id=${requesterId}`;
+  await assert.rejects(() => restoreCompany(backup, companyId, userId, 'admin'), /Only active source administrators/);
+  const [adminSession, demotedSession, removedSession, requesterSession, formerApproverSession] =
+    await Promise.all([recoveryAdmin.id, userId, removed.id, requesterId, formerApprover.id].map(createSession));
+  const call = (path, company, session, method = 'GET', body) => new Request(`http://localhost/api/${path}?companyId=${company}`, {
+    method, headers: { cookie: `relay_session=${encodeURIComponent(session)}`, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const restored = await restoreRoute(call('recovery/restore', companyId, adminSession, 'POST', backup));
+  assert.equal(restored.status, 201);
+  const { company } = await restored.json();
+  trackCompany(company);
+  const [restoredTicket] = await sql`select id,version,assignee_id from tickets where company_id=${company}`;
+  const [restoredRequest] = await sql`select id,revision from catalog_requests where company_id=${company}`;
+  const ticketParams = { params: Promise.resolve({ ticketId: restoredTicket.id }) };
+  const catalogParams = { params: Promise.resolve({ requestId: restoredRequest.id }) };
+  const ticketPath = `tickets/${restoredTicket.id}`;
+  const catalogPath = `catalog/${restoredRequest.id}`;
+  const ownerPath = 'recovery/owner';
+
+  assert.equal((await getOwnerRoute(call(ownerPath, company, demotedSession))).status, 403);
+  assert.ok(await getSession(removedSession, otherCompanyId));
+  assert.equal((await getTicketRoute(call(ticketPath, company, removedSession), ticketParams)).status, 401);
+  const owner = await getOwnerRoute(call(ownerPath, company, adminSession));
+  assert.equal(owner.status, 200);
+  assert.equal((await owner.json()).ownerEmail, null);
+  assert.equal(restoredTicket.assignee_id, null);
+  assert.equal((await updateTicketRoute(call(ticketPath, company, adminSession, 'PATCH', {
+    version: restoredTicket.version, status: 'reopened',
+  }), ticketParams)).status, 200);
+  const [audit] = await sql`select details from people_audit where company_id=${company} and action='recovery.restored'`;
+  assert.ok(audit.details.snapshotMemberships.some((member) => member.user_id === userId && member.role === 'admin'));
+  assert.ok(audit.details.snapshotCatalogAssignments.some((assignment) => assignment.approverId === formerApprover.id));
+
+  assert.equal((await getCatalogRoute(call(catalogPath, company, formerApproverSession), catalogParams)).status, 404);
+  assert.equal((await catalogApprovalRoute(call(`${catalogPath}/approvals`, company, formerApproverSession, 'POST', {
+    stage: 'manager', decision: 'approved', revision: restoredRequest.revision,
+  }), catalogParams)).status, 403);
+  const newFormData = { ...formData, reason: 'Updated recovery fixture' };
+  const edit = await editCatalogRoute(call(catalogPath, company, requesterSession, 'PATCH', {
+    formData: newFormData, revision: restoredRequest.revision,
+  }), catalogParams);
+  assert.equal(edit.status, 200);
+  const { request: edited } = await edit.json();
+  assert.deepEqual(edited.formData, newFormData);
+  assert.equal(edited.revision, restoredRequest.revision + 1);
+  const [notice] = await sql`select count(*)::int as count from delivery_jobs where company_id=${company} and kind='approval' and status<>'restored'`;
+  assert.equal(notice.count, 0);
+  assert.equal((await catalogApprovalRoute(call(`${catalogPath}/approvals`, company, adminSession, 'POST', {
+    action: 'reassign', stage: 'manager', approverId: currentApprover.id,
+  }), catalogParams)).status, 200);
+  const [reassigned] = await sql`select revision from catalog_requests where id=${restoredRequest.id}`;
+  await sql`update memberships set active=false where company_id=${company} and user_id=${currentApprover.id}`;
+  const inactiveManagerEdit = await editCatalogRoute(call(catalogPath, company, requesterSession, 'PATCH', {
+    formData: { ...newFormData, reason: 'Edited while the manager was inactive' }, revision: reassigned.revision,
+  }), catalogParams);
+  assert.equal(inactiveManagerEdit.status, 200);
+  assert.equal((await inactiveManagerEdit.json()).request.revision, reassigned.revision + 1);
+  const [persisted] = await sql`select revision,form_data from catalog_requests where id=${restoredRequest.id}`;
+  assert.equal(persisted.revision, reassigned.revision + 1);
+  assert.equal(persisted.form_data.reason, 'Edited while the manager was inactive');
+  const [inactiveNotice] = await sql`select count(*)::int as count from delivery_jobs
+    where company_id=${company} and kind='approval' and event_key like ${`approval:${restoredRequest.id}:manager:${persisted.revision}:%`}`;
+  assert.equal(inactiveNotice.count, 0);
+  assert.equal((await catalogApprovalRoute(call(`${catalogPath}/approvals`, company, adminSession, 'POST', {
+    action: 'reassign', stage: 'manager', approverId: formerApprover.id,
+  }), catalogParams)).status, 200);
+  const [readyForApproval] = await sql`select revision from catalog_requests where id=${restoredRequest.id}`;
+  assert.equal((await catalogApprovalRoute(call(`${catalogPath}/approvals`, company, formerApproverSession, 'POST', {
+    stage: 'manager', decision: 'approved', revision: readyForApproval.revision,
+  }), catalogParams)).status, 200);
+
+  const grant = await updatePersonRoute(call(`people/${removed.id}`, company, adminSession, 'PATCH', {
+    active: true, role: 'requester',
+  }), { params: Promise.resolve({ userId: removed.id }) });
+  assert.equal(grant.status, 200);
+  assert.equal((await getTicketRoute(call(ticketPath, company, removedSession), ticketParams)).status, 200);
 });
 
 test('break-glass recovery rejects superseded and unbound grants', async (t) => {

@@ -27,6 +27,17 @@ retention schedule and backup policy.
 
 ## Backups and attachment recovery
 
+The active source administrator who restores a company receives administrator
+access to the restored company. A snapshot membership stays active only if
+the same account still has an active source membership with the same role.
+Relay records the original memberships and catalog approvers in the restore
+audit. Catalog approval assignments require reassignment in the restored
+company, and the restored company's break-glass owner needs fresh configuration.
+
+To grant access to a restored person, use People in the restored company
+to set their role and reactivate their membership. To resume a pending
+catalog approval, use Reassign on the request.
+
 Company backup manifests and checksums can be created and verified by the
 recovery service, and ticket archive records can be restored. These checks do
 not replace a tested PostgreSQL backup, durable attachment storage, encryption
