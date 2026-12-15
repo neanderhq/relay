@@ -73,10 +73,12 @@ export async function requestRecovery(email: string) {
     const [user] = await tx.select({ id: users.id, email: users.email, active: users.active }).from(users)
       .where(eq(users.email, normalizedEmail(email))).for('no key update');
     if (!user?.active) return null;
+    const [member] = await tx.select({ companyId: memberships.companyId }).from(memberships)
+      .where(and(eq(memberships.userId, user.id), eq(memberships.active, true))).limit(1);
+    if (!member) return null;
     const token = newOpaqueToken();
     const recovery = await issueRecoveryToken(tx, user.id, token);
-    const member = (await tx.select().from(memberships).where(and(eq(memberships.userId,user.id),eq(memberships.active,true))).limit(1))[0];
-    if (member) await queueMail(tx, member.companyId, 'password_reset', `password-reset:${recovery.id}`, {
+    await queueMail(tx, member.companyId, 'password_reset', `password-reset:${recovery.id}`, {
       email: user.email, subject: 'Reset your Relay password', preview: 'Choose a new password for your account.',
       text: `Use this link to reset your Relay password. It expires in ${TOKEN_HOURS} hours.\n\nIf you didn’t request a reset, you can ignore this email.`,
       actionUrl: `${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,
@@ -97,7 +99,7 @@ export async function requestBreakGlassRecovery(companyId: string) {
     const [company] = await tx.select({ ownerEmail: companies.ownerEmail }).from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true)));
     if (!company?.ownerEmail) return false;
     const [owner] = await tx.select({ userId: users.id, email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id))
-      .where(and(eq(users.email, normalizedEmail(company.ownerEmail)), eq(memberships.companyId, companyId)))
+      .where(and(eq(users.email, normalizedEmail(company.ownerEmail)), eq(memberships.companyId, companyId), eq(memberships.awaitingInvitation, false)))
       .for('no key update', { of: users });
     if (!owner) return false;
     const now = new Date();
@@ -124,8 +126,7 @@ export async function resetPassword(token: string, password: string) {
     const [candidate] = await tx.select({ userId: users.id, email: users.email }).from(recoveryTokens)
       .innerJoin(users, eq(users.id, recoveryTokens.userId)).where(unclaimed());
     if (!candidate) return false;
-    const identity = managedIdentity();
-    if (identity) await lockIdentity(tx, candidate.email);
+    await lockIdentity(tx, candidate.email);
     const [user] = await tx.select().from(users).where(eq(users.id, candidate.userId)).for('no key update');
     if (!user) return false;
     // Re-read after locking the user. Links issued before epoch binding use their issuance time.
@@ -137,8 +138,12 @@ export async function resetPassword(token: string, password: string) {
       )));
     if (!recovery) return false;
     const [breakGlass] = await tx.select({ companyId: peopleAudit.companyId }).from(peopleAudit).where(and(eq(peopleAudit.action, 'recovery.break_glass_requested'), eq(peopleAudit.targetUserId, user.id), sql`${peopleAudit.details}->>'recoveryTokenId' = ${recovery.id}`));
-    if (!user.active && !breakGlass) return false;
-    const credentials = await replacePassword(identity, user, password);
+    const [recoverableMembership] = await tx.select({ companyId: memberships.companyId }).from(memberships)
+      .where(and(eq(memberships.userId, user.id), breakGlass
+        ? and(eq(memberships.companyId, breakGlass.companyId), eq(memberships.awaitingInvitation, false))
+        : eq(memberships.active, true))).limit(1);
+    if (!recoverableMembership || (!breakGlass && !user.active)) return false;
+    const credentials = await replacePassword(managedIdentity(), user, password);
     const now = new Date();
     await invalidateRecoveryTokens(tx, user.id, now);
     await tx.update(users).set({ ...credentials, passwordChangedAt: now }).where(eq(users.id, user.id));
@@ -163,19 +168,21 @@ export async function acceptInvitation(token: string, name: string, password: st
     await lockIdentity(tx, email);
     // The People update also locks this user before changing membership or invalidating invitations.
     const [existing] = await tx.select().from(users).where(eq(users.email, email)).for('no key update');
-    const [invitation] = await tx.select({ id: invitations.id, role: invitations.role, companyId: invitations.companyId })
+    const [invitation] = await tx.select({ id: invitations.id, role: invitations.role, companyId: invitations.companyId, expiresAt: invitations.expiresAt })
       .from(invitations).innerJoin(companies, eq(companies.id, invitations.companyId))
       .where(and(unclaimed(), eq(companies.active, true))).for('update', { of: invitations });
-    if (!invitation) return null;
+    if (!invitation || invitation.expiresAt <= new Date()) return null;
     const { companyId, role } = invitation;
     const [membership] = existing ? await tx.select().from(memberships)
       .where(and(eq(memberships.userId, existing.id), eq(memberships.companyId, companyId))) : [];
-    if (membership && (!membership.active || membership.role !== role)) return null;
-    const [imported] = existing && membership ? await tx.select().from(peopleAudit)
-      .where(and(eq(peopleAudit.companyId, companyId), eq(peopleAudit.targetUserId, existing.id), eq(peopleAudit.action, 'person.awaiting_invitation'))) : [];
+    const pending = membership?.awaitingInvitation;
+    if (membership && (membership.role !== role || (!membership.active && !pending))) return null;
+    const [enrolled] = existing && pending ? await tx.select({ companyId: memberships.companyId }).from(memberships)
+      .where(and(eq(memberships.userId, existing.id), eq(memberships.awaitingInvitation, false))).limit(1) : [];
+    const firstEnrollment = pending === true && !enrolled;
     // An invitation grants a membership. It cannot replace an existing account's credentials.
-    if (existing && !existing.active) throw new Error('Sign in with your existing Relay password to accept this invitation');
-    const enrolling = !existing || Boolean(imported && !existing.managedIdentity);
+    if (existing && !existing.active && !firstEnrollment) throw new Error('Sign in with your existing Relay password to accept this invitation');
+    const enrolling = !existing || (firstEnrollment && !existing.managedIdentity);
     if (enrolling && (!name.trim() || name.length > 200)) throw new Error('Name is required');
     const identity = managedIdentity();
     const credentials = enrolling
@@ -183,16 +190,22 @@ export async function acceptInvitation(token: string, name: string, password: st
       : await authenticatePassword(identity, existing, password);
     if (!credentials) throw new Error('Sign in with your existing Relay password to accept this invitation');
     const now = new Date();
-    if (existing && (imported || credentials.managedIdentity !== existing.managedIdentity)) {
-      await tx.update(users).set(imported ? { ...credentials, passwordChangedAt: now } : credentials).where(eq(users.id, existing.id));
-      if (imported) {
+    if (existing && (firstEnrollment || credentials.managedIdentity !== existing.managedIdentity)) {
+      await tx.update(users).set(firstEnrollment ? { ...credentials, active: true, passwordChangedAt: now } : credentials).where(eq(users.id, existing.id));
+      if (firstEnrollment) {
         await invalidateRecoveryTokens(tx, existing.id, now);
-        await tx.update(peopleAudit).set({ action: 'person.invitation_activated' }).where(eq(peopleAudit.id, imported.id));
+        await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, existing.id), isNull(sessions.revokedAt)));
       }
     }
     const user = existing ?? (await tx.insert(users).values({ email, name: name.trim(), ...credentials }).returning())[0];
     await tx.update(invitations).set({ usedAt: now }).where(eq(invitations.id, invitation.id));
     if (!membership) await tx.insert(memberships).values({ userId: user.id, companyId, role });
+    if (pending) {
+      await tx.update(memberships).set({ active: true, awaitingInvitation: false })
+        .where(and(eq(memberships.userId, user.id), eq(memberships.companyId, companyId)));
+      await tx.update(peopleAudit).set({ action: 'person.invitation_activated' })
+        .where(and(eq(peopleAudit.companyId, companyId), eq(peopleAudit.targetUserId, user.id), eq(peopleAudit.action, 'person.awaiting_invitation')));
+    }
     const session = newOpaqueToken();
     await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(session), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
     return { token: session, companyId };

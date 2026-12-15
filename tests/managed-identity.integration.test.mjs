@@ -17,6 +17,15 @@ import { companyId, people } from '../scripts/template-fixtures.mjs';
 import { unseal } from '../lib/jobs/queue.ts';
 import { project, publisherFixture, publisherLink } from './publisher-fixture.mjs';
 import { requestPublisherLink } from '../lib/auth/publisher.ts';
+import { GET as listPeopleRoute, POST as peopleRoute } from '../app/api/people/route.ts';
+import { PATCH as updatePersonRoute } from '../app/api/people/[userId]/route.ts';
+import { POST as recoveryRoute } from '../app/api/auth/recovery/request/route.ts';
+import { POST as resetRoute } from '../app/api/auth/recovery/reset/route.ts';
+import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
+import { POST as acceptRoute } from '../app/api/auth/invitations/accept/route.ts';
+import { POST as signInRoute } from '../app/api/auth/sign-in/route.ts';
+import { sendInvitation } from '../lib/people/workflows.ts';
+import { createTicket } from '../lib/tickets/service.ts';
 
 const emulator = process.env.RELAY_IDENTITY_TEST_EMULATOR_HOST;
 const password = 'Fictional Relay identity password phrase';
@@ -131,6 +140,116 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   assert.equal(await getSession(owner.token), null);
   await assert.rejects(signIn(ownerEmail, nextPassword), /could not be linked safely/);
   process.env.NEANDER_AUTH_TENANT_ID = tenantId;
+
+  await t.test('CSV memberships require current invitations before enrollment or recovery', async () => {
+    const company = owner.company.id;
+    const email = 'imported-admin@example.invalid';
+    const headers = { 'content-type': 'application/json', cookie: `relay_session=${owner.token}` };
+    const request = (path, body, method = 'POST') => new Request(new URL(path, process.env.RELAY_PUBLIC_URL), {
+      method, headers, body: JSON.stringify(body),
+    });
+    const peoplePath = `/api/people?companyId=${company}`;
+    const preview = await peopleRoute(request(peoplePath, {
+      type: 'import', idempotencyKey: randomUUID(),
+      csv: `email,name,role,department,site,group\n${email},Imported Admin,admin,,,\n`,
+    }));
+    assert.equal(preview.status, 200);
+    const { batch } = await preview.json();
+    const applied = await peopleRoute(request(peoplePath, { type: 'apply_import', batchId: batch.id }));
+    assert.equal(applied.status, 200);
+    const [employee] = await sql`select id, password_hash, password_changed_at from users where email=${email}`;
+    const membership = async () => (await sql`select active, awaiting_invitation, role from memberships where user_id=${employee.id} and company_id=${company}`)[0];
+    const pending = { active: false, awaiting_invitation: true, role: 'admin' };
+    assert.deepEqual(await membership(), pending);
+
+    const listed = await listPeopleRoute(request(peoplePath, undefined, 'GET'));
+    assert.equal(listed.status, 200);
+    const directory = await listed.json();
+    assert.equal(directory.people.find((person) => person.id === employee.id)?.awaitingInvitation, true);
+    const patchPerson = (body) => updatePersonRoute(request(`/api/people/${employee.id}?companyId=${company}`, body, 'PATCH'), {
+      params: Promise.resolve({ userId: employee.id }),
+    });
+    assert.equal((await patchPerson({ active: true })).status, 400);
+    // Model an assignment retained from before the pending-membership migration.
+    const ticket = await createTicket(company, owner.user.id, 'admin', { type: 'incident', subject: 'Fixture handoff', description: 'Open work', impact: 2, urgency: 2 });
+    await sql`update tickets set assignee_id=${employee.id} where id=${ticket.id}`;
+    assert.equal((await patchPerson({ reassignPending: true, reassignTo: owner.user.id })).status, 200);
+    assert.equal((await sql`select assignee_id from tickets where id=${ticket.id}`)[0].assignee_id, owner.user.id);
+    assert.deepEqual(await membership(), pending);
+
+    const [expired] = await sql`update invitations set expires_at=now()-interval '1 hour' where company_id=${company} and email=${email} returning id, used_at`;
+    assert.equal(expired.used_at, null, 'reassignment preserves the invitation grant');
+    const mailFor = async (id) => {
+      const jobs = await sql`select payload from delivery_jobs where company_id=${company} and kind='invitation'`;
+      const link = jobs.map(({ payload }) => unseal(payload)).find((mail) => mail.invitationId === id).actionUrl;
+      return new URL(link).searchParams.get('token');
+    };
+    const accept = (token) => acceptRoute(request('/api/auth/invitations/accept', { token, name: 'Imported Admin', password }));
+    assert.equal((await accept(await mailFor(expired.id))).status, 400);
+    const resetJobs = () => sql`select id, payload from delivery_jobs where company_id=${company} and kind='password_reset' order by id`;
+    const grants = () => sql`select id from recovery_tokens where user_id=${employee.id}`;
+    const beforeJobs = await resetJobs();
+    const recover = () => recoveryRoute(request('/api/auth/recovery/request', { email }));
+    const publicResponse = await recover();
+    assert.equal(publicResponse.status, 200);
+    assert.deepEqual(await publicResponse.json(), { ok: true });
+    assert.deepEqual(await grants(), []);
+    assert.deepEqual(await resetJobs(), beforeJobs);
+    const previousSession = await createSession(employee.id);
+    assert.equal(await getSession(previousSession, company), null);
+
+    const legacyGrant = async () => {
+      const token = randomUUID();
+      const [grant] = await sql`insert into recovery_tokens(user_id,token_hash,expires_at,password_changed_at)
+        select id,${tokenDigest(token)},now()+interval '1 hour',password_changed_at from users where id=${employee.id} returning id`;
+      return { ...grant, token };
+    };
+    const reset = (token) => resetRoute(request('/api/auth/recovery/reset', { token, password: nextPassword }));
+    const ordinary = await legacyGrant();
+    assert.equal((await reset(ordinary.token)).status, 400);
+
+    const recoverySecret = 'isolated-relay-break-glass-test-secret';
+    process.env.RELAY_RECOVERY_SECRET = recoverySecret;
+    await sql`update companies set owner_email=${email} where id=${company}`;
+    const requested = await breakGlassRoute(new Request(new URL('/api/auth/recovery/break-glass', process.env.RELAY_PUBLIC_URL), {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${recoverySecret}` },
+      body: JSON.stringify({ companyId: company }),
+    }));
+    assert.equal(requested.status, 404);
+    assert.deepEqual(await grants(), [{ id: ordinary.id }]);
+    assert.deepEqual(await resetJobs(), beforeJobs);
+    const emergency = await legacyGrant();
+    await sql`insert into people_audit(company_id,actor_user_id,target_user_id,action,details)
+      values(${company},${employee.id},${employee.id},'recovery.break_glass_requested',${sql.json({ recoveryTokenId: emergency.id })})`;
+    assert.equal((await reset(emergency.token)).status, 400);
+    await sql`update companies set owner_email=${ownerEmail} where id=${company}`;
+
+    const [credentials] = await sql`select password_hash, password_changed_at, managed_identity from users where id=${employee.id}`;
+    assert.equal(credentials.password_hash, employee.password_hash);
+    assert.deepEqual(credentials.password_changed_at, employee.password_changed_at);
+    assert.equal(credentials.managed_identity, null);
+    assert.deepEqual(await membership(), pending);
+    assert.equal((await signInRoute(request('/api/auth/sign-in', { email, password: nextPassword }))).status, 401);
+    await assert.rejects(native.getUserByEmail(email), { code: 'auth/user-not-found' });
+
+    const current = await sendInvitation(company, owner.user.id, 'admin', email, 'admin');
+    const accepted = await accept(await mailFor(current.id));
+    assert.equal(accepted.status, 200);
+    const session = accepted.headers.get('set-cookie')?.match(/^relay_session=([^;]+)/)?.[1];
+    assert.ok(session);
+    assert.equal((await getSession(decodeURIComponent(session), company)).publicUser.id, employee.id);
+    assert.deepEqual(await membership(), { ...pending, active: true, awaiting_invitation: false });
+    assert.equal(await getSession(previousSession, company), null);
+    assert.equal((await reset(ordinary.token)).status, 400);
+    assert.equal((await reset(emergency.token)).status, 400);
+    assert.equal((await signIn(email, password)).user.id, employee.id);
+
+    assert.equal((await recover()).status, 200);
+    const newJob = (await resetJobs()).find((job) => !beforeJobs.some(({ id }) => id === job.id));
+    assert.ok(newJob);
+    assert.equal((await reset(new URL(unseal(newJob.payload).actionUrl).searchParams.get('token'))).status, 200);
+    assert.equal((await signIn(email, nextPassword)).user.role, 'admin');
+  });
 
   // Relay's existing owner mailbox, audit and reactivation semantics still apply.
   assert.equal(await requestBreakGlassRecovery(owner.company.id), true);

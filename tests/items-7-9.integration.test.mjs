@@ -103,7 +103,12 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
     (company_id, ticket_id, kind, event_key, payload, status, attempts, managed_request, next_at)
     values (${companyId}, ${ticket.id}, 'ticket_reply', 'restore-mail-history', ${seal(payload)}, 'retry', 1, ${request}, now() - interval '1 minute') returning id`;
   await sql`insert into delivery_attempts(job_id, status, detail) values (${retry.id}, 'retry', 'Fixture attempt')`;
+  const pendingImport = await addUser('technician');
+  await sql`update memberships set active=false, awaiting_invitation=true where company_id=${companyId} and user_id=${pendingImport.id}`;
+  await sql`insert into people_audit(company_id,actor_user_id,target_user_id,action,details)
+    values (${companyId},${userId},${pendingImport.id},'person.awaiting_invitation','{}')`;
   const backup=await backupCompany(companyId,userId,'admin');
+  assert.equal(backup.manifest.tables.memberships.find((row) => row.user_id === pendingImport.id).awaiting_invitation, true);
   const backupJson=JSON.stringify(backup);
   assert.doesNotMatch(backupJson,/password_hash|token_hash/);
   const tampered=structuredClone(backup);tampered.manifest.createdAt='2000-01-01T00:00:00.000Z';
@@ -120,7 +125,15 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   foreignReference.checksum=signBackupManifest(foreignReference.manifest);
   await assert.rejects(()=>restoreCompany(foreignReference,companyId,userId,'admin'),/foreign UUID reference/);
   const [{ password_hash: previousPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
-  const restored=await restoreCompany(backup,companyId,userId,'admin');
+  const legacyBackup = structuredClone(backup);
+  for (const row of legacyBackup.manifest.tables.memberships) {
+    delete row.awaiting_invitation;
+    if (row.user_id === pendingImport.id) row.active = true;
+  }
+  legacyBackup.checksum = signBackupManifest(legacyBackup.manifest);
+  const restored=await restoreCompany(legacyBackup,companyId,userId,'admin');
+  assert.deepEqual((await sql`select active, awaiting_invitation from memberships where company_id=${restored.company} and user_id=${pendingImport.id}`)[0],
+    { active: false, awaiting_invitation: true });
   let providerCalls = 0;
   const counts = await runJobs(async () => {
     providerCalls++;

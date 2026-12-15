@@ -37,7 +37,7 @@ export async function listPeople(companyId: string) {
     getDb().select().from(sites).where(eq(sites.companyId, companyId)),
     getDb().select().from(groups).where(eq(groups.companyId, companyId)),
   ]);
-  return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
+  return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, awaitingInvitation: membership.awaitingInvitation, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
 }
 
 export async function listActiveDirectory(companyId: string) {
@@ -66,7 +66,7 @@ export async function createPerson(companyId: string, actorUserId: string, actor
   });
 }
 
-export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null; managerId?: string | null; reassignTo?: string }) {
+export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null; managerId?: string | null; reassignTo?: string; reassignPending?: boolean }) {
   return getDb().transaction(async (tx) => {
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
@@ -75,7 +75,9 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     if (!user || !membership) throw new NotFoundError('Person not found');
     const row = { user, membership };
     if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
-    const removingAdmin = row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
+    if (membership.awaitingInvitation && input.active === true) throw new Error('This person must accept their invitation to activate their membership');
+    if (input.reassignPending && !membership.awaitingInvitation) throw new Error('This person is no longer awaiting invitation acceptance');
+    const removingAdmin = membership.active && row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
     if (removingAdmin) {
       // Lock every admin membership first so two concurrent demotions cannot both see "another admin remains".
       const admins = await tx.select({ userId: memberships.userId, userActive: users.active }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true))).orderBy(asc(memberships.userId)).for('update', { of: memberships });
@@ -87,7 +89,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     }
     const now = new Date();
     let deactivateAccount = false;
-    if (input.active === false) {
+    if (input.active === false || input.reassignPending) {
       const replacementId = input.reassignTo ?? actorUserId;
       const [replacement] = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, replacementId), eq(memberships.active, true), eq(users.active, true)));
       if (!replacement || replacementId === targetUserId || !['admin', 'it_manager', 'technician'].includes(replacement.member.role)) throw new Error('Choose another active staff member for reassignment');
@@ -107,8 +109,10 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
       for (const request of requests) {
         await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, targetUserId);
       }
-      const [otherActiveMembership] = await tx.select({ userId: memberships.userId }).from(memberships).where(and(eq(memberships.userId, targetUserId), ne(memberships.companyId, companyId), eq(memberships.active, true))).limit(1);
-      deactivateAccount = !otherActiveMembership;
+      if (input.active === false) {
+        const [otherActiveMembership] = await tx.select({ userId: memberships.userId }).from(memberships).where(and(eq(memberships.userId, targetUserId), ne(memberships.companyId, companyId), eq(memberships.active, true))).limit(1);
+        deactivateAccount = !otherActiveMembership;
+      }
     }
     const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === true ? { active: true } : {}), ...(input.active === false && deactivateAccount ? { active: false } : {}) };
     if (Object.keys(userChanges).length) await tx.update(users).set(userChanges).where(eq(users.id, targetUserId));
