@@ -52,6 +52,10 @@ const backupUserScope = `id IN (
     ON audit.change_id=change_record.id AND audit.company_id=change_record.company_id AND audit.actor_user_id=change_record.requester_id
     WHERE change_record.company_id=$1 AND audit.action='change.created'
   UNION ALL
+  SELECT audit.actor_user_id FROM problem_audit audit
+    JOIN problems problem ON problem.id=audit.problem_id AND problem.company_id=audit.company_id
+    WHERE problem.company_id=$1 AND audit.action='problem.created'
+  UNION ALL
   SELECT history.to_custodian_id FROM asset_history history
     JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id
     WHERE history.company_id=$1 AND history.action IN ('assign', 'transfer', 'import', 'deactivation_transfer')

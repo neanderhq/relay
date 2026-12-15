@@ -8,10 +8,11 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
+import { createProblem } from '../lib/problems/service.ts';
 import { backupCompany, restoreCompany } from '../lib/recovery/service.ts';
 import { addAttachment, addMessage, createTicket } from '../lib/tickets/service.ts';
 
-test('routing migration and backups retain only company targets and preserve audited authors and uploaders', async () => {
+test('routing migration and backups retain company targets and preserve audited history from former staff', async () => {
   const database = new URL(process.env.DATABASE_URL);
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname));
   assert.equal(database.search, '');
@@ -55,15 +56,20 @@ test('routing migration and backups retain only company targets and preserve aud
     });
     await addMessage(source.id, replier.id, 'technician', ticket.id, 'Public reply', 'public');
     await addMessage(source.id, noteAuthor.id, 'technician', ticket.id, 'Private note', 'private');
-    const { rows: [uploader] } = await pool.query(`INSERT INTO users (name, email, password_hash)
-      VALUES ('Former uploader','uploader@example.test','unused') RETURNING id, email`);
-    await pool.query("INSERT INTO memberships (user_id, company_id, role) VALUES ($1,$2,'technician')", [uploader.id, source.id]);
+    const { rows: [uploader, problemCreator] } = await pool.query(`INSERT INTO users (name, email, password_hash)
+      VALUES ('Former uploader','uploader@example.test','unused'), ('Former problem creator','creator@example.test','unused')
+      RETURNING id, email`);
+    await pool.query("INSERT INTO memberships (user_id, company_id, role) VALUES ($1,$3,'technician'), ($2,$3,'technician')",
+      [uploader.id, problemCreator.id, source.id]);
     const content = Buffer.from('Fictional attachment content');
     const attachment = await addAttachment(source.id, uploader.id, 'technician', ticket.id, {
       filename: 'fixture.txt', contentType: 'text/plain', bytes: content, visibility: 'public',
     });
-    await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id IN ($2,$3,$4)',
-      [source.id, replier.id, noteAuthor.id, uploader.id]);
+    const problem = await createProblem(source.id, problemCreator.id, 'technician', {
+      number: 'PRB-1', title: 'Recurring service interruption', description: 'Fictional problem history',
+    });
+    await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id IN ($2,$3,$4,$5)',
+      [source.id, replier.id, noteAuthor.id, uploader.id, problemCreator.id]);
 
     await pool.query(`INSERT INTO routing_rules (company_id, name, target_assignee_id, target_group_id) VALUES
       ($1,'Foreign targets',$2,$3), ($1,'Inactive membership',$4,$7), ($1,'Inactive account',$5,NULL),
@@ -94,7 +100,7 @@ test('routing migration and backups retain only company targets and preserve aud
     }
 
     const backup = await backupCompany(source.id, manager.id, 'admin');
-    for (const user of [replier, noteAuthor, uploader]) {
+    for (const user of [replier, noteAuthor, uploader, problemCreator]) {
       const profile = backup.manifest.tables.users.find(({ id }) => id === user.id);
       assert.equal(profile?.email, user.email);
       assert.equal(Object.hasOwn(profile, 'password_hash'), false);
@@ -124,6 +130,13 @@ test('routing migration and backups retain only company targets and preserve aud
       sha256: createHash('sha256').update(content).digest('hex'),
       bytes: content.length,
     }]);
+    const { rows: [restoredProblemAudit] } = await pool.query(`
+      SELECT audit.problem_id, audit.actor_user_id FROM problem_audit audit
+      JOIN problems problem ON problem.id=audit.problem_id AND problem.company_id=audit.company_id
+      WHERE problem.company_id=$1 AND problem.number=$2 AND audit.action='problem.created'`,
+      [restored.company, problem.number]);
+    assert.notEqual(restoredProblemAudit.problem_id, problem.id);
+    assert.equal(restoredProblemAudit.actor_user_id, problemCreator.id);
     assert.equal(restored.counts.routing_rules, rules.length);
     await pool.query('DELETE FROM memberships WHERE user_id=$1 AND company_id=$2', [manager.id, source.id]);
     await pool.query('DELETE FROM groups WHERE id=$1', [queue.id]);
