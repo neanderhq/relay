@@ -22,7 +22,12 @@ export async function getSession(token: string | undefined, companyId?: string) 
   if (!token) return null;
   const rows = await getDb().select({ session: sessions, user: users, membership: memberships })
     .from(sessions).innerJoin(users, eq(users.id, sessions.userId)).innerJoin(memberships, eq(memberships.userId, users.id))
-    .where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()), eq(users.active, true), eq(memberships.active, true), companyId ? eq(memberships.companyId, companyId) : undefined));
+    .innerJoin(companies, eq(companies.id, memberships.companyId))
+    .where(and(
+      eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()),
+      eq(users.active, true), eq(memberships.active, true), eq(companies.active, true),
+      companyId ? eq(memberships.companyId, companyId) : undefined,
+    ));
   const row = rows[0];
   if (!row || row.user.passwordChangedAt > row.session.createdAt || !await linkedSessionIsCurrent(row.user, row.session.createdAt)) return null;
   return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
@@ -44,8 +49,11 @@ export async function signIn(email: string, password: string) {
     if (identity) await lockIdentity(tx, address);
     const [user] = await tx.select().from(users).where(eq(users.email, address)).for('update');
     if (!user?.active) return null;
-    const [membership] = await tx.select().from(memberships).where(and(eq(memberships.userId, user.id), eq(memberships.active, true)));
-    if (!membership) return null;
+    const [row] = await tx.select({ membership: memberships })
+      .from(memberships).innerJoin(companies, eq(companies.id, memberships.companyId))
+      .where(and(eq(memberships.userId, user.id), eq(memberships.active, true), eq(companies.active, true)));
+    if (!row) return null;
+    const { membership } = row;
     const credentials = await authenticatePassword(identity, user, password);
     if (!credentials) return null;
     if (credentials.managedIdentity !== user.managedIdentity) await tx.update(users).set(credentials).where(eq(users.id, user.id));
