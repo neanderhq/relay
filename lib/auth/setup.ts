@@ -5,10 +5,11 @@ import { companies, memberships, sessions, users, slaPolicies } from '../../db/s
 import { defaultTargets, defaultWorkingHours } from '../sla/service.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
 import { initializePassword, lockIdentity } from './managed-identity.ts';
-import { setPublisherPassword } from './publisher.ts';
+import { PublisherSetupError, setPublisherPassword, verifyPublisherClaim } from './publisher.ts';
 
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 export class SetupInputError extends Error {}
+let claimInProgress = false;
 const realCompany = sql`NOT EXISTS (
   SELECT 1 FROM people_audit a WHERE a.company_id=${companies.id} AND a.action='template.initialized'
     AND a.details @> '{"fictional":true,"template":"relay"}'::jsonb
@@ -30,24 +31,34 @@ export async function createFirstCompany(input: { companyName: string; timezone:
   try { new Intl.DateTimeFormat('en', { timeZone: input.timezone }).format(); }
   catch { throw new SetupInputError('Choose a valid timezone'); }
 
-  return getDb().transaction(async (tx) => {
-    // Serialize first-run attempts so two app instances cannot both claim an empty database.
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(731904221)`);
-    if ((await tx.select({ id: companies.id }).from(companies).where(realCompany).limit(1)).length) return null;
-    await lockIdentity(tx, email);
-    const verified = await setPublisherPassword(email, input.password, input.code);
-    const credentials = await initializePassword(verified.identity, { email, name: adminName, managedIdentity: verified.managedIdentity }, input.password);
-    const [company] = await tx.insert(companies).values({
-      name: companyName,
-      slug: `${companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'relay'}-${randomUUID().slice(0, 8)}`,
-      timezone: input.timezone,
-      ownerEmail: email,
-    }).returning();
-    await tx.insert(slaPolicies).values({ companyId: company.id, name: 'Business hours', timezone: input.timezone, targets: defaultTargets, workingHours: defaultWorkingHours, allowedPauseStatuses: ['pending'] });
-    const [user] = await tx.insert(users).values({ email, name: adminName, ...credentials }).returning();
-    await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
-    const token = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) });
-    return { company, user, token };
-  });
+  if (claimInProgress) throw new PublisherSetupError(409, 'Another setup request is in progress. Try again shortly.');
+  claimInProgress = true;
+  try {
+    if (!(await setupIsOpen())) return null;
+    const verified = await verifyPublisherClaim(email, input.code);
+
+    return await getDb().transaction(async (tx) => {
+      // Serialize provisioning across app instances without waiting for a competing claim.
+      const { rows: [lock] } = await tx.execute<{ acquired: boolean }>(sql`SELECT pg_try_advisory_xact_lock(731904221) AS acquired`);
+      if (!lock?.acquired) throw new PublisherSetupError(409, 'Another setup request is finishing. If setup stays open, request a new sign-in link.');
+      if ((await tx.select({ id: companies.id }).from(companies).where(realCompany).limit(1)).length) return null;
+      await lockIdentity(tx, email);
+      await setPublisherPassword(verified, input.password);
+      const credentials = await initializePassword(verified.identity, { email, name: adminName, managedIdentity: verified.managedIdentity }, input.password);
+      const [company] = await tx.insert(companies).values({
+        name: companyName,
+        slug: `${companyName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'relay'}-${randomUUID().slice(0, 8)}`,
+        timezone: input.timezone,
+        ownerEmail: email,
+      }).returning();
+      await tx.insert(slaPolicies).values({ companyId: company.id, name: 'Business hours', timezone: input.timezone, targets: defaultTargets, workingHours: defaultWorkingHours, allowedPauseStatuses: ['pending'] });
+      const [user] = await tx.insert(users).values({ email, name: adminName, ...credentials }).returning();
+      await tx.insert(memberships).values({ userId: user.id, companyId: company.id, role: 'admin', active: true });
+      const token = newOpaqueToken();
+      await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) });
+      return { company, user, token };
+    });
+  } finally {
+    claimInProgress = false;
+  }
 }

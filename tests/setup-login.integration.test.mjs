@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { after, test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import postgres from 'postgres';
 import { chromium } from '@playwright/test';
 import { requireDatabaseUrl } from './integration-support.mjs';
@@ -34,6 +35,8 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   const { GET: setupStatus } = await import('../app/api/setup/status/route.ts');
   const { POST: setup } = await import('../app/api/setup/route.ts');
+  const { GET: getMe } = await import('../app/api/me/route.ts');
+  const { getSql } = await import('../db/client.ts');
 
   assert.deepEqual(await (await setupStatus()).json(), { setupOpen: true });
   const endpoint = process.env.RELAY_IDENTITY_TEST_EMULATOR_HOST;
@@ -42,7 +45,14 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const firebase = initializeApp({ projectId: project }, 'relay-first-company');
   const manager = getAuth(firebase).tenantManager();
   const { tenantId } = await manager.createTenant({ displayName:'Relay setup fixture', emailSignInConfig:{ enabled:true, passwordRequired:false } });
-  const publisher = await publisherFixture(publisherEmail);
+  const publisherReached = Promise.withResolvers();
+  const resumePublisher = Promise.withResolvers();
+  let pausePublisher = false;
+  const publisher = await publisherFixture(publisherEmail, () => {
+    if (!pausePublisher) return;
+    publisherReached.resolve();
+    return resumePublisher.promise;
+  });
   t.after(async()=>{ publisher.close(); await manager.deleteTenant(tenantId); await deleteApp(firebase); });
   Object.assign(process.env, { NEANDER_AUTH_PROJECT_ID: project, NEANDER_AUTH_TENANT_ID: tenantId,
     NEANDER_AUTH_API_KEY:'relay-fixture-key',NEANDER_AUTH_PROVIDERS:'password',RELAY_PUBLIC_URL:origin });
@@ -83,7 +93,33 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const payload = { code, companyName:'First Run Relay', timezone:'Europe/Rome', adminName:'Relay Admin', email:publisherEmail, password:'secure first run password 12' };
   assert.equal((await submit({...payload,code:'expired'})).status,401);
   assert.equal((await submit({...payload,email:'not-the-publisher@example.test'})).status,403);
-  const claims=await Promise.all([submit(payload),submit(payload)]);
+  const pool = getSql();
+  const checkWhilePublisherPaused = async () => {
+    try {
+      return await Promise.race([
+        (async () => {
+          await publisherReached.promise;
+          assert.equal(pool.totalCount - pool.idleCount, 0, 'publisher lookup must release the shared connection');
+          const [competing, me] = await Promise.all([
+            submit({ ...payload, password: 'different fixture password 34' }),
+            getMe(new Request(`${origin}/api/me`, { headers: { cookie: 'relay_session=unused-fixture-session' } })),
+          ]);
+          assert.equal(me.status, 401, 'session lookup should finish while publisher verification is paused');
+          assert.equal(pool.totalCount - pool.idleCount, 0, 'competing claim must leave the pool idle');
+          assert.equal(pool.waitingCount, 0);
+          return competing;
+        })(),
+        wait(5000, undefined, { ref: false }).then(() => assert.fail('Checks must complete before the publisher resumes')),
+      ]);
+    } finally {
+      pausePublisher = false;
+      resumePublisher.resolve();
+    }
+  };
+  pausePublisher = true;
+  const winningClaim = submit(payload);
+  const claims = await Promise.all([winningClaim, checkWhilePublisherPaused()])
+    .finally(() => Promise.allSettled([winningClaim]));
   assert.deepEqual(claims.map(response=>response.status).sort(),[200,409]);
   const created=claims.find(response=>response.status===200);
   const setupCookie = created.headers.get('set-cookie');
