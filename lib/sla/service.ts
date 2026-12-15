@@ -1,17 +1,16 @@
 import { and, asc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { assets, memberships, routingRules, services, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
+import { assets, groups, memberships, routingRules, services, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
-import { ForbiddenError, NotFoundError } from '../validation.ts';
+import { ForbiddenError, NotFoundError, ValidationError } from '../validation.ts';
 import type { TicketPriority, TicketStatus } from '../tickets/service.ts';
 import { queueMail } from '../jobs/queue.ts';
-import { assertCanWork, ticketAccess, visibleTicket } from '../tickets/access.ts';
+import { assertCanWork, staffRoles, ticketAccess, visibleTicket } from '../tickets/access.ts';
 
 export type TimeWindow = { start: string; end: string };
 export type WorkingHours = Record<string, TimeWindow[]>;
 export type SlaTargets = Record<TicketPriority, { firstResponseSeconds: number; resolutionSeconds: number }>;
 export const defaultWorkingHours: WorkingHours = { '0': [], '1': [{ start: '09:00', end: '17:00' }], '2': [{ start: '09:00', end: '17:00' }], '3': [{ start: '09:00', end: '17:00' }], '4': [{ start: '09:00', end: '17:00' }], '5': [{ start: '09:00', end: '17:00' }], '6': [] };
-const staffRoles: Role[] = ['admin', 'it_manager', 'technician'];
 const stoppedStatuses: TicketStatus[] = ['resolved', 'closed', 'cancelled'];
 export const defaultTargets: SlaTargets = { p1: { firstResponseSeconds: 15 * 60, resolutionSeconds: 4 * 3600 }, p2: { firstResponseSeconds: 60 * 60, resolutionSeconds: 8 * 3600 }, p3: { firstResponseSeconds: 4 * 3600, resolutionSeconds: 2 * 86400 }, p4: { firstResponseSeconds: 8 * 3600, resolutionSeconds: 5 * 86400 } };
 
@@ -185,10 +184,35 @@ export async function listHolidays(companyId: string, actorRole: Role, policyId:
 export async function listSlaQueue(companyId: string, userId: string, role: Role) { return getDb().select({ ticket: { id: tickets.id, subject: tickets.subject, status: tickets.status, priority: tickets.priority, assigneeId: tickets.assigneeId }, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(ticketAccess(companyId, userId, role)).orderBy(asc(ticketSlaSnapshots.resolutionBreached), asc(tickets.createdAt)); }
 
 export async function listRoutingRules(companyId: string, actorRole: Role) { if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may view routing rules'); return getDb().select().from(routingRules).where(eq(routingRules.companyId, companyId)).orderBy(asc(routingRules.sortOrder)); }
+
+function assignableStaff(companyId: string) {
+  return and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, staffRoles));
+}
+
+export async function createRoutingRule(companyId: string, input: Pick<typeof routingRules.$inferInsert, 'name' | 'priority' | 'targetGroupId' | 'targetAssigneeId' | 'sortOrder'>) {
+  return getDb().transaction(async (tx) => {
+    if (input.targetAssigneeId) {
+      const [assignee] = await tx.select({ id: users.id }).from(users)
+        .innerJoin(memberships, eq(memberships.userId, users.id))
+        .where(and(assignableStaff(companyId), eq(users.id, input.targetAssigneeId)))
+        .for('share');
+      if (!assignee) throw new ValidationError('Routing assignee must be active IT staff in this company');
+    }
+    if (input.targetGroupId) {
+      const [group] = await tx.select({ id: groups.id }).from(groups)
+        .where(and(eq(groups.companyId, companyId), eq(groups.id, input.targetGroupId)))
+        .for('share');
+      if (!group) throw new ValidationError('Routing group must belong to this company');
+    }
+    const [rule] = await tx.insert(routingRules).values({ ...input, companyId }).returning();
+    return rule;
+  });
+}
+
 export async function routeTicket(tx: DatabaseExecutor, companyId: string, ticket: Pick<typeof tickets.$inferSelect, 'priority' | 'assigneeId' | 'groupId'>) {
   const rules = await tx.select().from(routingRules).where(and(eq(routingRules.companyId, companyId), eq(routingRules.active, true))).orderBy(asc(routingRules.sortOrder));
   const rule = rules.find((r) => !r.priority || r.priority === ticket.priority); if (!rule) return ticket.assigneeId;
-  const assignable = and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, staffRoles));
+  const assignable = assignableStaff(companyId);
   if (rule.targetAssigneeId) { const member = (await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.userId, rule.targetAssigneeId))))[0]; if (member) { try { await assertCanWork(tx, companyId, rule.targetAssigneeId, ticket.groupId); return rule.targetAssigneeId; } catch { /* Skip candidates outside the sensitive queue. */ } } }
   if (rule.targetGroupId) { const candidates = await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.groupId, rule.targetGroupId))).orderBy(asc(memberships.userId)); for (const { membership } of candidates) { try { await assertCanWork(tx, companyId, membership.userId, ticket.groupId); return membership.userId; } catch { /* Skip candidates outside the sensitive queue. */ } } }
   return ticket.assigneeId;

@@ -5,6 +5,7 @@ import { getDb, getSql } from '../../db/client.ts';
 import { archivedTickets, attachmentBlobs, backupManifests, tickets } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
 import type { Role } from '../auth/authorization.ts';
+import { staffRoles } from '../tickets/access.ts';
 import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 const staff = ['admin','it_manager'];
 export function assertRecoveryRole(role: Role) { if (!staff.includes(role)) throw new ForbiddenError('Only administrators or IT managers may perform recovery actions'); }
@@ -19,8 +20,22 @@ export async function saveAttachmentBytes(attachmentId:string, content:Buffer) {
 export async function createBackupManifest(companyId:string|null, kind:'database'|'attachments'|'configuration', records:unknown[]) { const manifest={version:1,kind,companyId,recordCount:records.length,records}; const [row]=await getDb().insert(backupManifests).values({companyId,kind,manifest,checksum:checksum(manifest)}).returning(); return row; }
 export function verifyBackupManifest(manifest:Record<string,unknown>, expected:string) { return manifest.version===1 && typeof manifest.recordCount==='number' && verifyChecksum(manifest,expected); }
 
+// These records establish company association when an old membership has been removed.
+// Other references, including routing targets, do not establish association.
+const backupUserScope = `id IN (
+  SELECT user_id FROM memberships WHERE company_id=$1
+  UNION ALL
+  SELECT target_user_id FROM people_audit WHERE company_id=$1 AND action IN ('person.created', 'person.updated')
+  UNION ALL
+  SELECT actor_user_id FROM people_audit WHERE company_id=$1 AND action='recovery.restored'
+  UNION ALL
+  SELECT custodian.user_id FROM asset_history history
+  JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id
+  CROSS JOIN LATERAL (VALUES (history.from_custodian_id), (history.to_custodian_id)) AS custodian(user_id)
+  WHERE history.company_id=$1
+)`;
 const scopes: Record<string,string> = {
-  companies:'id=$1', users:'id IN (SELECT user_id FROM memberships WHERE company_id=$1)', memberships:'company_id=$1', invitations:'company_id=$1',
+  companies:'id=$1', users:backupUserScope, memberships:'company_id=$1', invitations:'company_id=$1',
   departments:'company_id=$1', sites:'company_id=$1', groups:'company_id=$1', people_audit:'company_id=$1',
   tickets:'company_id=$1', ticket_messages:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_tasks:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_links:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1) OR linked_ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_attachments:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_audit:'company_id=$1',
   catalog_forms:'company_id=$1', catalog_requests:'company_id=$1', catalog_approvals:'company_id=$1', catalog_tasks:'request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)', catalog_audit:'company_id=$1',
@@ -47,16 +62,34 @@ async function withTransaction<T>(callback: (tx: RawTransaction) => Promise<T>):
   }
 }
 async function foreignKeyColumns(tx: RawTransaction) {
-  return await tx.unsafe(`SELECT source.relname AS table_name, source_col.attname AS column_name, target.relname AS referenced_table
+  return await tx.unsafe(`SELECT source.relname AS table_name, source_col.attname AS column_name
     FROM pg_constraint fk JOIN pg_class source ON source.oid=fk.conrelid
     JOIN pg_namespace ns ON ns.oid=source.relnamespace
-    JOIN pg_class target ON target.oid=fk.confrelid
     JOIN unnest(fk.conkey) WITH ORDINALITY AS key(attnum, position) ON true
     JOIN pg_attribute source_col ON source_col.attrelid=source.oid AND source_col.attnum=key.attnum
-    WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string;referenced_table:string}>;
+    WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string}>;
 }
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
+
+function scopedRoutingRules(tables: RecoveryManifest['tables'], companyId: unknown) {
+  const activeUsers = new Set(tables.users.filter((row) => row.active === true).map((row) => row.id));
+  const assignees = new Set(tables.memberships.filter((row) => row.company_id === companyId && row.active === true
+    && staffRoles.some((role) => role === row.role) && activeUsers.has(row.user_id)).map((row) => row.user_id));
+  const groups = new Set(tables.groups.filter((row) => row.company_id === companyId).map((row) => row.id));
+  return tables.routing_rules.map((rule) => {
+    const invalidAssignee = rule.target_assignee_id != null && !assignees.has(rule.target_assignee_id);
+    const invalidGroup = rule.target_group_id != null && !groups.has(rule.target_group_id);
+    if (!invalidAssignee && !invalidGroup) return rule;
+    return {
+      ...rule,
+      target_assignee_id: invalidAssignee ? null : rule.target_assignee_id,
+      target_group_id: invalidGroup ? null : rule.target_group_id,
+      active: false,
+    };
+  });
+}
+
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
   if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
   return withTransaction(async (tx) => {
@@ -70,14 +103,7 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
         return r.row;
       });
     }
-    const foreignKeys=await foreignKeyColumns(tx);
-    const referencedUsers=new Set<string>();
-    for(const fk of foreignKeys.filter((item)=>item.referenced_table==='users')) for(const row of tables[fk.table_name]??[]) if(typeof row[fk.column_name]==='string') referencedUsers.add(row[fk.column_name] as string);
-    const memberUsers=new Set((tables.memberships??[]).map((row)=>row.user_id).filter((id):id is string=>typeof id==='string'));
-    for(const id of referencedUsers) if(!memberUsers.has(id)) {
-      const [user]=await tx.unsafe('SELECT to_jsonb(u) AS row FROM users u WHERE u.id=$1',[id]) as Array<{row:BackupRow}>;
-      if(user) { const safe={...user.row};delete safe.password_hash;delete safe.managed_identity;tables.users.push(safe); }
-    }
+    tables.routing_rules = scopedRoutingRules(tables, tables.companies[0]?.id);
     const files=await tx.unsafe(`SELECT a.id,a.filename,b.content,b.sha256,octet_length(decode(b.content,'base64')) AS bytes FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1 ORDER BY a.id`,[companyId]) as Array<{id:string;filename:string;content:string;sha256:string;bytes:number}>;
     for(const file of files) if(createHash('sha256').update(Buffer.from(file.content,'base64')).digest('hex')!==file.sha256) throw new Error('Attachment integrity mismatch before backup');
     const manifest:RecoveryManifest={version:1,sourceCompanyId:companyId,createdAt:new Date().toISOString(),tables,files:files.map((f)=>({id:f.id,filename:f.filename,sha256:f.sha256,bytes:Number(f.bytes),content:f.content}))};
@@ -93,21 +119,27 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
   if(!manifest||manifest.version!==1||!manifest.tables||!verifyBackupSignature(manifest,backup.checksum)) throw new Error('Backup signature is invalid');
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(manifest.sourceCompanyId)||manifest.sourceCompanyId!==sourceCompanyId) throw new Error('Backup belongs to a different company');
   if(!manifest.tables.companies?.some((row)=>row.id===manifest.sourceCompanyId)) throw new Error('Backup source company is missing');
+  for (const [table, rows] of Object.entries(manifest.tables)) {
+    if (!Object.hasOwn(scopes, table)) throw new Error(`Unsupported backup table ${table}`);
+    if (!Array.isArray(rows)) throw new Error(`Invalid backup rows for ${table}`);
+  }
+  const tables = { ...manifest.tables };
+  if (tables.routing_rules && tables.memberships && tables.groups && tables.users) {
+    tables.routing_rules = scopedRoutingRules(tables, sourceCompanyId);
+  }
   for(const file of manifest.files??[]){const bytes=Buffer.from(file.content,'base64');if(bytes.length!==file.bytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256)throw new Error('Attachment byte verification failed');}
   return withTransaction(async(tx)=>{
     const mapping=new Map<string,string>();
     const companyId=randomUUID();mapping.set(manifest.sourceCompanyId,companyId);
-    for(const old of manifest.tables.users??[]){if(typeof old.email!=='string'||typeof old.id!=='string')throw new Error('Backup user identity is invalid');const existing=await tx.unsafe('SELECT id FROM users WHERE email=$1',[old.email]) as Array<{id:string}>;const id=existing[0]?.id??randomUUID();mapping.set(old.id,id);}
-    for(const table of ['companies',...tableOrder]) for(const row of manifest.tables[table]??[]) if(typeof row.id==='string'&&!mapping.has(row.id))mapping.set(row.id,randomUUID());
+    for(const old of tables.users??[]){if(typeof old.email!=='string'||typeof old.id!=='string')throw new Error('Backup user identity is invalid');const existing=await tx.unsafe('SELECT id FROM users WHERE email=$1',[old.email]) as Array<{id:string}>;const id=existing[0]?.id??randomUUID();mapping.set(old.id,id);}
+    for(const table of ['companies',...tableOrder]) for(const row of tables[table]??[]) if(typeof row.id==='string'&&!mapping.has(row.id))mapping.set(row.id,randomUUID());
     const uuidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     const foreignKeys=await foreignKeyColumns(tx);
-    for(const [table,rows] of Object.entries(manifest.tables)){
-      if(!scopes[table]&&table!=='companies')throw new Error(`Unsupported backup table ${table}`);
-      if(!Array.isArray(rows))throw new Error(`Invalid backup rows for ${table}`);
+    for(const [table,rows] of Object.entries(tables)){
       for(const row of rows) for(const fk of foreignKeys.filter((item)=>item.table_name===table)) { const value=row[fk.column_name]; if(value!==null&&value!==undefined&&(typeof value!=='string'||!uuidPattern.test(value)||!mapping.has(value))) throw new Error(`Backup contains an invalid or foreign UUID reference in ${table}.${fk.column_name}`); }
     }
     let restoredCompany:BackupRow|undefined;
-    for(const table of ['companies',...tableOrder]) for(const original of manifest.tables[table]??[]){
+    for(const table of ['companies',...tableOrder]) for(const original of tables[table]??[]){
       if(table==='users'&&typeof original.email==='string'){const found=await tx.unsafe('SELECT id FROM users WHERE email=$1',[original.email]);if(found.length)continue;}
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
       if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
@@ -124,7 +156,7 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
     for(const table of ['companies',...tableOrder]){
       const rows=table==='users' ? await tx.unsafe('SELECT count(*)::int AS count FROM users WHERE id=ANY($1::uuid[])',[[...mapping.values()]]) as Array<{count:number}> : await tx.unsafe(`SELECT count(*)::int AS count FROM "${table}" WHERE ${scopes[table]}`,[companyId]) as Array<{count:number}>;
       restoredCounts[table]=rows[0]?.count??0;
-      if(restoredCounts[table]!==manifest.tables[table]?.length)throw new Error(`Restore row count mismatch for ${table}`);
+      if(restoredCounts[table]!==tables[table]?.length)throw new Error(`Restore row count mismatch for ${table}`);
     }
     await tx.unsafe('INSERT INTO people_audit(company_id,actor_user_id,action,details) VALUES($1,$2,$3,$4)',[companyId,actorUserId,'recovery.restored',JSON.stringify({sourceCompanyId:manifest.sourceCompanyId,checksum:backup.checksum})]);
     const verified=await tx.unsafe(`SELECT a.id,b.content,b.sha256 FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1`,[companyId]) as Array<{id:string;content:string;sha256:string}>;

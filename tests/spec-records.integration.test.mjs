@@ -156,10 +156,28 @@ test('ticket, catalog, routing, asset, problem, change and knowledge requirement
 
   await t.test('managers create routing rules that assign matching new tickets', async () => {
     const target = await addUser('technician', companyId, 'Routing target');
+    const foreignStaff = await addUser('technician', otherCompanyId);
+    const inactiveMember = await addUser('technician');
+    const inactiveUser = await addUser('technician');
+    await sql`update memberships set active = false where company_id = ${companyId} and user_id = ${inactiveMember.id}`;
+    await sql`update users set active = false where id = ${inactiveUser.id}`;
+    const [foreignGroup] = await sql`insert into groups (company_id, name) values (${otherCompanyId}, 'Other service desk') returning id`;
+    const [localGroup] = await sql`insert into groups (company_id, name) values (${companyId}, 'Local service desk') returning id`;
     const denied = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, technicianSession, { method: 'POST', body: { name: 'Technician rule', priority: 'p2', targetAssigneeId: target.id } });
     assert.equal(denied.status, 403);
     assert.equal((await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { name: '' } })).status, 400);
-    const created = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { name: 'High priority to target', priority: 'p2', targetAssigneeId: target.id, sortOrder: 1 } });
+    for (const body of [
+      { targetAssigneeId: foreignStaff.id },
+      { targetAssigneeId: inactiveMember.id },
+      { targetAssigneeId: inactiveUser.id },
+      { targetAssigneeId: requesterId },
+      { targetGroupId: foreignGroup.id, targetAssigneeId: target.id },
+    ]) {
+      const rejected = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { ...body, name: 'Rejected rule' } });
+      assert.equal(rejected.status, 400);
+    }
+    assert.equal((await sql`select id from routing_rules where company_id = ${companyId} and name = 'Rejected rule'`).length, 0);
+    const created = await call(routingRoute, `/api/sla/routing?companyId=${companyId}`, managerSession, { method: 'POST', body: { name: 'High priority to target', priority: 'p2', targetAssigneeId: target.id, targetGroupId: localGroup.id, sortOrder: 1 } });
     assert.equal(created.status, 201);
     const listed = await call(listRoutingRoute, `/api/sla/routing?companyId=${companyId}`, technicianSession);
     assert.ok((await listed.json()).rules.some((rule) => rule.name === 'High priority to target'));
