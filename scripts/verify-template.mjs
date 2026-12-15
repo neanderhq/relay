@@ -64,7 +64,17 @@ async function main(){
   async function client(withOrigin=true){const context=await request.newContext({baseURL:origin,ignoreHTTPSErrors:true,extraHTTPHeaders:withOrigin?{origin}:{}});contexts.push(context);return context;}
   const hashes=(await db.query('SELECT id,password_hash FROM users WHERE id=ANY($1::uuid[]) ORDER BY id',[people.map(p=>p.id)])).rows;assert.equal(hashes.length,6);await seed();assert.deepEqual((await db.query('SELECT id,password_hash FROM users WHERE id=ANY($1::uuid[]) ORDER BY id',[people.map(p=>p.id)])).rows,hashes);
   const anonymous=await client(),withoutOrigin=await client(false);await json(await anonymous.get('/api/me'),401);
-  const signin={email:people[0].email,password};await json(await anonymous.post('/api/auth/sign-in',{headers:{origin:'https://sibling.apps.neander.ai'},data:signin}),403);await json(await withoutOrigin.post('/api/auth/sign-in',{data:signin}),403);
+  async function sessionRejected(response, status) {
+    await json(response, status);
+    assert.ok(!('set-cookie' in response.headers()), 'A rejected session request must not set a cookie');
+  }
+  const signin = { email: people[0].email, password };
+  await sessionRejected(await anonymous.post('/api/auth/sign-in', { headers: { origin: 'https://sibling.apps.neander.ai' }, data: signin }), 403);
+  await sessionRejected(await withoutOrigin.post('/api/auth/sign-in', { data: signin }), 403);
+  for (const path of ['/api/auth/sign-in', '/api/setup', '/api/auth/invitations/accept']) {
+    await sessionRejected(await anonymous.post(path, { headers: { 'content-type': 'text/plain' }, data: '{}' }), 415);
+  }
+  await json(await anonymous.get('/api/me'), 401);
   const clients=new Map();for(const p of people){const c=await client();await json(await c.post('/api/auth/sign-in',{data:{email:p.email,password}}));assert.equal((await json(await c.get('/api/me'))).user.role,p.role);clients.set(p.key,c);}
   const admin=clients.get('admin'),requester=clients.get('jordan'),manager=clients.get('manager'),approver=clients.get('approver');const query='?companyId='+companyId;
   assert.equal((await json(await admin.get('/api/tickets'+query))).total,6);assert.equal((await json(await requester.get('/api/tickets'+query))).total,3);
@@ -102,7 +112,7 @@ async function main(){
   assert.equal(secondTick.mail.accepted,1);
   assert.equal((await db.query('select provider_id from delivery_jobs where id=$1',[sendId])).rows[0].provider_id,'fixture-'+sendId);
   await json(await withoutOrigin.post('/api/auth/recovery/break-glass',{headers:{authorization:'Bearer '+process.env.RELAY_RECOVERY_SECRET},data:{companyId}}),202);
-  console.info('PASS: actual Relay image/PostgreSQL/TLS, five roles, tenant/private-note controls, sibling-Origin refusal, ordered approvals, signed inbox, receipt reconciliation, tick/recovery callbacks and edit/reseed/restart persistence.');
+  console.info('PASS: actual Relay image/PostgreSQL/TLS, five roles, tenant/private-note controls, session origin and JSON media-type checks, ordered approvals, signed inbox, receipt reconciliation, tick/recovery callbacks and edit/reseed/restart persistence.');
  }finally{await browser?.close();for(const c of contexts)await c.dispose();if(started)await exec('docker',['rm','--force',name],{timeout:30000});if(proxy)await new Promise(resolve=>proxy.close(resolve));if(mailApi)await new Promise(resolve=>mailApi.close(resolve));await db.end();await rm(directory,{recursive:true,force:true});}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
