@@ -26,7 +26,11 @@ export async function sendInvitation(companyId: string, actorUserId: string, act
   email = email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new Error('Invalid email');
   if (!canManageRole(actorRole, role)) throw new Error('Role is not permitted');
-  return getDb().transaction((tx) => inviteInTransaction(tx, companyId, actorUserId, email, role, `invitation:${randomUUID()}`));
+  return getDb().transaction(async (tx) => {
+    // Serialize issuance for an existing member with membership changes that invalidate grants.
+    await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).for('no key update');
+    return inviteInTransaction(tx, companyId, actorUserId, email, role, `invitation:${randomUUID()}`);
+  });
 }
 async function validateRows(tx: DatabaseExecutor, companyId: string, actorRole: Role, rows: ReturnType<typeof previewEmployeeCsv>) {
   const existing = await tx.select({ email: users.email }).from(users).where(inArray(users.email, rows.map((r) => r.values[0]).filter(Boolean)));
