@@ -20,8 +20,9 @@ export async function createBackupManifest(companyId:string|null, kind:'database
 export function verifyBackupManifest(manifest:Record<string,unknown>, expected:string) { return manifest.version===1 && typeof manifest.recordCount==='number' && verifyChecksum(manifest,expected); }
 
 const scopes: Record<string,string> = {
-  companies:'id=$1', users:'id IN (SELECT user_id FROM memberships WHERE company_id=$1)', memberships:'company_id=$1', invitations:'company_id=$1',
-  departments:'company_id=$1', sites:'company_id=$1', groups:'company_id=$1', people_audit:'company_id=$1',
+  companies:'id=$1', users:'id IN (SELECT user_id FROM memberships WHERE company_id=$1)',
+  departments:'company_id=$1', sites:'company_id=$1', groups:'company_id=$1',
+  memberships:'company_id=$1', invitations:'company_id=$1', people_audit:'company_id=$1',
   tickets:'company_id=$1', ticket_messages:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_tasks:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_links:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1) OR linked_ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_attachments:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_audit:'company_id=$1',
   catalog_forms:'company_id=$1', catalog_requests:'company_id=$1', catalog_approvals:'company_id=$1', catalog_tasks:'request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)', catalog_audit:'company_id=$1',
   sla_policies:'company_id=$1', sla_holidays:'company_id=$1', routing_rules:'company_id=$1', ticket_sla_snapshots:'company_id=$1', sla_events:'company_id=$1',
@@ -57,6 +58,19 @@ async function foreignKeyColumns(tx: RawTransaction) {
 }
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
+const membershipRoles: readonly Role[] = ['requester', 'approver', 'technician', 'it_manager', 'admin'];
+const membershipAssignments = ['department_id', 'site_id', 'group_id', 'manager_id'] as const;
+type SourceMembership = { user_id: string; role: Role } & Record<(typeof membershipAssignments)[number], string | null>;
+
+async function lockSourceMemberships(tx: RawTransaction, companyId: string, userIds: string[]) {
+  // People changes lock the account before updating its membership. Hold both until restore commits.
+  const accounts = await tx.unsafe('SELECT id FROM users WHERE id=ANY($1::uuid[]) AND active ORDER BY id FOR SHARE', [userIds]);
+  const grants = await tx.unsafe(`SELECT user_id, role, department_id, site_id, group_id, manager_id
+    FROM memberships WHERE company_id=$1 AND user_id=ANY($2::uuid[]) AND active ORDER BY user_id FOR SHARE`,
+  [companyId, accounts.map((account) => account.id)]) as SourceMembership[];
+  return new Map(grants.map((grant) => [grant.user_id, grant]));
+}
+
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
   if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
   return withTransaction(async (tx) => {
@@ -97,22 +111,50 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
   return withTransaction(async(tx)=>{
     const mapping=new Map<string,string>();
     const companyId=randomUUID();mapping.set(manifest.sourceCompanyId,companyId);
-    for(const old of manifest.tables.users??[]){if(typeof old.email!=='string'||typeof old.id!=='string')throw new Error('Backup user identity is invalid');const existing=await tx.unsafe('SELECT id FROM users WHERE email=$1',[old.email]) as Array<{id:string}>;const id=existing[0]?.id??randomUUID();mapping.set(old.id,id);}
-    for(const table of ['companies',...tableOrder]) for(const row of manifest.tables[table]??[]) if(typeof row.id==='string'&&!mapping.has(row.id))mapping.set(row.id,randomUUID());
     const uuidPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const existingUsers = new Map<string, string>();
+    for (const old of manifest.tables.users ?? []) {
+      if (typeof old.email !== 'string' || typeof old.id !== 'string' || !uuidPattern.test(old.id)) throw new Error('Backup user identity is invalid');
+      const [existing] = await tx.unsafe('SELECT id FROM users WHERE id=$1 OR email=$2 ORDER BY (id=$1) DESC LIMIT 1', [old.id, old.email]) as Array<{id:string}>;
+      if (existing) existingUsers.set(old.id, existing.id);
+      mapping.set(old.id, existing?.id ?? randomUUID());
+    }
+    for(const table of ['companies',...tableOrder]) for(const row of manifest.tables[table]??[]) if(typeof row.id==='string'&&!mapping.has(row.id))mapping.set(row.id,randomUUID());
     const foreignKeys=await foreignKeyColumns(tx);
     for(const [table,rows] of Object.entries(manifest.tables)){
       if(!scopes[table]&&table!=='companies')throw new Error(`Unsupported backup table ${table}`);
       if(!Array.isArray(rows))throw new Error(`Invalid backup rows for ${table}`);
       for(const row of rows) for(const fk of foreignKeys.filter((item)=>item.table_name===table)) { const value=row[fk.column_name]; if(value!==null&&value!==undefined&&(typeof value!=='string'||!uuidPattern.test(value)||!mapping.has(value))) throw new Error(`Backup contains an invalid or foreign UUID reference in ${table}.${fk.column_name}`); }
     }
+    const sourceGrants = await lockSourceMemberships(tx, sourceCompanyId, [actorUserId, ...existingUsers.values()]);
+    if (sourceGrants.get(actorUserId)?.role !== 'admin') throw new ForbiddenError('Only active source administrators may restore backups');
+    const membershipHistory: { userId: unknown; snapshot: BackupRow }[] = [];
     let restoredCompany:BackupRow|undefined;
     for(const table of ['companies',...tableOrder]) for(const original of manifest.tables[table]??[]){
-      if(table==='users'&&typeof original.email==='string'){const found=await tx.unsafe('SELECT id FROM users WHERE email=$1',[original.email]);if(found.length)continue;}
+      if (table === 'users' && existingUsers.has(String(original.id))) continue;
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
       if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
-      if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;}
+      if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;row.owner_email=null;}
+      if (table === 'memberships') {
+        // An email match can preserve history. Only the same source account can carry a grant.
+        const current = original.user_id === row.user_id ? sourceGrants.get(String(row.user_id)) : undefined;
+        const savedRank = membershipRoles.findIndex((savedRole) => savedRole === original.role);
+        const effectiveRole = current && original.active === true
+          ? membershipRoles[Math.min(savedRank, membershipRoles.indexOf(current.role))]
+          : undefined;
+        row.role = effectiveRole ?? 'requester';
+        row.active = Boolean(effectiveRole);
+        for (const field of membershipAssignments) {
+          if (!effectiveRole || current?.[field] !== original[field]) row[field] = null;
+        }
+        membershipHistory.push({ userId: row.user_id, snapshot: original });
+      }
+      if (table === 'people_audit' && (row.action === 'recovery.break_glass_requested' || row.action === 'person.awaiting_invitation')) {
+        // These actions are also used as authorization state by the account workflows.
+        row.details = { action: row.action, details: row.details };
+        row.action = 'recovery.people_audit_snapshot';
+      }
       if(table==='ticket_attachments')row.storage_key=`recovery/${companyId}/${String(row.id)}`;
       if (table === 'delivery_jobs') {
         // Accepted receipts still identify ticket threads. Restored rows never authorize a send.
@@ -134,6 +176,14 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       const rows=table==='users' ? await tx.unsafe('SELECT count(*)::int AS count FROM users WHERE id=ANY($1::uuid[])',[[...mapping.values()]]) as Array<{count:number}> : await tx.unsafe(`SELECT count(*)::int AS count FROM "${table}" WHERE ${scopes[table]}`,[companyId]) as Array<{count:number}>;
       restoredCounts[table]=rows[0]?.count??0;
       if(restoredCounts[table]!==manifest.tables[table]?.length)throw new Error(`Restore row count mismatch for ${table}`);
+    }
+    // The verified administrator who initiated the restore owns recovery, including for older backups.
+    await tx.unsafe(`INSERT INTO memberships (company_id,user_id,role,active) VALUES ($1,$2,'admin',true)
+      ON CONFLICT (user_id,company_id) DO UPDATE SET role='admin', active=true`, [companyId, actorUserId]);
+    if (!membershipHistory.some(({ userId }) => userId === actorUserId)) restoredCounts.memberships++;
+    for (const { userId, snapshot } of membershipHistory) {
+      await tx.unsafe('INSERT INTO people_audit(company_id,actor_user_id,target_user_id,action,details) VALUES($1,$2,$3,$4,$5)',
+        [companyId, actorUserId, userId, 'recovery.membership_snapshot', JSON.stringify(snapshot)]);
     }
     await tx.unsafe('INSERT INTO people_audit(company_id,actor_user_id,action,details) VALUES($1,$2,$3,$4)',[companyId,actorUserId,'recovery.restored',JSON.stringify({sourceCompanyId:manifest.sourceCompanyId,checksum:backup.checksum})]);
     const verified=await tx.unsafe(`SELECT a.id,b.content,b.sha256 FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1`,[companyId]) as Array<{id:string;content:string;sha256:string}>;

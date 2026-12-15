@@ -10,13 +10,15 @@ import { listJobs, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
-import { createSession, resetPassword } from '../lib/auth/service.ts';
+import { createSession, getSession, resetPassword } from '../lib/auth/service.ts';
 import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest } from '../lib/recovery/service.ts';
 import { createProblem } from '../lib/problems/service.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
 import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
 import { POST as recordOwnerRoute } from '../app/api/recovery/owner/route.ts';
 import { GET as getOwnerRoute } from '../app/api/recovery/owner/route.ts';
+import { GET as getTicketRoute } from '../app/api/tickets/[ticketId]/route.ts';
+import { PATCH as updatePersonRoute } from '../app/api/people/[userId]/route.ts';
 import { getDb } from '../db/client.ts';
 
 test('items 7–9 emergency change, independent knowledge review, durable mail, and isolated restore', async (t) => {
@@ -156,4 +158,81 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [bytes]=await sql`select content from attachment_blobs where attachment_id=${restored.attachmentChecksums[0].attachmentId}`;
   assert.equal(Buffer.from(bytes.content,'base64').toString(),'bytes-ok');
   await sql`delete from companies where id=${restored.company}`;
+});
+
+test('restore checks current membership before granting access to a recovered company', async (t) => {
+  const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${userId}`;
+  const demoted = await addUser('admin');
+  const shared = await addUser('requester');
+  const technician = await addUser('technician');
+  await sql`insert into memberships (company_id, user_id, role) values (${otherCompanyId}, ${shared.id}, 'requester')`;
+  await sql`update companies set owner_email=${shared.email} where id=${companyId}`;
+  await sql`insert into people_audit (company_id, actor_user_id, target_user_id, action, details)
+    values (${companyId}, ${userId}, ${shared.id}, 'person.awaiting_invitation', '{}'::jsonb)`;
+  const [group] = await sql`insert into groups (company_id, name, sensitive) values (${companyId}, 'Restricted CI queue', true) returning id`;
+  await sql`update memberships set group_id=${group.id} where company_id=${companyId} and user_id=${demoted.id}`;
+  await sql`update memberships set group_id=${group.id} where company_id=${companyId} and user_id=${technician.id}`;
+  const ticket = await createTicket(companyId, shared.id, 'requester', {
+    type: 'incident', subject: 'Recovered CI ticket', description: 'Fictional record', impact: 2, urgency: 2,
+  });
+  await sql`update tickets set group_id=${group.id} where id=${ticket.id}`;
+  const backup = await backupCompany(companyId, userId, 'admin');
+
+  await sql`update memberships set role='technician', group_id=null where company_id=${companyId} and user_id=${demoted.id}`;
+  await sql`delete from memberships where company_id=${companyId} and user_id=${shared.id}`;
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${requesterId}`;
+  const recoveryAdmin = await addUser('admin');
+  await assert.rejects(() => restoreCompany(backup, companyId, demoted.id, 'admin'), /Only active source administrators/);
+  const [adminToken, demotedToken, sharedToken, promotedToken, technicianToken] = await Promise.all(
+    [recoveryAdmin.id, demoted.id, shared.id, requesterId, technician.id].map(createSession),
+  );
+
+  const request = (path, company, token, method = 'GET', body) => new Request(`http://localhost${path}?companyId=${company}`, {
+    method, headers: { cookie: `relay_session=${encodeURIComponent(token)}`, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const response = await restoreRoute(request('/api/recovery/restore', companyId, adminToken, 'POST', backup));
+  assert.equal(response.status, 201);
+  const { company } = await response.json();
+  try {
+    const [restored] = await sql`select id from tickets where company_id=${company} and subject=${ticket.subject}`;
+    const ticketPath = `/api/tickets/${restored.id}`;
+    const ticketContext = { params: Promise.resolve({ ticketId: restored.id }) };
+    const ownerPath = '/api/recovery/owner';
+
+    assert.equal((await getSession(demotedToken, company))?.membership.role, 'technician');
+    assert.equal((await getOwnerRoute(request(ownerPath, company, demotedToken))).status, 403);
+    assert.equal((await getTicketRoute(request(ticketPath, company, demotedToken), ticketContext)).status, 404);
+    assert.equal((await getTicketRoute(request(ticketPath, company, technicianToken), ticketContext)).status, 200);
+    assert.ok(await getSession(sharedToken, otherCompanyId));
+    assert.equal((await getTicketRoute(request(ticketPath, company, sharedToken), ticketContext)).status, 401);
+    assert.equal((await getSession(promotedToken, company))?.membership.role, 'requester');
+    assert.equal((await getTicketRoute(request(ticketPath, company, adminToken), ticketContext)).status, 200);
+    const owner = await getOwnerRoute(request(ownerPath, company, adminToken));
+    assert.equal(owner.status, 200);
+    assert.deepEqual(await owner.json(), { ownerEmail: null });
+
+    const [history] = await sql`select details from people_audit where company_id=${company}
+      and target_user_id=${demoted.id} and action='recovery.membership_snapshot'`;
+    assert.equal(history.details.role, 'admin');
+    assert.equal(history.details.active, true);
+    assert.equal(history.details.group_id, group.id);
+    const [invitationHistory] = await sql`select action, details from people_audit where company_id=${company}
+      and target_user_id=${shared.id} and action in ('person.awaiting_invitation', 'recovery.people_audit_snapshot')`;
+    assert.equal(invitationHistory.action, 'recovery.people_audit_snapshot');
+    assert.equal(invitationHistory.details.action, 'person.awaiting_invitation');
+
+    const grant = await updatePersonRoute(request(`/api/people/${shared.id}`, company, adminToken, 'PATCH', {
+      active: true, role: 'requester',
+    }), { params: Promise.resolve({ userId: shared.id }) });
+    assert.equal(grant.status, 200);
+    assert.equal((await getTicketRoute(request(ticketPath, company, sharedToken), ticketContext)).status, 200);
+    const [audit] = await sql`select actor_user_id from people_audit where company_id=${company}
+      and target_user_id=${shared.id} and action='person.updated'`;
+    assert.equal(audit.actor_user_id, recoveryAdmin.id);
+  } finally {
+    await sql`delete from companies where id=${company}`;
+  }
 });

@@ -27,6 +27,14 @@ retention schedule and backup policy.
 
 ## Backups and attachment recovery
 
+Company restore checks the source company's current membership grants. The
+administrator who runs restore gets administrator access to the recovered
+company. Other accounts must be active in both the snapshot and the source
+company, and their restored roles are limited by both grants. Snapshot
+memberships are retained in the People audit history. An administrator can grant
+access explicitly in People and configure a recovery owner for the restored
+company in recovery settings.
+
 Company backup manifests and checksums can be created and verified by the
 recovery service, and ticket archive records can be restored. These checks do
 not replace a tested PostgreSQL backup, durable attachment storage, encryption
