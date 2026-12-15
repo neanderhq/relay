@@ -12,6 +12,7 @@ import { unseal } from '../lib/jobs/queue.ts';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
 import { createSession, resetPassword } from '../lib/auth/service.ts';
+import { tokenDigest } from '../lib/auth/crypto.ts';
 import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest } from '../lib/recovery/service.ts';
 import { createProblem } from '../lib/problems/service.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
@@ -115,7 +116,10 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   foreignReference.checksum=signBackupManifest(foreignReference.manifest);
   await assert.rejects(()=>restoreCompany(foreignReference,companyId,userId,'admin'),/foreign UUID reference/);
   const [{ password_hash: previousPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
-  const restored=await restoreCompany(backup,companyId,userId,'admin');
+  const olderBackup=structuredClone(backup);
+  delete olderBackup.manifest.tables.companies[0].recovery_owner_version;
+  olderBackup.checksum=signBackupManifest(olderBackup.manifest);
+  const restored=await restoreCompany(olderBackup,companyId,userId,'admin');
   const [{ password_hash: restoredPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
   assert.equal(restoredPasswordHash,previousPasswordHash);
   const [restoredHistory]=await sql`select count(*)::int as n from asset_history h join assets a on a.id=h.asset_id where a.company_id=${restored.company} and h.from_custodian_id in (select id from users where email=${formerMember.email})`;
@@ -129,4 +133,72 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [bytes]=await sql`select content from attachment_blobs where attachment_id=${restored.attachmentChecksums[0].attachmentId}`;
   assert.equal(Buffer.from(bytes.content,'base64').toString(),'bytes-ok');
   await sql`delete from companies where id=${restored.company}`;
+});
+
+test('break-glass recovery rejects superseded and unbound grants', async (t) => {
+  const { sql, companyId, userId, addUser } = await fixture(t);
+  process.env.RELAY_RECOVERY_SECRET = 'isolated-break-glass-secret-for-integration-tests';
+  process.env.RELAY_PUBLIC_URL = 'https://relay.example.test';
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${userId}`;
+  const settingsSession = await createSession(userId);
+  const formerOwner = await addUser('admin');
+  const currentOwner = await addUser('requester');
+
+  async function setOwner(ownerEmail) {
+    const response = await recordOwnerRoute(new Request(`http://localhost/api/recovery/owner?companyId=${companyId}`, {
+      method: 'POST',
+      headers: { cookie: `relay_session=${encodeURIComponent(settingsSession)}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerEmail }),
+    }));
+    assert.equal(response.status, 200);
+  }
+
+  async function issueGrant(email) {
+    const response = await breakGlassRoute(new Request('http://localhost/api/auth/recovery/break-glass', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${process.env.RELAY_RECOVERY_SECRET}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ companyId }),
+    }));
+    assert.equal(response.status, 202);
+    const jobs = await sql`select payload from delivery_jobs where company_id=${companyId} and event_key like 'break-glass:%'`;
+    const mail = jobs.map(({ payload }) => unseal(payload)).find((message) => message.email === email);
+    assert.ok(mail);
+    return new URL(mail.actionUrl).searchParams.get('token');
+  }
+
+  const accountState = async (id) => (await sql`
+    select u.password_hash, u.password_changed_at, m.role
+    from users u join memberships m on m.user_id=u.id
+    where u.id=${id} and m.company_id=${companyId}
+  `)[0];
+
+  await setOwner(formerOwner.email);
+  const supersededGrant = await issueGrant(formerOwner.email);
+  await setOwner(currentOwner.email);
+  await sql`update memberships set role='requester' where company_id=${companyId} and user_id=${formerOwner.id}`;
+  const formerAccount = await accountState(formerOwner.id);
+  const password = 'Fictional recovery password phrase';
+  assert.equal(await resetPassword(supersededGrant, password), false);
+  assert.deepEqual(await accountState(formerOwner.id), formerAccount);
+
+  await setOwner(formerOwner.email);
+  assert.equal(await resetPassword(supersededGrant, password), false, 'restoring the address leaves old grants invalid');
+  assert.deepEqual(await accountState(formerOwner.id), formerAccount);
+  await setOwner(currentOwner.email);
+
+  const legacyGrant = randomUUID();
+  const [legacy] = await sql`insert into recovery_tokens (user_id, token_hash, expires_at)
+    values (${currentOwner.id}, ${tokenDigest(legacyGrant)}, now() + interval '1 hour') returning id`;
+  await sql`insert into people_audit (company_id, actor_user_id, target_user_id, action, details)
+    values (${companyId}, ${currentOwner.id}, ${currentOwner.id}, 'recovery.break_glass_requested', ${sql.json({ recoveryTokenId: legacy.id })})`;
+  const currentAccount = await accountState(currentOwner.id);
+  assert.equal(await resetPassword(legacyGrant, password), false);
+  assert.deepEqual(await accountState(currentOwner.id), currentAccount);
+
+  const currentGrant = await issueGrant(currentOwner.email);
+  assert.equal(await resetPassword(currentGrant, password), true);
+  assert.equal(await resetPassword(currentGrant, password), false);
+  const recovered = await accountState(currentOwner.id);
+  assert.equal(recovered.role, 'admin');
+  assert.notEqual(recovered.password_hash, currentAccount.password_hash);
 });

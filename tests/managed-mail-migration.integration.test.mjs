@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { test } from 'node:test';
@@ -22,12 +22,14 @@ test('migrating a populated legacy queue preserves sent evidence and holds attem
     database.pathname = '/' + dbName;
     pool = new pg.Pool({ connectionString: database.href });
     const oldDir = process.cwd() + '/drizzle';
-    for (const entry of await readdir(oldDir)) {
-      if (entry !== '0020_managed_mail.sql' && entry !== 'meta') await symlink(resolve(oldDir, entry), join(previous, entry));
-    }
     const journal = JSON.parse(await readFile(join(oldDir, 'meta/_journal.json'), 'utf8'));
-    const newMigration = journal.entries.pop();
-    assert.equal(newMigration.tag, '0020_managed_mail');
+    const managedMailIndex = journal.entries.findIndex(({ tag }) => tag === '0020_managed_mail');
+    assert.ok(managedMailIndex > 0);
+    journal.entries = journal.entries.slice(0, managedMailIndex);
+    for (const { tag } of journal.entries) {
+      const file = `${tag}.sql`;
+      await symlink(resolve(oldDir, file), join(previous, file));
+    }
     const { mkdir } = await import('node:fs/promises');
     await mkdir(join(previous, 'meta'));
     await writeFile(join(previous, 'meta/_journal.json'), JSON.stringify(journal));

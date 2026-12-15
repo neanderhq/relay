@@ -112,7 +112,13 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
       if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
-      if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;}
+      if(table==='companies'){
+        row.id=companyId;
+        row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;
+        row.name=`${String(row.name)} (restored)`;
+        // The new company starts a fresh recovery configuration without any live grants.
+        row.recovery_owner_version=0;
+      }
       if(table==='ticket_attachments')row.storage_key=`recovery/${companyId}/${String(row.id)}`;
       if(table==='delivery_jobs'){row.status='uncertain';row.last_error='Restored queue item requires review before delivery';}
       if(!Object.keys(row).length)continue;

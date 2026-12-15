@@ -80,7 +80,8 @@ export function validRecoverySecret(authorization: string | null, secret: string
 
 export async function requestBreakGlassRecovery(companyId: string) {
   return getDb().transaction(async (tx) => {
-    const [company] = await tx.select({ ownerEmail: companies.ownerEmail }).from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true)));
+    const [company] = await tx.select({ ownerEmail: companies.ownerEmail, ownerVersion: companies.recoveryOwnerVersion })
+      .from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true))).for('no key update');
     if (!company?.ownerEmail) return false;
     const [owner] = await tx.select({ userId: users.id, email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id))
       .where(and(eq(users.email, normalizedEmail(company.ownerEmail)), eq(memberships.companyId, companyId)));
@@ -88,7 +89,10 @@ export async function requestBreakGlassRecovery(companyId: string) {
     const now = new Date();
     await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, owner.userId), isNull(recoveryTokens.usedAt)));
     const token = newOpaqueToken();
-    const [recovery] = await tx.insert(recoveryTokens).values({ userId: owner.userId, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS) }).returning();
+    const [recovery] = await tx.insert(recoveryTokens).values({
+      userId: owner.userId, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS),
+      breakGlassCompanyId: companyId, breakGlassOwnerVersion: company.ownerVersion,
+    }).returning();
     await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, owner.userId), isNull(sessions.revokedAt)));
     await tx.insert(peopleAudit).values({ companyId, actorUserId: owner.userId, targetUserId: owner.userId, action: 'recovery.break_glass_requested', details: { recoveryTokenId: recovery.id, expiresAt: recovery.expiresAt.toISOString() } });
     await queueMail(tx, companyId, 'password_reset', `break-glass:${recovery.id}`, {
@@ -103,28 +107,56 @@ export async function requestBreakGlassRecovery(companyId: string) {
 
 export async function resetPassword(token: string, password: string) {
   assertPassword(password);
-  const result = await getDb().transaction(async (tx) => {
-    const row = (await tx.select({ recovery: recoveryTokens, user: users }).from(recoveryTokens).innerJoin(users, eq(users.id, recoveryTokens.userId)).where(and(eq(recoveryTokens.tokenHash, tokenDigest(token)), isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, new Date()))).for('update', { of: recoveryTokens }))[0];
-    if (!row) return false;
+  return getDb().transaction(async (tx) => {
+    const tokenHash = tokenDigest(token);
+    const [grant] = await tx.select({ id: recoveryTokens.id, companyId: recoveryTokens.breakGlassCompanyId })
+      .from(recoveryTokens).where(and(eq(recoveryTokens.tokenHash, tokenHash), isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, new Date())));
+    if (!grant) return false;
+
+    // Take the company lock before the token lock, as issuance does. Owner changes wait for this transaction.
+    const companyId = grant.companyId;
+    const company = companyId ? (await tx.select({ ownerEmail: companies.ownerEmail, ownerVersion: companies.recoveryOwnerVersion })
+      .from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true))).for('no key update'))[0] : undefined;
+    if (companyId && !company?.ownerEmail) return false;
+
+    const [row] = await tx.select({ recovery: recoveryTokens, user: users }).from(recoveryTokens)
+      .innerJoin(users, eq(users.id, recoveryTokens.userId))
+      .where(and(eq(recoveryTokens.id, grant.id), isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, new Date())))
+      .for('update', { of: recoveryTokens });
+    if (!row || row.recovery.breakGlassCompanyId !== companyId) return false;
+    if (companyId) {
+      if (company?.ownerVersion !== row.recovery.breakGlassOwnerVersion) return false;
+    } else {
+      // Legacy grants have no company binding. Their audit records can only disqualify a token.
+      const [legacy] = await tx.select({ id: peopleAudit.id }).from(peopleAudit).where(and(
+        eq(peopleAudit.action, 'recovery.break_glass_requested'), sql`${peopleAudit.details}->>'recoveryTokenId' = ${row.recovery.id}`,
+      )).limit(1);
+      if (legacy || row.recovery.breakGlassOwnerVersion !== null) return false;
+    }
+
     const identity = managedIdentity();
     if (identity) await lockIdentity(tx, row.user.email);
     const [user] = await tx.select().from(users).where(eq(users.id, row.user.id)).for('update');
     if (!user) return false;
-    const [breakGlass] = await tx.select({ companyId: peopleAudit.companyId }).from(peopleAudit).where(and(eq(peopleAudit.action, 'recovery.break_glass_requested'), eq(peopleAudit.targetUserId, row.user.id), sql`${peopleAudit.details}->>'recoveryTokenId' = ${row.recovery.id}`));
-    if (!user.active && !breakGlass) return false;
+    const ownerMembership = companyId ? and(eq(memberships.userId, user.id), eq(memberships.companyId, companyId)) : undefined;
+    if (ownerMembership) {
+      if (!company?.ownerEmail || user.email !== normalizedEmail(company.ownerEmail)) return false;
+      const [member] = await tx.select({ userId: memberships.userId }).from(memberships).where(ownerMembership).for('no key update');
+      if (!member) return false;
+    } else if (!user.active) return false;
+
     const credentials = await replacePassword(identity, user, password);
     const now = new Date();
     await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.id, row.recovery.id), isNull(recoveryTokens.usedAt)));
     await tx.update(users).set({ ...credentials, passwordChangedAt: now }).where(eq(users.id, row.user.id));
-    if (breakGlass) {
+    if (companyId && ownerMembership) {
       await tx.update(users).set({ active: true }).where(eq(users.id, row.user.id));
-      await tx.update(memberships).set({ active: true, role: 'admin' }).where(and(eq(memberships.userId, row.user.id), eq(memberships.companyId, breakGlass.companyId)));
-      await tx.insert(peopleAudit).values({ companyId: breakGlass.companyId, actorUserId: row.user.id, targetUserId: row.user.id, action: 'recovery.break_glass_completed', details: { recoveryTokenId: row.recovery.id } });
+      await tx.update(memberships).set({ active: true, role: 'admin' }).where(ownerMembership);
+      await tx.insert(peopleAudit).values({ companyId, actorUserId: row.user.id, targetUserId: row.user.id, action: 'recovery.break_glass_completed', details: { recoveryTokenId: row.recovery.id } });
     }
     await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, row.user.id), isNull(sessions.revokedAt)));
     return true;
   });
-  return result;
 }
 
 export async function acceptInvitation(token: string, name: string, password: string) {
