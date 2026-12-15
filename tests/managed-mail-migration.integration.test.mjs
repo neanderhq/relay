@@ -26,8 +26,9 @@ test('migrating a populated legacy queue preserves sent evidence and holds attem
       if (entry !== '0020_managed_mail.sql' && entry !== 'meta') await symlink(resolve(oldDir, entry), join(previous, entry));
     }
     const journal = JSON.parse(await readFile(join(oldDir, 'meta/_journal.json'), 'utf8'));
-    const newMigration = journal.entries.pop();
-    assert.equal(newMigration.tag, '0020_managed_mail');
+    const migrationIndex = journal.entries.findIndex((entry) => entry.tag === '0020_managed_mail');
+    assert.ok(migrationIndex > 0);
+    journal.entries = journal.entries.slice(0, migrationIndex);
     const { mkdir } = await import('node:fs/promises');
     await mkdir(join(previous, 'meta'));
     await writeFile(join(previous, 'meta/_journal.json'), JSON.stringify(journal));
