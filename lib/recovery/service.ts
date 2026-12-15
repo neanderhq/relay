@@ -5,6 +5,7 @@ import { getDb, getSql } from '../../db/client.ts';
 import { archivedTickets, attachmentBlobs, backupManifests, tickets } from '../../db/schema.ts';
 import { hashPassword } from '../auth/crypto.ts';
 import type { Role } from '../auth/authorization.ts';
+import { approverRoles } from '../catalog/service.ts';
 import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 const staff = ['admin','it_manager'];
 export function assertRecoveryRole(role: Role) { if (!staff.includes(role)) throw new ForbiddenError('Only administrators or IT managers may perform recovery actions'); }
@@ -129,6 +130,7 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       for(const row of rows) for(const fk of foreignKeys.filter((item)=>item.table_name===table)) { const value=row[fk.column_name]; if(value!==null&&value!==undefined&&(typeof value!=='string'||!uuidPattern.test(value)||!mapping.has(value))) throw new Error(`Backup contains an invalid or foreign UUID reference in ${table}.${fk.column_name}`); }
     }
     const restoredApprovers: Array<{ approvalId: string; approverId: string }> = [];
+    const pendingApprovals: Array<{ restored_id: string; source_id: string; source_request_id: string; approver_id: string }> = [];
     let restoredActor = false;
     let restoredCompany:BackupRow|undefined;
     for(const table of ['companies',...tableOrder]) for(const original of manifest.tables[table]??[]){
@@ -165,6 +167,12 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       if (table === 'catalog_approvals') {
         if (typeof row.id === 'string' && typeof row.approver_id === 'string') {
           restoredApprovers.push({ approvalId: row.id, approverId: row.approver_id });
+          if (original.decision === 'pending' && original.approver_id === row.approver_id
+            && typeof original.id === 'string' && typeof original.request_id === 'string') {
+            pendingApprovals.push({
+              restored_id: row.id, source_id: original.id, source_request_id: original.request_id, approver_id: row.approver_id,
+            });
+          }
         }
         row.approver_id = null;
         row.idempotency_key = null;
@@ -194,6 +202,38 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
     if (!restoredActor) {
       await tx.unsafe("INSERT INTO memberships(company_id,user_id,role,active) VALUES($1,$2,'admin',true)", [companyId, actorUserId]);
       restoredCounts.memberships++;
+    }
+    if (pendingApprovals.length) {
+      // Keep grants only when the same live approval still authorizes the restored account.
+      await tx.unsafe(`WITH eligible AS (
+        SELECT candidate.restored_id, candidate.approver_id, restored_request.id AS request_id
+        FROM jsonb_to_recordset($3::jsonb) AS candidate(restored_id uuid, source_id uuid, source_request_id uuid, approver_id uuid)
+        JOIN catalog_approvals restored ON restored.id=candidate.restored_id AND restored.company_id=$1
+        JOIN catalog_requests restored_request ON restored_request.id=restored.request_id AND restored_request.company_id=$1
+        JOIN catalog_requests live_request ON live_request.id=candidate.source_request_id AND live_request.company_id=$2
+          AND live_request.requester_id=restored_request.requester_id
+        JOIN catalog_approvals live ON live.id=candidate.source_id AND live.request_id=live_request.id
+          AND live.company_id=$2 AND live.stage=restored.stage AND live.approver_id=candidate.approver_id
+        JOIN memberships member ON member.company_id=$1 AND member.user_id=candidate.approver_id AND member.active
+        WHERE restored_request.status='pending_approval' AND live_request.status='pending_approval'
+          AND live.decision='pending' AND candidate.approver_id<>restored_request.requester_id
+          AND (member.role=ANY($4::role[]) OR (restored.stage='manager' AND EXISTS (
+            SELECT 1 FROM memberships requester WHERE requester.company_id=$1
+              AND requester.user_id=restored_request.requester_id AND requester.active
+              AND requester.manager_id=candidate.approver_id
+          )))
+          AND NOT EXISTS (
+            SELECT 1 FROM catalog_approvals sibling WHERE sibling.request_id=restored.request_id
+              AND sibling.company_id=$1 AND sibling.id<>restored.id AND sibling.decision_by=candidate.approver_id
+          )
+        ORDER BY live_request.id, live.id
+        FOR SHARE OF live_request, live
+      )
+      UPDATE catalog_approvals approval SET approver_id=eligible.approver_id
+      FROM eligible WHERE approval.id=eligible.restored_id AND NOT EXISTS (
+        SELECT 1 FROM eligible sibling WHERE sibling.request_id=eligible.request_id
+          AND sibling.restored_id<>eligible.restored_id AND sibling.approver_id=eligible.approver_id
+      )`, [companyId, sourceCompanyId, JSON.stringify(pendingApprovals), approverRoles]);
     }
     await tx.unsafe(`WITH invalid_assignments AS (
         SELECT t.id, t.assignee_id FROM tickets t

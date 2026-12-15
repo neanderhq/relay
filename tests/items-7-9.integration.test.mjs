@@ -170,7 +170,7 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   await sql`delete from companies where id=${restored.company}`;
 });
 
-test('signed restore reauthorizes memberships and leaves catalog approvals unassigned', async (t) => {
+test('signed restore reauthorizes memberships and clears stale catalog assignments', async (t) => {
   const { sql, companyId, otherCompanyId, userId, requesterId, addUser, trackCompany } = await fixture(t);
   process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
   const removed = await addUser('requester');
@@ -271,6 +271,56 @@ test('signed restore reauthorizes memberships and leaves catalog approvals unass
   }), { params: Promise.resolve({ userId: removed.id }) });
   assert.equal(grant.status, 200);
   assert.equal((await getTicketRoute(call(ticketPath, company, removedSession), ticketParams)).status, 200);
+});
+
+test('signed restore preserves a designated manager and sole administrator for pending approvals', async (t) => {
+  const { sql, companyId, userId, requesterId, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const manager = await addUser('requester');
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${userId}`;
+  await sql`update memberships set manager_id=${manager.id} where company_id=${companyId} and user_id=${requesterId}`;
+  const request = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', {
+    model: 'Test laptop', startDate: '2027-01-10', reason: 'Approval continuity fixture',
+  });
+  const backup = await backupCompany(companyId, userId, 'admin');
+  const { company } = await restoreCompany(backup, companyId, userId, 'admin');
+  trackCompany(company);
+  const [restored] = await sql`select id,revision from catalog_requests where company_id=${company}`;
+  assert.notEqual(restored.id, request.id);
+  const [managerSession, adminSession] = await Promise.all([manager.id, userId].map(createSession));
+  assert.equal((await getSession(managerSession, company)).membership.role, 'requester');
+  const params = { params: Promise.resolve({ requestId: restored.id }) };
+  const path = `http://localhost/api/catalog/${restored.id}`;
+  const detail = await getCatalogRoute(new Request(`${path}?companyId=${company}`, {
+    headers: { cookie: `relay_session=${encodeURIComponent(managerSession)}` },
+  }), params);
+  assert.equal(detail.status, 200);
+  const { approvals } = await detail.json();
+  assert.equal(approvals.find(({ stage }) => stage === 'manager').approverId, manager.id);
+  assert.equal(approvals.find(({ stage }) => stage === 'service_owner').approverId, userId);
+  const approve = (session, stage, revision) => catalogApprovalRoute(new Request(`${path}/approvals?companyId=${company}`, {
+    method: 'POST',
+    headers: { cookie: `relay_session=${encodeURIComponent(session)}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ stage, decision: 'approved', revision }),
+  }), params);
+  const managerDecision = await approve(managerSession, 'manager', restored.revision);
+  assert.equal(managerDecision.status, 200);
+  assert.equal((await managerDecision.json()).approval.decisionBy, manager.id);
+  const ownerDecision = await approve(adminSession, 'service_owner', restored.revision + 1);
+  assert.equal(ownerDecision.status, 200);
+  assert.equal((await ownerDecision.json()).approval.decisionBy, userId);
+  const [approved] = await sql`select status from catalog_requests where id=${restored.id}`;
+  assert.equal(approved.status, 'approved');
+
+  await sql`update memberships set manager_id=null where company_id=${companyId} and user_id=${requesterId}`;
+  const { company: withoutDesignation } = await restoreCompany(backup, companyId, userId, 'admin');
+  trackCompany(withoutDesignation);
+  const restoredAssignments = await sql`select stage,approver_id from catalog_approvals
+    where company_id=${withoutDesignation} order by stage`;
+  assert.deepEqual([...restoredAssignments], [
+    { stage: 'manager', approver_id: null },
+    { stage: 'service_owner', approver_id: userId },
+  ]);
 });
 
 test('break-glass recovery rejects superseded and unbound grants', async (t) => {

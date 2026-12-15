@@ -9,7 +9,7 @@ export type CatalogItemType = 'laptop' | 'software' | 'starter' | 'leaver';
 export type ApprovalStage = 'manager' | 'service_owner';
 export type ApprovalDecision = 'approved' | 'rejected';
 const staffRoles: Role[] = ['admin', 'it_manager', 'technician'];
-const approverRoles: Role[] = ['admin', 'it_manager', 'technician', 'approver'];
+export const approverRoles: Role[] = ['admin', 'it_manager', 'technician', 'approver'];
 const checklists: Record<CatalogItemType, string[]> = { laptop: ['Prepare laptop', 'Record handover'], software: ['Confirm license availability', 'Record access completion'], starter: ['Prepare equipment', 'Confirm starter checklist'], leaver: ['Record access removal', 'Record equipment return'] };
 
 const defaultForms: Record<CatalogItemType, { title: string; schema: Record<string, unknown> }> = {
