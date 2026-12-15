@@ -1,11 +1,11 @@
-import { and, eq, exists, gt, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb } from '../../db/client.ts';
 import { companies, deliveryJobs, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
 import { authenticatePassword, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
-import { publicOrigin, queueMail } from '../jobs/queue.ts';
+import { deliveryJobDoneAt, publicOrigin, queueMail } from '../jobs/queue.ts';
 
 const SESSION_DAYS = 14;
 const TOKEN_HOURS = 2;
@@ -59,6 +59,7 @@ export async function signIn(email: string, password: string) {
 
 export async function requestRecovery(email: string) {
   return getDb().transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '250ms'`);
     const [user] = await tx.select({ id: users.id, email: users.email }).from(users)
       .where(and(eq(users.email, normalizedEmail(email)), eq(users.active, true))).for('no key update');
     if (!user) return null;
@@ -83,15 +84,24 @@ export async function requestRecovery(email: string) {
 
     // The account lock covers the cooldown. Serialize the capacity check and enqueue across accounts.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('relay-public-password-reset'))`);
-    // The worker parks terminal jobs at this timestamp. Count scheduled retries and in-flight jobs too.
+    const publicReset = and(eq(deliveryJobs.kind, 'password_reset'), sql`${deliveryJobs.eventKey} LIKE 'password-reset:%'`);
+    const awaitingSubmission = and(isNull(deliveryJobs.managedRequest), eq(deliveryJobs.managedReceiptSeen, false));
+    // Bound the unsent backlog. Once a request is frozen, reconciliation only occupies a slot for the link's lifetime.
     const [queueFull] = await tx.select({ id: deliveryJobs.id }).from(deliveryJobs)
-      .where(and(eq(deliveryJobs.kind, 'password_reset'), sql`${deliveryJobs.eventKey} LIKE 'password-reset:%'`,
-        sql`${deliveryJobs.nextAt} < TIMESTAMPTZ '9999-12-31T00:00:00Z'`))
+      .where(and(publicReset, lt(deliveryJobs.nextAt, deliveryJobDoneAt),
+        or(awaitingSubmission, gt(deliveryJobs.createdAt, sql`statement_timestamp() - ${TOKEN_HOURS}::int * interval '1 hour'`))))
       .limit(1).offset(MAX_PENDING_PUBLIC_RECOVERY_JOBS - 1);
     if (queueFull) return null;
 
     const token = newOpaqueToken();
     await tx.update(recoveryTokens).set({ usedAt: sql`statement_timestamp()` }).where(live);
+    const previousJobs = tx.select({ eventKey: sql<string>`'password-reset:' || ${recoveryTokens.id}::text` })
+      .from(recoveryTokens).where(eq(recoveryTokens.userId, user.id));
+    // Clearing the claim prevents a worker that has yet to freeze its request from submitting this job.
+    await tx.update(deliveryJobs).set({ status: 'superseded', managedClaim: null, nextAt: deliveryJobDoneAt,
+      lastError: 'A newer password reset link was issued' })
+      .where(and(publicReset, inArray(deliveryJobs.eventKey, previousJobs), awaitingSubmission,
+        inArray(deliveryJobs.status, ['pending', 'processing', 'failed', 'not_configured'])));
     const [recovery] = await tx.insert(recoveryTokens).values({
       userId: user.id, tokenHash: tokenDigest(token), createdAt: sql`statement_timestamp()`,
       expiresAt: sql`statement_timestamp() + ${TOKEN_HOURS}::int * interval '1 hour'`,
@@ -103,7 +113,13 @@ export async function requestRecovery(email: string) {
       actionLabel: 'Reset password', recoveryId: recovery.id,
     });
     return token;
-  }, { isolationLevel: 'read committed' });
+  }, { isolationLevel: 'read committed' }).catch((error: unknown) => {
+    // Drizzle wraps query failures. The transaction has rolled back by the time this handler runs.
+    const cause = error instanceof Error ? error.cause : undefined;
+    const failure = cause ?? error;
+    if (typeof failure === 'object' && failure !== null && 'code' in failure && failure.code === '55P03') return null;
+    throw error;
+  });
 }
 
 export function validRecoverySecret(authorization: string | null, secret: string | undefined) {

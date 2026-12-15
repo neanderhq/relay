@@ -4,7 +4,7 @@ import { getDb } from '../../db/client.ts';
 import { deliveryAttempts, deliveryJobs } from '../../db/schema.ts';
 import { MailApiError, managedMailConfigured, readSendReceipt, ticketReplyAddress, type MailTransport } from '../mail/managed.ts';
 import { escapeEmailHtml as escapeHtml, RELAY_EMAIL_V2, renderFormattedEmail } from './email.ts';
-import { seal, unseal } from './queue.ts';
+import { deliveryJobDoneAt, seal, unseal } from './queue.ts';
 
 export type MailPayload = {
   toAddress?: string; email?: string; subject: string; body?: string; text?: string;
@@ -19,7 +19,6 @@ type JobResult = {
   status: string; detail: string; nextAt?: Date; providerId?: string; receiptSeen?: boolean; noAttempt?: boolean;
 };
 
-const done = new Date('9999-12-31T00:00:00Z');
 const after = (milliseconds: number) => new Date(Date.now() + milliseconds);
 
 export function renderEmail(subject: string, text: string, actionUrl?: string, actionLabel?: string) {
@@ -144,7 +143,7 @@ export async function runJobs(transport: MailTransport = fetch, companyId?: stri
         status: result.status, attempts: job.attempts + (result.noAttempt ? 0 : 1),
         managedClaim: null, ...(result.receiptSeen ? { managedReceiptSeen: true } : {}),
         lastError: ['accepted', 'queued'].includes(result.status) ? null : result.detail,
-        providerId: result.providerId, nextAt: result.nextAt ?? done,
+        providerId: result.providerId, nextAt: result.nextAt ?? deliveryJobDoneAt,
       }).where(and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.managedClaim, claim))).returning({ id: deliveryJobs.id });
       if (!updated) return;
       await tx.insert(deliveryAttempts).values({ jobId: job.id, status: result.status, detail: result.detail });
