@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { after, test } from 'node:test';
@@ -15,6 +16,13 @@ const publisherEmail = 'first-admin@example.test';
 const origin = 'http://localhost';
 const children = [];
 let browser;
+
+function withinDeadline(promise, message) {
+  return Promise.race([
+    promise,
+    wait(5000, undefined, { ref: false }).then(() => assert.fail(message)),
+  ]);
+}
 
 test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const originalPublicUrl = process.env.RELAY_PUBLIC_URL;
@@ -35,7 +43,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   const { GET: setupStatus } = await import('../app/api/setup/status/route.ts');
   const { POST: setup } = await import('../app/api/setup/route.ts');
-  const { GET: getMe } = await import('../app/api/me/route.ts');
+  const { GET: getDirectory } = await import('../app/api/people/directory/route.ts');
   const { getSql } = await import('../db/client.ts');
 
   assert.deepEqual(await (await setupStatus()).json(), { setupOpen: true });
@@ -50,6 +58,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   let pausePublisher = false;
   const publisher = await publisherFixture(publisherEmail, () => {
     if (!pausePublisher) return;
+    pausePublisher = false;
     publisherReached.resolve();
     return resumePublisher.promise;
   });
@@ -57,8 +66,10 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   Object.assign(process.env, { NEANDER_AUTH_PROJECT_ID: project, NEANDER_AUTH_TENANT_ID: tenantId,
     NEANDER_AUTH_API_KEY:'relay-fixture-key',NEANDER_AUTH_PROVIDERS:'password',RELAY_PUBLIC_URL:origin });
   const sendLink={action:'send-link',email:publisherEmail};
-  const submit=(body, requestOrigin=origin)=>setup(new Request(`${origin}/api/setup`,{method:'POST',
-    headers:{origin:requestOrigin,'content-type':'application/json'},body:JSON.stringify(body)}));
+  const setupRequest = (body, server, requestOrigin = server) => new Request(`${server}/api/setup`, {
+    method: 'POST', headers: { origin: requestOrigin, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const submit = (body, requestOrigin = origin) => setup(setupRequest(body, origin, requestOrigin));
   assert.equal((await submit(sendLink)).status,503);
   assert.equal((await submit(sendLink,'https://attacker.example')).status,403);
   process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL=publisher.url;
@@ -93,35 +104,62 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const payload = { code, companyName:'First Run Relay', timezone:'Europe/Rome', adminName:'Relay Admin', email:publisherEmail, password:'secure first run password 12' };
   assert.equal((await submit({...payload,code:'expired'})).status,401);
   assert.equal((await submit({...payload,email:'not-the-publisher@example.test'})).status,403);
+
+  // Hold the provisioning lock on a fixture connection outside the application pool.
+  let lockClaim;
+  try {
+    await sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(731904221)`;
+      lockClaim = submit(payload);
+      const conflict = await withinDeadline(lockClaim, 'Setup must respond while the PostgreSQL lock is held');
+      assert.equal(conflict.status, 409);
+      assert.match((await conflict.json()).error, /Another setup request is finishing/);
+    });
+  } finally {
+    // A blocking regression can finish once the fixture transaction releases its lock.
+    await Promise.allSettled([lockClaim]);
+  }
+
+  assert.equal((await submit(sendLink)).status, 200);
+  const staleCode = (await publisherLink(publisherEmail)).oobCode;
+  assert.equal((await fetch(setupRequest(sendLink, serverOrigin))).status, 200);
+  const winningCode = (await publisherLink(publisherEmail)).oobCode;
+  assert.notEqual(staleCode, winningCode);
+
   const pool = getSql();
-  const checkWhilePublisherPaused = async () => {
-    try {
-      return await Promise.race([
-        (async () => {
-          await publisherReached.promise;
-          assert.equal(pool.totalCount - pool.idleCount, 0, 'publisher lookup must release the shared connection');
-          const [competing, me] = await Promise.all([
-            submit({ ...payload, password: 'different fixture password 34' }),
-            getMe(new Request(`${origin}/api/me`, { headers: { cookie: 'relay_session=unused-fixture-session' } })),
-          ]);
-          assert.equal(me.status, 401, 'session lookup should finish while publisher verification is paused');
-          assert.equal(pool.totalCount - pool.idleCount, 0, 'competing claim must leave the pool idle');
-          assert.equal(pool.waitingCount, 0);
-          return competing;
-        })(),
-        wait(5000, undefined, { ref: false }).then(() => assert.fail('Checks must complete before the publisher resumes')),
-      ]);
-    } finally {
-      pausePublisher = false;
-      resumePublisher.resolve();
-    }
-  };
   pausePublisher = true;
-  const winningClaim = submit(payload);
-  const claims = await Promise.all([winningClaim, checkWhilePublisherPaused()])
-    .finally(() => Promise.allSettled([winningClaim]));
-  assert.deepEqual(claims.map(response=>response.status).sort(),[200,409]);
-  const created=claims.find(response=>response.status===200);
+  const staleClaim = submit({ ...payload, code: staleCode, password: 'different fixture password 34' });
+  let created;
+  try {
+    await withinDeadline(publisherReached.promise, 'The first claim must reach publisher verification');
+    assert.equal(pool.totalCount - pool.idleCount, 0, 'publisher lookup must release the shared connection');
+    const directoryRequest = new Request(`${origin}/api/people/directory?companyId=${randomUUID()}`, {
+      headers: { cookie: 'relay_session=unused-fixture-session' },
+    });
+    const [competing, directory] = await withinDeadline(Promise.all([
+      submit(payload), getDirectory(directoryRequest),
+    ]), 'The competing claim and session lookup must finish while the publisher is paused');
+    assert.equal(competing.status, 409);
+    assert.match((await competing.json()).error, /Another setup request is in progress/);
+    assert.equal(directory.status, 401);
+    assert.deepEqual(await directory.json(), { error: 'Unauthorized' });
+    assert.equal(pool.totalCount - pool.idleCount, 0, 'competing claim must leave the pool idle');
+    assert.equal(pool.waitingCount, 0);
+
+    // The running Next.js server has its own admission guard and commits before the first claim resumes.
+    created = await fetch(setupRequest({ ...payload, code: winningCode }, serverOrigin), {
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(created.status, 200);
+  } finally {
+    pausePublisher = false;
+    resumePublisher.resolve();
+    await Promise.allSettled([staleClaim]);
+  }
+  const stale = await staleClaim;
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), { error: 'Relay has already been set up' });
+
   const setupCookie = created.headers.get('set-cookie');
   assert.match(setupCookie, /^relay_session=[^;]+;.*HttpOnly/);
   const [company] = await sql`select id, name, timezone, owner_email from companies`;
