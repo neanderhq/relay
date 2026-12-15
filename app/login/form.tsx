@@ -22,6 +22,7 @@ export default function LoginForm({ setupOpen }: { setupOpen: boolean }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Unable to sign in. Try again.');
       router.replace('/');
+      router.refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to sign in. Try again.'); }
     finally { setSubmitting(false); }
   }
