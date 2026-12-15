@@ -114,7 +114,16 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
       if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;}
       if(table==='ticket_attachments')row.storage_key=`recovery/${companyId}/${String(row.id)}`;
-      if(table==='delivery_jobs'){row.status='uncertain';row.last_error='Restored queue item requires review before delivery';}
+      if (table === 'delivery_jobs') {
+        // Accepted receipts still identify ticket threads. Restored rows never authorize a send.
+        row.status = row.status === 'accepted' ? 'accepted' : 'restored';
+        row.payload = '';
+        row.managed_request = null;
+        row.managed_claim = null;
+        row.managed_receipt_seen = false;
+        row.next_at = '9999-12-31T00:00:00Z';
+        row.last_error = 'Restored delivery history. Sending requires a new delivery.';
+      }
       if(!Object.keys(row).length)continue;
       for(const fk of foreignKeys.filter((item)=>item.table_name===table)) if(typeof row[fk.column_name]==='string'&&mapping.has(row[fk.column_name] as string)) row[fk.column_name]=mapping.get(row[fk.column_name] as string);
       const result=await tx.unsafe(`INSERT INTO "${table}" SELECT * FROM jsonb_populate_record(NULL::"${table}",$1::jsonb) RETURNING *`,[JSON.stringify(row)]) as BackupRow[];

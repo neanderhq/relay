@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { test } from 'node:test';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
+import { getDb, getSql } from '../db/client.ts';
+import { queueMail } from '../lib/jobs/queue.ts';
+import { retryJob, runJobs } from '../lib/jobs/worker.ts';
+import { ingestInbound } from '../lib/mail/service.ts';
+import { createTicket } from '../lib/tickets/service.ts';
+import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 
-test('migrating a populated legacy queue preserves sent evidence and holds attempted sends', async () => {
+async function withDatabaseBefore(tag, check) {
   const database = new URL(process.env.DATABASE_URL);
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname));
   const source = new URL(database);
@@ -21,17 +27,29 @@ test('migrating a populated legacy queue preserves sent evidence and holds attem
     await admin.query('CREATE DATABASE "' + dbName + '"');
     database.pathname = '/' + dbName;
     pool = new pg.Pool({ connectionString: database.href });
-    const oldDir = process.cwd() + '/drizzle';
-    for (const entry of await readdir(oldDir)) {
-      if (entry !== '0020_managed_mail.sql' && entry !== 'meta') await symlink(resolve(oldDir, entry), join(previous, entry));
-    }
+    const oldDir = resolve('drizzle');
     const journal = JSON.parse(await readFile(join(oldDir, 'meta/_journal.json'), 'utf8'));
-    const newMigration = journal.entries.pop();
-    assert.equal(newMigration.tag, '0020_managed_mail');
-    const { mkdir } = await import('node:fs/promises');
+    const cutoff = journal.entries.findIndex(entry => entry.tag === tag);
+    assert.ok(cutoff > 0, `Missing migration ${tag}`);
+    journal.entries = journal.entries.slice(0, cutoff);
+    for (const entry of journal.entries) {
+      const name = entry.tag + '.sql';
+      await symlink(join(oldDir, name), join(previous, name));
+    }
     await mkdir(join(previous, 'meta'));
     await writeFile(join(previous, 'meta/_journal.json'), JSON.stringify(journal));
     await migrate(drizzle(pool), { migrationsFolder: previous });
+    await check(pool, database.href);
+  } finally {
+    await pool?.end();
+    await admin.query('DROP DATABASE IF EXISTS "' + dbName + '" WITH (FORCE)');
+    await admin.end();
+    await rm(previous, { force: true, recursive: true });
+  }
+}
+
+test('migrating a populated legacy queue preserves sent evidence and holds attempted sends', async () => {
+  await withDatabaseBefore('0020_managed_mail', async (pool) => {
     const [company] = (await pool.query("insert into companies(name,slug) values('Migration fixture','migration-fixture') returning id")).rows;
     for (const [key, status, attempts, provider] of [
       ['fresh', 'pending', 0, null], ['accepted', 'sent', 1, 'old-provider-receipt'],
@@ -53,10 +71,64 @@ test('migrating a populated legacy queue preserves sent evidence and holds attem
     assert.equal(rows[0].provider_id, 'old-provider-receipt');
     assert.equal(rows[0].outbound_message_id, '<legacy@example.invalid>');
     assert.equal((await pool.query('select detail from delivery_attempts')).rows[0].detail, 'Earlier provider attempt');
-  } finally {
-    await pool?.end();
-    await admin.query('DROP DATABASE IF EXISTS "' + dbName + '" WITH (FORCE)');
-    await admin.end();
-    await rm(previous, { force: true, recursive: true });
-  }
+  });
+});
+
+test('migrating restored delivery history preserves provider references and fresh mail', async (t) => {
+  setManagedMailEnv(t, { RELAY_QUEUE_SECRET: 'fictional-restored-mail-migration-key' });
+  await withDatabaseBefore('0021_restored_delivery_history', async (pool, databaseUrl) => {
+    const previousUrl = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = databaseUrl;
+    try {
+      const [company] = (await pool.query("insert into companies(name,slug) values('Restored fixture','restored-fixture') returning id")).rows;
+      const sender = 'staff@example.invalid';
+      const [user] = (await pool.query('insert into users(email,name,password_hash) values($1,$2,$3) returning id',
+        [sender, 'Fictional staff', 'unused-fixture-hash'])).rows;
+      await pool.query("insert into memberships(company_id,user_id,role) values($1,$2,'admin')", [company.id, user.id]);
+      const ticket = await createTicket(company.id, user.id, 'admin', {
+        type: 'incident', subject: 'Existing ticket', description: 'Migration fixture', impact: 2, urgency: 2,
+      });
+      await pool.query(`insert into people_audit(company_id,actor_user_id,action,details,created_at)
+        values($1,$2,'recovery.restored','{}',now() - interval '1 day')`, [company.id, user.id]);
+      await pool.query(`insert into delivery_jobs(company_id,ticket_id,kind,event_key,payload,status,provider_id,
+        managed_request,managed_claim,managed_receipt_seen,created_at,last_error)
+        values ($1,$2,'ticket_reply','history-accepted','fixture-payload','accepted','fixture-provider-ref',$3,null,true,now() - interval '2 days',null),
+               ($1,$2,'ticket_reply','history-retry','fixture-payload','retry',null,$3,$4,false,now() - interval '2 days','Fixture worker error')`,
+        [company.id, ticket.id, 'fixture-frozen-request', randomUUID()]);
+      const [fresh] = await getDb().transaction(tx => queueMail(tx, company.id, 'ticket_reply', 'fresh-mail', {
+        toAddress: 'recipient@example.invalid', subject: 'New delivery', body: 'Fictional message',
+      }));
+
+      await migrate(drizzle(pool), { migrationsFolder: './drizzle' });
+
+      const { rows: history } = await pool.query(`select id, status, provider_id, payload, managed_request, managed_claim, managed_receipt_seen
+        from delivery_jobs where company_id=$1 and event_key like 'history-%' order by event_key`, [company.id]);
+      assert.deepEqual(history.map(job => job.status), ['accepted', 'restored']);
+      assert.equal(history[0].provider_id, 'fixture-provider-ref');
+      for (const job of history) {
+        assert.equal(job.payload, '');
+        assert.equal(job.managed_request, null);
+        assert.equal(job.managed_claim, null);
+        assert.equal(job.managed_receipt_seen, false);
+        await assert.rejects(retryJob(company.id, job.id), /Only failed or not-configured/);
+      }
+      const submitted = [];
+      const counts = await runJobs(async (_url, init) => {
+        submitted.push(assertSigned(init).get('idempotency-key'));
+        return Response.json({ status: 'accepted', provider_message_id: 'fixture-fresh-receipt' });
+      }, company.id);
+      assert.deepEqual(submitted, [fresh.id]);
+      assert.deepEqual(counts, { processed: 1, accepted: 1 });
+
+      const reply = await ingestInbound(company.id, {
+        messageId: '<fixture-reply@example.invalid>', sender, subject: 'Re: Existing ticket',
+        body: 'A reply to the existing ticket.', inReplyTo: '<fixture-provider-ref@example.invalid>',
+      });
+      assert.equal(reply.ticketId, ticket.id);
+      assert.ok(reply.ticketMessageId);
+    } finally {
+      await getSql().end();
+      process.env.DATABASE_URL = previousUrl;
+    }
+  });
 });

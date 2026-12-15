@@ -5,10 +5,9 @@ import { randomUUID } from 'node:crypto';
 import { fixture } from './integration-support.mjs';
 import { createArticle, publishArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { createChange, approveChange, updateChange } from '../lib/changes/service.ts';
-import { queueMail } from '../lib/jobs/queue.ts';
-import { runJobs } from '../lib/jobs/worker.ts';
+import { queueMail, seal, unseal } from '../lib/jobs/queue.ts';
+import { listJobs, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
-import { unseal } from '../lib/jobs/queue.ts';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
 import { createSession, resetPassword } from '../lib/auth/service.ts';
@@ -98,6 +97,12 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   await transferAsset(companyId,userId,'admin',historyAsset.id,null,formerMember.id);
   await sql`delete from memberships where company_id=${companyId} and user_id=${formerMember.id}`;
   const problem=await createProblem(companyId,userId,'admin',{number:'PR-RESTORE-1',title:'Restore integrity',description:'Reject foreign ticket references'});
+  const payload = { toAddress: 'recipient@example.invalid', subject: 'Fictional reply', body: 'Fixture only' };
+  const request = seal(JSON.stringify({ to: [payload.toAddress], subject: payload.subject, text: payload.body }));
+  const [retry] = await sql`insert into delivery_jobs
+    (company_id, ticket_id, kind, event_key, payload, status, attempts, managed_request, next_at)
+    values (${companyId}, ${ticket.id}, 'ticket_reply', 'restore-mail-history', ${seal(payload)}, 'retry', 1, ${request}, now() - interval '1 minute') returning id`;
+  await sql`insert into delivery_attempts(job_id, status, detail) values (${retry.id}, 'retry', 'Fixture attempt')`;
   const backup=await backupCompany(companyId,userId,'admin');
   const backupJson=JSON.stringify(backup);
   assert.doesNotMatch(backupJson,/password_hash|token_hash/);
@@ -116,6 +121,28 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   await assert.rejects(()=>restoreCompany(foreignReference,companyId,userId,'admin'),/foreign UUID reference/);
   const [{ password_hash: previousPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
   const restored=await restoreCompany(backup,companyId,userId,'admin');
+  let providerCalls = 0;
+  const counts = await runJobs(async () => {
+    providerCalls++;
+    return Response.json({ status: 'accepted', provider_message_id: 'fixture-receipt' });
+  }, restored.company);
+  assert.equal(providerCalls, 0);
+  assert.deepEqual(counts, { processed: 0, accepted: 0 });
+  const restoredJobs = await listJobs(restored.company);
+  const accepted = restoredJobs.find(job => job.eventKey === 'jobs-once-test');
+  assert.equal(accepted?.status, 'accepted');
+  assert.equal(accepted.providerId, 'local-fake');
+  const history = restoredJobs.find(job => job.eventKey === 'restore-mail-history');
+  assert.ok(history);
+  assert.notEqual(history.id, retry.id);
+  assert.equal(history.status, 'restored');
+  assert.equal(history.attempts, 1);
+  assert.deepEqual(history.deliveryAttempts.map(({ status, detail }) => ({ status, detail })), [
+    { status: 'retry', detail: 'Fixture attempt' },
+  ]);
+  const [state] = await sql`select payload, managed_request, managed_claim, managed_receipt_seen from delivery_jobs where id=${history.id}`;
+  assert.deepEqual({ ...state }, { payload: '', managed_request: null, managed_claim: null, managed_receipt_seen: false });
+  await assert.rejects(retryJob(restored.company, history.id), /Only failed or not-configured/);
   const [{ password_hash: restoredPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
   assert.equal(restoredPasswordHash,previousPasswordHash);
   const [restoredHistory]=await sql`select count(*)::int as n from asset_history h join assets a on a.id=h.asset_id where a.company_id=${restored.company} and h.from_custodian_id in (select id from users where email=${formerMember.email})`;
