@@ -238,7 +238,9 @@ export async function reassignInactiveApprovals(companyId: string, actorUserId: 
   return getDb().transaction(async (tx) => {
     const request = await companyRequest(tx, companyId, requestId, true);
     if (request.status !== 'pending_approval') throw new ConflictError('Request is not awaiting approval');
-    const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId)); let changed = 0;
+    // Resolve the manager first so the owner is chosen independently.
+    const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId)).orderBy(asc(catalogApprovals.stage));
+    let changed = 0;
     for (const step of steps.filter((s) => s.decision === 'pending')) {
       if (step.approverId && await findActiveUser(tx, companyId, step.approverId)) continue;
       changed += await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, step.approverId, step.id);
@@ -255,7 +257,18 @@ export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecuto
   for (const step of steps.filter((item) => item.decision === 'pending' && item.approverId === excludeUserId && (!onlyStepId || item.id === onlyStepId))) {
     const used = steps.filter((item) => item.id !== step.id).flatMap((item) => [item.approverId, item.decisionBy].filter((id): id is string => !!id));
     if (excludeUserId) used.push(excludeUserId);
-    const approverId = await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, used);
+    let preferred: string | null | undefined;
+    if (!excludeUserId) {
+      if (step.stage === 'manager') {
+        const requester = await findActiveUser(tx, request.companyId, request.requesterId);
+        preferred = requester?.membership.managerId;
+      } else {
+        const [form] = await tx.select({ serviceOwnerId: catalogForms.serviceOwnerId }).from(catalogForms)
+          .where(and(eq(catalogForms.id, request.formId), eq(catalogForms.companyId, request.companyId)));
+        preferred = form?.serviceOwnerId;
+      }
+    }
+    const approverId = await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, used, preferred, step.stage === 'manager');
     await tx.update(catalogApprovals).set({ approverId }).where(eq(catalogApprovals.id, step.id));
     step.approverId = approverId;
     reassigned.push({ stage: step.stage, approverId });

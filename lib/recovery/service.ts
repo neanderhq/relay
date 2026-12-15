@@ -131,6 +131,7 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
     }
     const restoredApprovers: Array<{ approvalId: string; approverId: string }> = [];
     const pendingApprovals: Array<{ restored_id: string; source_id: string; source_request_id: string; approver_id: string }> = [];
+    const catalogOwners: Array<{ restored_id: string; source_id: string; owner_id: string }> = [];
     let restoredActor = false;
     let restoredCompany:BackupRow|undefined;
     for(const table of ['companies',...tableOrder]) for(const original of manifest.tables[table]??[]){
@@ -163,7 +164,13 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
         row.owner_email=null;
         row.recovery_owner_version=0;
       }
-      if (table === 'catalog_forms') row.service_owner_id = null;
+      if (table === 'catalog_forms') {
+        if (typeof row.id === 'string' && typeof original.id === 'string'
+          && typeof original.service_owner_id === 'string' && original.service_owner_id === row.service_owner_id) {
+          catalogOwners.push({ restored_id: row.id, source_id: original.id, owner_id: original.service_owner_id });
+        }
+        row.service_owner_id = null;
+      }
       if (table === 'catalog_approvals') {
         if (typeof row.id === 'string' && typeof row.approver_id === 'string') {
           restoredApprovers.push({ approvalId: row.id, approverId: row.approver_id });
@@ -202,6 +209,22 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
     if (!restoredActor) {
       await tx.unsafe("INSERT INTO memberships(company_id,user_id,role,active) VALUES($1,$2,'admin',true)", [companyId, actorUserId]);
       restoredCounts.memberships++;
+    }
+    if (catalogOwners.length) {
+      // Keep a form owner only while the live form still grants the same account that role.
+      await tx.unsafe(`WITH eligible AS (
+        SELECT candidate.restored_id, candidate.owner_id
+        FROM jsonb_to_recordset($3::jsonb) AS candidate(restored_id uuid, source_id uuid, owner_id uuid)
+        JOIN catalog_forms live ON live.id=candidate.source_id AND live.company_id=$2
+          AND live.active AND live.service_owner_id=candidate.owner_id
+        JOIN memberships member ON member.company_id=$1 AND member.user_id=candidate.owner_id AND member.active
+        WHERE member.role=ANY($4::role[])
+        ORDER BY live.id
+        FOR SHARE OF live
+      )
+      UPDATE catalog_forms form SET service_owner_id=eligible.owner_id
+      FROM eligible WHERE form.id=eligible.restored_id AND form.company_id=$1`,
+      [companyId, sourceCompanyId, JSON.stringify(catalogOwners), approverRoles]);
     }
     if (pendingApprovals.length) {
       // Keep grants only when the same live approval still authorizes the restored account.
