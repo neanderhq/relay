@@ -27,6 +27,7 @@ const createdAt = () => timestamp('created_at', { withTimezone: true }).defaultN
 
 export const companies = pgTable('companies', {
   id: id(), name: text('name').notNull(), slug: text('slug').notNull(), timezone: text('timezone').default('UTC').notNull(), ownerEmail: text('owner_email'), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
+  recoveryOwnerVersion: integer('recovery_owner_version').default(0).notNull(),
 }, (t) => [uniqueIndex('companies_slug_idx').on(t.slug)]);
 
 export const departments = pgTable('departments', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), active: boolean('active').default(true).notNull() }, (t) => [uniqueIndex('departments_company_name_idx').on(t.companyId, t.name)]);
@@ -37,7 +38,11 @@ export const users = pgTable('users', { id: id(), email: text('email').notNull()
 export const memberships = pgTable('memberships', { userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), role: role('role').notNull(), managerId: uuid('manager_id').references(() => users.id), departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }), siteId: uuid('site_id').references(() => sites.id, { onDelete: 'set null' }), groupId: uuid('group_id').references(() => groups.id, { onDelete: 'set null' }), active: boolean('active').default(true).notNull() }, (t) => [primaryKey({ columns: [t.userId, t.companyId] })]);
 
 export const invitations = pgTable('invitations', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), email: text('email').notNull(), role: role('role').notNull(), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), invitedBy: uuid('invited_by').notNull().references(() => users.id), createdAt: createdAt() }, (t) => [uniqueIndex('invitations_token_hash_idx').on(t.tokenHash)]);
-export const recoveryTokens = pgTable('recovery_tokens', { id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), createdAt: createdAt(), passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }) }, (t) => [uniqueIndex('recovery_token_hash_idx').on(t.tokenHash)]);
+export const recoveryTokens = pgTable('recovery_tokens', {
+  id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), createdAt: createdAt(), passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }),
+  breakGlassCompanyId: uuid('break_glass_company_id').references(() => companies.id, { onDelete: 'cascade' }),
+  breakGlassOwnerVersion: integer('break_glass_owner_version'),
+}, (t) => [uniqueIndex('recovery_token_hash_idx').on(t.tokenHash)]);
 export const sessions = pgTable('sessions', { id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), revokedAt: timestamp('revoked_at', { withTimezone: true }), createdAt: createdAt() }, (t) => [uniqueIndex('sessions_token_hash_idx').on(t.tokenHash)]);
 export const peopleAudit = pgTable('people_audit', {
   id: id(),

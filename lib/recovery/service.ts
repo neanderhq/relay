@@ -112,7 +112,13 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
       if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
-      if(table==='companies'){row.id=companyId;row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;row.name=`${String(row.name)} (restored)`;}
+      if(table==='companies'){
+        row.id=companyId;
+        row.slug=`${String(row.slug).slice(0,38)}-restored-${companyId.slice(0,8)}`;
+        row.name=`${String(row.name)} (restored)`;
+        // Recovery grants are excluded from backups. Restored companies start at version zero.
+        row.recovery_owner_version=0;
+      }
       if(table==='ticket_attachments')row.storage_key=`recovery/${companyId}/${String(row.id)}`;
       if (table === 'delivery_jobs') {
         // Accepted receipts still identify ticket threads. Restored rows never authorize a send.
