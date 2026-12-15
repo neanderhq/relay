@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { WorkspaceSignIn, useWorkspaceRequest } from '../../components/workspace-session';
-import { clearDraft, draftStorageKey, readDraft, writeDraft } from '../../lib/drafts.ts';
+import { clearDraft, draftStorageKey, getDraftStorage, readDraft, writeDraft } from '../../lib/drafts.ts';
 const inviteRoles = [
   ['requester', 'Employee · submit and track requests'],
   ['approver', 'Approver · review assigned requests'],
@@ -49,7 +49,7 @@ export default function PeoplePage() {
       const { user } = await response.json();
       if (!await load(user.companyId)) return;
       const key = draftStorageKey(user.id, `directory:${user.companyId}`);
-      setDirectory(readDraft(window.sessionStorage, key));
+      setDirectory(readDraft(getDraftStorage('sessionStorage'), key));
       setDirectoryKey(key);
       setCompany(user.companyId);
     }
@@ -79,7 +79,7 @@ export default function PeoplePage() {
   }
 
   function saveDirectory(fields: Record<string, string>) {
-    writeDraft(window.sessionStorage, directoryKey, fields);
+    writeDraft(getDraftStorage('sessionStorage'), directoryKey, fields);
     setDirectory(fields);
   }
 
@@ -90,7 +90,7 @@ export default function PeoplePage() {
     const saved = await post('', { type: fields.get('type'), name: fields.get('name'), sensitive: fields.has('sensitive') });
     const current = new FormData(form);
     if (saved && ['type', 'name', 'sensitive'].every((key) => fields.get(key) === current.get(key))) {
-      clearDraft(window.sessionStorage, directoryKey);
+      clearDraft(getDraftStorage('sessionStorage'), directoryKey);
       setDirectory({});
     }
   }

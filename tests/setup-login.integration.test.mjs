@@ -288,6 +288,10 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const queued = await createTicket(company.id, identity.id, 'admin', {
     type: 'incident', subject: 'Fictional printer issue', description: 'The printer stopped responding.', impact: 3, urgency: 3,
   });
+  const applyBulk = page.getByRole('button', { name: 'Apply bulk update' });
+  const bulkForm = page.locator('form').filter({ has: applyBulk });
+  const bulkStatus = bulkForm.locator('select[name="status"]');
+  const resolution = bulkForm.getByRole('textbox', { name: /^Resolution/ });
 
   await t.test('denied bulk update hides the queue and preserves unsent drafts', async () => {
     await page.goto(`${serverOrigin}/login`);
@@ -295,14 +299,12 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await openTickets();
     const subject = page.getByRole('textbox', { name: 'Subject', exact: true });
     const details = page.getByRole('textbox', { name: 'Details', exact: true });
-    const resolution = page.getByRole('textbox', { name: /^Resolution/ });
     const checkbox = page.getByRole('checkbox', { name: `Select ${queued.subject}` });
-    const applyBulk = page.getByRole('button', { name: 'Apply bulk update' });
     await subject.fill('Unsent request for a monitor');
     await details.fill('The spare monitor needs a stand.');
     await checkbox.press('Space');
     await expect(checkbox).toBeChecked();
-    await page.locator('form').filter({ has: applyBulk }).getByLabel('Status', { exact: true }).selectOption('resolved');
+    await bulkStatus.selectOption('resolved');
     await resolution.fill('The replacement printer is ready.');
 
     assert.equal(await submitAfterReset(applyBulk, 'POST', '/api/tickets/bulk'), 401);
@@ -372,6 +374,51 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   await page.goto(`${serverOrigin}/login`);
   await signIn();
+
+  await t.test('signed-in administration works when draft storage getters throw', async () => {
+    await page.addInitScript(() => {
+      for (const name of ['sessionStorage', 'localStorage']) {
+        Object.defineProperty(window, name, {
+          get() { throw new DOMException('Storage access denied', 'SecurityError'); },
+        });
+      }
+    });
+
+    await page.goto(`${serverOrigin}/people`);
+    const directoryName = page.getByRole('textbox', { name: 'Name', exact: true });
+    const create = page.getByRole('button', { name: 'Create', exact: true });
+    await directoryName.fill('Fictional support department');
+    await expect(directoryName).toHaveValue('Fictional support department');
+    const [directoryResponse] = await Promise.all([apiResponse('POST', '/api/people'), create.press('Enter')]);
+    assert.equal(directoryResponse.status(), 201);
+    await expect(directoryName).toHaveValue('');
+
+    await openTickets();
+    const subject = page.getByRole('textbox', { name: 'Subject', exact: true });
+    const details = page.getByRole('textbox', { name: 'Details', exact: true });
+    const submit = page.getByRole('button', { name: 'Submit ticket' });
+    const newSubject = 'Fictional headset request';
+    await subject.fill(newSubject);
+    await details.fill('A headset is needed for support calls.');
+    await expect(subject).toHaveValue(newSubject);
+    await expect(details).toHaveValue('A headset is needed for support calls.');
+    const [ticketResponse] = await Promise.all([apiResponse('POST', '/api/tickets'), submit.press('Enter')]);
+    assert.equal(ticketResponse.status(), 201);
+    await expect(subject).toHaveValue('');
+    await expect(details).toHaveValue('');
+
+    const checkbox = page.getByRole('checkbox', { name: `Select ${newSubject}` });
+    await checkbox.press('Space');
+    await expect(checkbox).toBeChecked();
+    await bulkStatus.selectOption('resolved');
+    await resolution.fill('A spare headset was issued.');
+    await expect(resolution).toHaveValue('A spare headset was issued.');
+    const [bulkResponse] = await Promise.all([apiResponse('POST', '/api/tickets/bulk'), applyBulk.press('Enter')]);
+    assert.equal(bulkResponse.status(), 200);
+    await expect(resolution).toHaveValue('');
+  });
+
+  await page.goto(serverOrigin);
   await signOut.click();
   await expect(signInLink).toBeVisible();
 });
