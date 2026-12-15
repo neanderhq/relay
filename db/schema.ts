@@ -1,4 +1,4 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { boolean, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export const role = pgEnum('role', ['admin', 'it_manager', 'technician', 'requester', 'approver']);
@@ -37,7 +37,7 @@ export const users = pgTable('users', { id: id(), email: text('email').notNull()
 export const memberships = pgTable('memberships', { userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), role: role('role').notNull(), managerId: uuid('manager_id').references(() => users.id), departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }), siteId: uuid('site_id').references(() => sites.id, { onDelete: 'set null' }), groupId: uuid('group_id').references(() => groups.id, { onDelete: 'set null' }), active: boolean('active').default(true).notNull() }, (t) => [primaryKey({ columns: [t.userId, t.companyId] })]);
 
 export const invitations = pgTable('invitations', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), email: text('email').notNull(), role: role('role').notNull(), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), invitedBy: uuid('invited_by').notNull().references(() => users.id), createdAt: createdAt() }, (t) => [uniqueIndex('invitations_token_hash_idx').on(t.tokenHash)]);
-export const recoveryTokens = pgTable('recovery_tokens', { id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), createdAt: createdAt() }, (t) => [uniqueIndex('recovery_token_hash_idx').on(t.tokenHash)]);
+export const recoveryTokens = pgTable('recovery_tokens', { id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), createdAt: createdAt() }, (t) => [uniqueIndex('recovery_token_hash_idx').on(t.tokenHash), index('recovery_tokens_user_created_idx').on(t.userId, t.createdAt)]);
 export const sessions = pgTable('sessions', { id: id(), userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), revokedAt: timestamp('revoked_at', { withTimezone: true }), createdAt: createdAt() }, (t) => [uniqueIndex('sessions_token_hash_idx').on(t.tokenHash)]);
 export const peopleAudit = pgTable('people_audit', {
   id: id(),
@@ -207,6 +207,8 @@ export const deliveryJobs = pgTable('delivery_jobs', {
   managedClaim: uuid('managed_claim'),
 }, (t) => [uniqueIndex('delivery_jobs_event_key_idx').on(t.companyId, t.eventKey),
   index('delivery_jobs_outbound_message_idx').on(t.companyId, t.outboundMessageId),
+  index('delivery_jobs_public_reset_work_idx').on(t.kind, t.nextAt)
+    .where(sql`${t.eventKey} LIKE 'password-reset:%'`),
   index('delivery_jobs_provider_id_idx').on(t.companyId, t.providerId)]);
 export const deliveryAttempts = pgTable('delivery_attempts', { id: id(), jobId: uuid('job_id').notNull().references(() => deliveryJobs.id, { onDelete: 'cascade' }), status: text('status').notNull(), detail: text('detail').notNull(), createdAt: createdAt() });
 
