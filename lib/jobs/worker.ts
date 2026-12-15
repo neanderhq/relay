@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
-import { deliveryAttempts, deliveryJobs } from '../../db/schema.ts';
+import { deliveryAttempts, deliveryJobs, recoveryTokens } from '../../db/schema.ts';
 import { MailApiError, managedMailConfigured, readSendReceipt, ticketReplyAddress, type MailTransport } from '../mail/managed.ts';
 import { escapeEmailHtml as escapeHtml, RELAY_EMAIL_V2, renderFormattedEmail } from './email.ts';
-import { seal, unseal } from './queue.ts';
+import { deliveryJobDoneAt, publicRecoveryJobPrefix, recoveryTokenHours, seal, unseal } from './queue.ts';
 
 export type MailPayload = {
   toAddress?: string; email?: string; subject: string; body?: string; text?: string;
@@ -13,14 +13,17 @@ export type MailPayload = {
 };
 type Job = {
   id: string; kind: string; payload: string; attempts: number;
+  event_key: string; created_at: Date;
   managed_request: string | null; managed_receipt_seen: boolean; ticket_id: string | null;
 };
 type JobResult = {
   status: string; detail: string; nextAt?: Date; providerId?: string; receiptSeen?: boolean; noAttempt?: boolean;
 };
 
-const done = new Date('9999-12-31T00:00:00Z');
+const publicRecoveryReceiptWindowMs = (recoveryTokenHours * 60 + 30) * 60_000;
+const recoveryIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const after = (milliseconds: number) => new Date(Date.now() + milliseconds);
+class RecoveryLinkUnavailable extends Error {}
 
 export function renderEmail(subject: string, text: string, actionUrl?: string, actionLabel?: string) {
   const safe = escapeHtml(text).replaceAll('\n', '<br>');
@@ -58,12 +61,12 @@ export function prepareMail(payload: MailPayload, ticketId?: string | null):
   return { request: JSON.stringify({ to: [to], subject: payload.subject, ...rendered, ...(replyTo ? { reply_to: replyTo } : {}) }) };
 }
 
-async function reconcile(job: Job, claim: string, transport: MailTransport): Promise<JobResult> {
+async function reconcile(job: Job, claim: string, transport: MailTransport, allowSubmission = true): Promise<JobResult> {
   if (job.kind.startsWith('asset.') && !job.payload.startsWith('v1.')) {
     return { status: 'not_configured', detail: 'Asset reminder event has no notification recipient', noAttempt: true };
   }
   let request: string | undefined;
-  const receiptOnly = job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5);
+  const receiptOnly = !allowSubmission || job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5);
   if (!receiptOnly) {
     if (job.managed_request) {
       try {
@@ -104,6 +107,10 @@ async function reconcile(job: Job, claim: string, transport: MailTransport): Pro
           receiptSeen: true, nextAt: receipt.retry_at ? after(60_000) : after(15 * 60_000) };
     }
   } catch (error) {
+    if (error instanceof RecoveryLinkUnavailable) {
+      return { status: 'uncertain', detail: 'Reset link is no longer usable; checking for an existing receipt',
+        nextAt: after(60_000), noAttempt: true };
+    }
     if (error instanceof MailApiError && error.status === 409) {
       return { status: 'uncertain', detail: 'Managed send key conflicted with the frozen request; review required' };
     }
@@ -119,6 +126,35 @@ async function reconcile(job: Job, claim: string, transport: MailTransport): Pro
     return { status: 'retry', detail: 'Managed queue acknowledgement unavailable; retrying the same key and request',
       nextAt: after(60_000 * 2 ** (job.attempts + 1)) };
   }
+}
+
+async function recoveryGrantIsLive(id: string) {
+  if (!recoveryIdPattern.test(id)) return false;
+  const [grant] = await getDb().select({ expiresAt: recoveryTokens.expiresAt }).from(recoveryTokens)
+    .where(and(eq(recoveryTokens.id, id), isNull(recoveryTokens.usedAt)));
+  return Boolean(grant && grant.expiresAt.getTime() > Date.now());
+}
+
+async function reconcilePublicRecovery(job: Job, claim: string, transport: MailTransport): Promise<JobResult> {
+  const deadline = job.created_at.getTime() + publicRecoveryReceiptWindowMs;
+  const hasFrozenSend = Boolean(job.managed_request || job.managed_receipt_seen);
+  if (Date.now() >= deadline && hasFrozenSend) {
+    return { status: 'uncertain', detail: 'Reset delivery receipt window ended; review required', noAttempt: true };
+  }
+  const grantId = job.event_key.slice(publicRecoveryJobPrefix.length);
+  const canSubmit = async () => await recoveryGrantIsLive(grantId) && Date.now() < deadline;
+  const allowSubmission = !job.managed_receipt_seen && job.attempts < 5 && await canSubmit();
+  if (!allowSubmission && !hasFrozenSend) {
+    return { status: 'expired', detail: 'Reset link is no longer usable', noAttempt: true };
+  }
+  const guardedTransport: MailTransport = async (input, init) => {
+    // Signing and freezing the request can take time. Recheck the grant at dispatch.
+    if (init?.method === 'POST' && !await canSubmit()) throw new RecoveryLinkUnavailable();
+    return transport(input, init);
+  };
+  const result = await reconcile(job, claim, guardedTransport, allowSubmission);
+  if (result.nextAt && result.nextAt.getTime() > deadline) result.nextAt = new Date(deadline);
+  return result;
 }
 
 export async function runJobs(transport: MailTransport = fetch, companyId?: string) {
@@ -138,13 +174,16 @@ export async function runJobs(transport: MailTransport = fetch, companyId?: stri
       RETURNING *`);
     const [job] = claimed.rows as unknown as Job[];
     if (!job) break;
-    const result = await reconcile(job, claim, transport);
+    const publicRecovery = job.kind === 'password_reset' && job.event_key.startsWith(publicRecoveryJobPrefix);
+    const result = publicRecovery
+      ? await reconcilePublicRecovery(job, claim, transport)
+      : await reconcile(job, claim, transport);
     await db.transaction(async (tx) => {
       const [updated] = await tx.update(deliveryJobs).set({
         status: result.status, attempts: job.attempts + (result.noAttempt ? 0 : 1),
         managedClaim: null, ...(result.receiptSeen ? { managedReceiptSeen: true } : {}),
         lastError: ['accepted', 'queued'].includes(result.status) ? null : result.detail,
-        providerId: result.providerId, nextAt: result.nextAt ?? done,
+        providerId: result.providerId, nextAt: result.nextAt ?? deliveryJobDoneAt,
       }).where(and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.managedClaim, claim))).returning({ id: deliveryJobs.id });
       if (!updated) return;
       await tx.insert(deliveryAttempts).values({ jobId: job.id, status: result.status, detail: result.detail });
