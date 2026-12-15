@@ -148,6 +148,13 @@
       "when": 1795451100000,
       "tag": "0021_restored_delivery_history",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795451200000,
+      "tag": "0022_recovery_credential_epoch",
+      "breakpoints": true
     }
   ]
 }
