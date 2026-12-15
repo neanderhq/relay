@@ -2,6 +2,7 @@ import { and, asc, eq, isNull, ne, notInArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { assetHistory, assets, catalogRequests, departments, groups, invitations, memberships, peopleAudit, recoveryTokens, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
 import { initializePassword, lockIdentity, managedIdentity } from '../auth/managed-identity.ts';
+import { pendingInvitations } from '../auth/invitation-state.ts';
 import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
 import { reassignInactiveApprovalsInTransaction } from '../catalog/service.ts';
@@ -75,7 +76,10 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     if (!user || !membership) throw new NotFoundError('Person not found');
     const row = { user, membership };
     if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
-    const removingAdmin = row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
+    if (input.active === true && (await pendingInvitations(tx, targetUserId, companyId).limit(1)).length) {
+      throw new ConflictError('The employee must accept an invitation before activation');
+    }
+    const removingAdmin = user.active && membership.active && membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
     if (removingAdmin) {
       // Lock every admin membership first so two concurrent demotions cannot both see "another admin remains".
       const admins = await tx.select({ userId: memberships.userId, userActive: users.active }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true))).orderBy(asc(memberships.userId)).for('update', { of: memberships });

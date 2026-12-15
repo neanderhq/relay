@@ -3,6 +3,7 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { employeeImports, invitations, memberships, peopleAudit, users, departments, sites, groups } from '../../db/schema.ts';
 import { hashPassword, newOpaqueToken, tokenDigest } from '../auth/crypto.ts';
+import { AWAITING_INVITATION } from '../auth/invitation-state.ts';
 import type { Role } from '../auth/authorization.ts';
 import { ConflictError, NotFoundError } from '../validation.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
@@ -71,9 +72,9 @@ export async function applyImport(companyId: string, actorUserId: string, actorR
         if (value && !ref) throw new ConflictError('Directory changed since preview');
         refs.push(ref?.id ?? null);
       }
-      const [user] = await tx.insert(users).values({ email, name, passwordHash: await hashPassword(randomUUID() + randomUUID()) }).returning();
-      await tx.insert(memberships).values({ companyId, userId: user.id, role: role as Role, departmentId: refs[0], siteId: refs[1], groupId: refs[2] });
-      await tx.insert(peopleAudit).values({ companyId, actorUserId, targetUserId: user.id, action: 'person.awaiting_invitation', details: { batchId } });
+      const [user] = await tx.insert(users).values({ email, name, active: false, passwordHash: await hashPassword(randomUUID() + randomUUID()) }).returning();
+      await tx.insert(memberships).values({ companyId, userId: user.id, role: role as Role, active: false, departmentId: refs[0], siteId: refs[1], groupId: refs[2] });
+      await tx.insert(peopleAudit).values({ companyId, actorUserId, targetUserId: user.id, action: AWAITING_INVITATION, details: { batchId } });
       await inviteInTransaction(tx, companyId, actorUserId, email, role as Role, `import:${batch.id}:${row.row}`);
     }
     const [applied] = await tx.update(employeeImports).set({ appliedAt: new Date() }).where(eq(employeeImports.id, batch.id)).returning();
