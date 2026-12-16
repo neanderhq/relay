@@ -267,6 +267,14 @@ export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecuto
   const reassigned: { approverId: string; stage: ApprovalStage }[] = [];
   for (const step of steps.filter((item) => item.decision === 'pending' && item.approverId === excludeUserId && (!onlyStepId || item.id === onlyStepId))) {
     const used = steps.filter((item) => item.id !== step.id).flatMap((item) => [item.approverId, item.decisionBy].filter((id): id is string => !!id));
+    const mustReserveOwner = step.stage === 'manager' && steps.some((sibling) => sibling.stage === 'service_owner'
+      && sibling.decision === 'pending' && sibling.approverId === null);
+    const [form] = !excludeUserId || mustReserveOwner
+      ? await tx.select({ owner: catalogForms.serviceOwnerId, requiresOwner: catalogForms.requiresConfiguredOwner })
+        .from(catalogForms).where(and(eq(catalogForms.id, request.formId), eq(catalogForms.companyId, request.companyId))).for('share')
+      : [];
+    // Keep the configured owner available for the pending owner stage during either manager repair path.
+    if (mustReserveOwner && form?.requiresOwner && form.owner) used.push(form.owner);
     let preferred: string | null | undefined;
     let lastResort: string | undefined;
     let mustUseConfiguredOwner = false;
@@ -275,27 +283,18 @@ export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecuto
       if (onlyStepId && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role !== 'admin') {
         used.push(actorUserId);
       }
+    } else if (step.stage === 'manager') {
+      used.push(actorUserId);
+      preferred = (await findActiveUser(tx, request.companyId, request.requesterId))?.membership.managerId;
     } else {
-      const [form] = await tx.select({ owner: catalogForms.serviceOwnerId, requiresOwner: catalogForms.requiresConfiguredOwner })
-        .from(catalogForms).where(and(eq(catalogForms.id, request.formId), eq(catalogForms.companyId, request.companyId))).for('share');
-      if (step.stage === 'manager') {
-        if (form?.requiresOwner && steps.some((sibling) => sibling.stage === 'service_owner'
-          && sibling.decision === 'pending' && sibling.approverId === null)) {
-          const requiredOwner = await requireConfiguredOwner(tx, request.companyId, form.owner, [request.requesterId, ...used]);
-          used.push(requiredOwner);
-        }
-        used.push(actorUserId);
-        preferred = (await findActiveUser(tx, request.companyId, request.requesterId))?.membership.managerId;
-      } else {
-        preferred = form?.owner;
-        // Only an explicit administrator repair may assign its operator on an ownerless form.
-        const mayAssignActor = Boolean(onlyStepId)
-          && (preferred === actorUserId || (form?.owner === null && !form.requiresOwner))
-          && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role === 'admin';
-        mustUseConfiguredOwner = (mayAssignActor && preferred === actorUserId) || form?.requiresOwner === true;
-        if (!mayAssignActor) used.push(actorUserId);
-        else if (!mustUseConfiguredOwner) lastResort = actorUserId;
-      }
+      preferred = form?.owner;
+      // Only an explicit administrator repair may assign its operator on an ownerless form.
+      const mayAssignActor = Boolean(onlyStepId)
+        && (preferred === actorUserId || (form?.owner === null && !form.requiresOwner))
+        && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role === 'admin';
+      mustUseConfiguredOwner = (mayAssignActor && preferred === actorUserId) || form?.requiresOwner === true;
+      if (!mayAssignActor) used.push(actorUserId);
+      else if (!mustUseConfiguredOwner) lastResort = actorUserId;
     }
     const approverId = mustUseConfiguredOwner
       ? await requireConfiguredOwner(tx, request.companyId, preferred, [request.requesterId, ...used])
