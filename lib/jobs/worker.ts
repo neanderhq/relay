@@ -4,7 +4,7 @@ import { getDb } from '../../db/client.ts';
 import { deliveryAttempts, deliveryJobs, memberships, recoveryTokens, users } from '../../db/schema.ts';
 import { MailApiError, managedMailConfigured, readSendReceipt, ticketReplyAddress, type MailTransport } from '../mail/managed.ts';
 import { escapeEmailHtml as escapeHtml, RELAY_EMAIL_V2, renderFormattedEmail } from './email.ts';
-import { deliveryJobDoneAt, publicRecoveryJobPrefix, recoveryTokenHours, seal, unseal } from './queue.ts';
+import { deliveryJobDoneAt, managedRequestRejectedDetail, publicRecoveryJobPrefix, recoveryTokenHours, seal, unseal } from './queue.ts';
 
 export type MailPayload = {
   toAddress?: string; email?: string; subject: string; body?: string; text?: string;
@@ -153,7 +153,7 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
       return { status: 'uncertain', detail: 'Saved managed receipt could not be read; checking again', nextAt: after(60_000) };
     }
     if (error instanceof MailApiError && [400, 413, 422].includes(error.status)) {
-      return { status: 'failed', detail: 'Managed email rejected the request format' };
+      return { status: 'failed', detail: managedRequestRejectedDetail };
     }
     if (job.attempts >= 4) {
       return { status: 'uncertain', detail: 'Managed queue acknowledgement remains unavailable; checking the same key without submitting again', nextAt: after(60_000) };

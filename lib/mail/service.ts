@@ -1,7 +1,7 @@
-import { and, eq, inArray, isNull, notExists, notInArray, or } from 'drizzle-orm';
+import { and, eq, inArray, or } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { deliveryAttempts, deliveryJobs, mailboxMessages, ticketAudit, ticketMessages, tickets, users, memberships } from '../../db/schema.ts';
-import { queueMail, seal, unseal } from '../jobs/queue.ts';
+import { managedRequestRejectedDetail, queueMail, seal, unseal } from '../jobs/queue.ts';
 import { visibleTicket } from '../tickets/access.ts';
 import { createTicketInTransaction, staffRoles } from '../tickets/service.ts';
 import { recordHumanResponse } from '../sla/service.ts';
@@ -118,6 +118,8 @@ async function reauthorizeLegacyMail(tx: DatabaseExecutor, job: typeof deliveryJ
   recipientUserId: string, input: OutboundInput) {
   const conflict = new ConflictError('No matching unsent legacy staff message can be reauthorized');
   if (job?.kind !== 'ticket_reply' || (job.ticketId && job.ticketId !== input.ticketId)) throw conflict;
+  if (job.managedClaim || job.managedReceiptSeen || job.providerId !== null || job.outboundMessageId !== null) throw conflict;
+  if (!['pending', 'held', 'not_configured', 'failed'].includes(job.status)) throw conflict;
 
   let stored: unknown;
   try { stored = unseal(job.payload); }
@@ -128,18 +130,22 @@ async function reauthorizeLegacyMail(tx: DatabaseExecutor, job: typeof deliveryJ
       payload.subject !== input.subject || payload.body !== input.body ||
       (payload.ticketId ?? null) !== (input.ticketId ?? null)) throw conflict;
 
-  // Update only the original job. A claim, frozen request or recorded submission
-  // may mean the provider already accepted it under this job's ID.
+  // The job is locked while we read its history. A format rejection only rules
+  // out acceptance for that attempt, so every earlier attempt must also be safe.
+  const history = await tx.select({ status: deliveryAttempts.status, detail: deliveryAttempts.detail })
+    .from(deliveryAttempts).where(eq(deliveryAttempts.jobId, job.id));
+  const submissions = history.filter(({ status }) => !['held', 'not_configured', 'qa_blocked'].includes(status));
+  if (job.managedRequest === null) {
+    if (job.status === 'failed' || job.attempts !== 0 || submissions.length !== 0) throw conflict;
+  } else if (submissions.length < Math.max(1, job.attempts) ||
+      submissions.some(({ status, detail }) => status !== 'failed' || detail !== managedRequestRejectedDetail)) {
+    throw conflict;
+  }
+
+  // Keep the original job ID and frozen request for the provider retry.
   const [updated] = await tx.update(deliveryJobs).set({
-    payload: seal({ ...payload, recipientUserId }), status: 'pending', nextAt: new Date(), lastError: null,
-  }).where(and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.payload, job.payload),
-    inArray(deliveryJobs.status, ['pending', 'held', 'not_configured']), eq(deliveryJobs.attempts, 0),
-    isNull(deliveryJobs.managedClaim), isNull(deliveryJobs.managedRequest), eq(deliveryJobs.managedReceiptSeen, false),
-    isNull(deliveryJobs.providerId), isNull(deliveryJobs.outboundMessageId),
-    notExists(tx.select({ id: deliveryAttempts.id }).from(deliveryAttempts).where(and(
-      eq(deliveryAttempts.jobId, job.id), notInArray(deliveryAttempts.status, ['held', 'not_configured', 'qa_blocked']),
-    ))),
-  )).returning();
+    payload: seal({ ...payload, recipientUserId }), status: 'pending', attempts: 0, nextAt: new Date(), lastError: null,
+  }).where(eq(deliveryJobs.id, job.id)).returning();
   if (!updated) throw conflict;
   return updated;
 }
@@ -148,11 +154,13 @@ async function queueOutbound(tx: DatabaseExecutor, companyId: string, recipientU
   reauthorizeLegacy?: boolean) {
   if (!input.toAddress.includes('@') || !input.idempotencyKey) throw new Error('Valid recipient and idempotency key are required');
   const jobKey = and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey));
-  const [existing] = await tx.select().from(deliveryJobs).where(jobKey);
+  const query = tx.select().from(deliveryJobs).where(jobKey);
   if (reauthorizeLegacy) {
+    const [existing] = await query.for('update');
     const job = await reauthorizeLegacyMail(tx, existing, recipientUserId, input);
     return { ...job, ...input };
   }
+  const [existing] = await query;
   if (existing) return { ...existing, ...input };
   const [queued] = await queueMail(tx, companyId, 'ticket_reply', input.idempotencyKey, {
     toAddress: input.toAddress, recipientUserId, subject: input.subject, body: input.body,

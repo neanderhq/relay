@@ -6,6 +6,7 @@ import { RELAY_EMAIL_V2 } from './email.ts';
 export const publicRecoveryJobPrefix = 'password-reset:';
 export const recoveryTokenHours = 2;
 export const deliveryJobDoneAt = new Date('9999-12-31T00:00:00Z');
+export const managedRequestRejectedDetail = 'Managed email rejected the request format';
 
 function key() {
   const secret = process.env.RELAY_QUEUE_SECRET;
