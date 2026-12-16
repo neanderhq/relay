@@ -1,5 +1,5 @@
-import { relations } from 'drizzle-orm';
-import { boolean, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { relations, sql } from 'drizzle-orm';
+import { boolean, check, date, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 export const role = pgEnum('role', ['admin', 'it_manager', 'technician', 'requester', 'approver']);
 export const ticketType = pgEnum('ticket_type', ['incident', 'service_request']);
@@ -35,7 +35,10 @@ export const sites = pgTable('sites', { id: id(), companyId: uuid('company_id').
 export const groups = pgTable('groups', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), name: text('name').notNull(), sensitive: boolean('sensitive').default(false).notNull(), active: boolean('active').default(true).notNull() }, (t) => [uniqueIndex('groups_company_name_idx').on(t.companyId, t.name)]);
 
 export const users = pgTable('users', { id: id(), email: text('email').notNull(), name: text('name').notNull(), passwordHash: text('password_hash').notNull(), managedIdentity: text('managed_identity'), active: boolean('active').default(true).notNull(), passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }).defaultNow().notNull(), createdAt: createdAt() }, (t) => [uniqueIndex('users_email_idx').on(t.email), uniqueIndex('users_managed_identity_idx').on(t.managedIdentity)]);
-export const memberships = pgTable('memberships', { userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), role: role('role').notNull(), managerId: uuid('manager_id').references(() => users.id), departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }), siteId: uuid('site_id').references(() => sites.id, { onDelete: 'set null' }), groupId: uuid('group_id').references(() => groups.id, { onDelete: 'set null' }), active: boolean('active').default(true).notNull() }, (t) => [primaryKey({ columns: [t.userId, t.companyId] })]);
+export const memberships = pgTable('memberships', { userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), role: role('role').notNull(), managerId: uuid('manager_id').references(() => users.id), departmentId: uuid('department_id').references(() => departments.id, { onDelete: 'set null' }), siteId: uuid('site_id').references(() => sites.id, { onDelete: 'set null' }), groupId: uuid('group_id').references(() => groups.id, { onDelete: 'set null' }), active: boolean('active').default(true).notNull(), awaitingInvitation: boolean('awaiting_invitation').default(false).notNull() }, (t) => [
+  primaryKey({ columns: [t.userId, t.companyId] }),
+  check('memberships_awaiting_invitation_inactive', sql`NOT (${t.active} AND ${t.awaitingInvitation})`),
+]);
 
 export const invitations = pgTable('invitations', { id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), email: text('email').notNull(), role: role('role').notNull(), tokenHash: text('token_hash').notNull(), expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(), usedAt: timestamp('used_at', { withTimezone: true }), invitedBy: uuid('invited_by').notNull().references(() => users.id), createdAt: createdAt() }, (t) => [uniqueIndex('invitations_token_hash_idx').on(t.tokenHash)]);
 export const recoveryTokens = pgTable('recovery_tokens', {

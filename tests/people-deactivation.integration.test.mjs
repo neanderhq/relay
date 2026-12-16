@@ -4,12 +4,107 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './integration-support.mjs';
 import { POST as acceptInvitationRoute } from '../app/api/auth/invitations/accept/route.ts';
-import { acceptInvitation, createSession, getSession } from '../lib/auth/service.ts';
+import { POST as requestRecoveryRoute } from '../app/api/auth/recovery/request/route.ts';
+import { POST as resetPasswordRoute } from '../app/api/auth/recovery/reset/route.ts';
+import { POST as signInRoute } from '../app/api/auth/sign-in/route.ts';
+import { GET as listPeopleRoute, POST as importPeopleRoute } from '../app/api/people/route.ts';
+import { PATCH as updatePersonRoute } from '../app/api/people/[userId]/route.ts';
+import { acceptInvitation, createSession, getSession, requestBreakGlassRecovery } from '../lib/auth/service.ts';
 import { hashPassword, tokenDigest } from '../lib/auth/crypto.ts';
 import { unseal } from '../lib/jobs/queue.ts';
 import { updatePerson } from '../lib/people/service.ts';
 import { sendInvitation } from '../lib/people/workflows.ts';
 import { createArticle, listArticles } from '../lib/knowledge/service.ts';
+
+test('CSV imports require a current invitation before sign-in or recovery', async (t) => {
+  const { sql, companyId, addUser, trackUser } = await fixture(t);
+  const admin = await addUser('admin');
+  const cookie = 'relay_session=' + await createSession(admin.id);
+  const email = `staff-${randomUUID()}@example.test`;
+  const password = 'Fictional imported employee password';
+  const newPassword = 'Fictional recovered employee password';
+  const peoplePath = '/api/people';
+  const company = '?companyId=' + companyId;
+  const request = (path, body, method = 'POST', sessionCookie = '') => new Request('http://localhost' + path, {
+    method, headers: { 'content-type': 'application/json', ...(sessionCookie ? { cookie: sessionCookie } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+
+  const preview = await importPeopleRoute(request(peoplePath + company, {
+    type: 'import', csv: `email,name,role,department,site,group\n${email},Imported Staff,admin,,,\n`, idempotencyKey: randomUUID(),
+  }, 'POST', cookie));
+  assert.equal(preview.status, 200);
+  const { batch } = await preview.json();
+  const imported = await importPeopleRoute(request(peoplePath + company, { type: 'apply_import', batchId: batch.id }, 'POST', cookie));
+  assert.equal(imported.status, 200);
+  const [person] = await sql`select id from users where email=${email}`;
+  trackUser(person.id);
+  const updatePersonFromDirectory = (body) => updatePersonRoute(
+    request(peoplePath + '/' + person.id + company, body, 'PATCH', cookie), { params: Promise.resolve({ userId: person.id }) },
+  );
+  const directoryPerson = async () => {
+    const response = await listPeopleRoute(request(peoplePath + company, null, 'GET', cookie));
+    assert.equal(response.status, 200);
+    return (await response.json()).people.find(({ id }) => id === person.id);
+  };
+  assert.equal((await directoryPerson()).awaitingInvitation, true);
+  assert.equal((await directoryPerson()).active, false);
+  assert.equal((await updatePersonFromDirectory({ active: true })).status, 409);
+
+  const invitationToken = async (id) => {
+    const jobs = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='invitation'`;
+    const mail = jobs.map(({ payload }) => unseal(payload)).find(({ invitationId }) => invitationId === id);
+    assert.ok(mail);
+    return new URL(mail.actionUrl).searchParams.get('token');
+  };
+  const accept = (token) => acceptInvitationRoute(request('/api/auth/invitations/accept', { token, name: 'Imported Staff', password }));
+  const [importGrant] = await sql`select id from invitations where company_id=${companyId} and email=${email}`;
+  await sql`update invitations set expires_at=now()-interval '1 hour' where id=${importGrant.id}`;
+  const expired = await accept(await invitationToken(importGrant.id));
+  assert.equal(expired.status, 400);
+  assert.equal(expired.headers.get('set-cookie'), null);
+  const recoveryRequest = () => requestRecoveryRoute(request('/api/auth/recovery/request', { email }));
+  assert.deepEqual(await (await recoveryRequest()).json(), { ok: true });
+  assert.equal((await sql`select id from recovery_tokens where user_id=${person.id}`).length, 0);
+  assert.equal((await sql`select id from delivery_jobs where company_id=${companyId} and kind='password_reset'`).length, 0);
+
+  // A previously issued fixture grant must also be rejected at redemption.
+  const earlierGrant = randomUUID();
+  await sql`insert into recovery_tokens(user_id, token_hash, expires_at)
+    values (${person.id}, ${tokenDigest(earlierGrant)}, now() + interval '1 hour')`;
+  const reset = (token) => resetPasswordRoute(request('/api/auth/recovery/reset', { token, password: newPassword }));
+  assert.equal((await reset(earlierGrant)).status, 400);
+  const denied = await signInRoute(request('/api/auth/sign-in', { email, password: newPassword }));
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get('set-cookie'), null);
+  assert.equal((await sql`select id from sessions where user_id=${person.id}`).length, 0);
+  await sql`update companies set owner_email=${email} where id=${companyId}`;
+  assert.equal(await requestBreakGlassRecovery(companyId), false);
+
+  const toCancel = await sendInvitation(companyId, admin.id, 'admin', email, 'admin');
+  assert.equal((await directoryPerson()).canCancelInvitation, true);
+  assert.equal((await updatePersonFromDirectory({ reassignOnly: true })).status, 200);
+  assert.equal((await directoryPerson()).canCancelInvitation, true);
+  assert.equal((await updatePersonFromDirectory({ cancelInvitation: true })).status, 200);
+  assert.equal((await directoryPerson()).canCancelInvitation, false);
+  const cancelled = await accept(await invitationToken(toCancel.id));
+  assert.equal(cancelled.status, 400);
+  assert.equal(cancelled.headers.get('set-cookie'), null);
+
+  const current = await sendInvitation(companyId, admin.id, 'admin', email, 'admin');
+  const accepted = await accept(await invitationToken(current.id));
+  assert.equal(accepted.status, 200);
+  const sessionToken = accepted.headers.get('set-cookie')?.match(/^relay_session=([^;]+)/)?.[1];
+  assert.equal((await getSession(sessionToken, companyId)).membership.role, 'admin');
+  assert.equal((await directoryPerson()).awaitingInvitation, false);
+  assert.equal((await directoryPerson()).active, true);
+  await sql`update recovery_tokens set created_at=now()-interval '6 minutes' where user_id=${person.id}`;
+  assert.deepEqual(await (await recoveryRequest()).json(), { ok: true });
+  const [recovery] = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='password_reset'`;
+  assert.ok(recovery);
+  assert.equal((await reset(new URL(unseal(recovery.payload).actionUrl).searchParams.get('token'))).status, 200);
+  assert.equal((await signInRoute(request('/api/auth/sign-in', { email, password: newPassword }))).status, 200);
+});
 
 test('company deactivation preserves another company membership and its session', async (t) => {
   const { sql, companyId, otherCompanyId, userId, addUser } = await fixture(t);

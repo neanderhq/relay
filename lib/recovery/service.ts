@@ -106,11 +106,18 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       if(!Array.isArray(rows))throw new Error(`Invalid backup rows for ${table}`);
       for(const row of rows) for(const fk of foreignKeys.filter((item)=>item.table_name===table)) { const value=row[fk.column_name]; if(value!==null&&value!==undefined&&(typeof value!=='string'||!uuidPattern.test(value)||!mapping.has(value))) throw new Error(`Backup contains an invalid or foreign UUID reference in ${table}.${fk.column_name}`); }
     }
+    const legacyPendingUsers = new Set((manifest.tables.people_audit ?? [])
+      .filter((row) => row.company_id === sourceCompanyId && row.action === 'person.awaiting_invitation')
+      .map((row) => row.target_user_id));
     let restoredCompany:BackupRow|undefined;
     for(const table of ['companies',...tableOrder]) for(const original of manifest.tables[table]??[]){
       if(table==='users'&&typeof original.email==='string'){const found=await tx.unsafe('SELECT id FROM users WHERE email=$1',[original.email]);if(found.length)continue;}
       const row=JSON.parse(JSON.stringify(original),(key,value)=>typeof value==='string'&&mapping.has(value)?mapping.get(value):value) as BackupRow;
       if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
+      if(table==='memberships'){
+        row.awaiting_invitation = original.awaiting_invitation ?? legacyPendingUsers.has(original.user_id);
+        if (row.awaiting_invitation) row.active = false;
+      }
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
       if(table==='companies'){
         row.id=companyId;
