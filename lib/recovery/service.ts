@@ -19,15 +19,122 @@ export async function saveAttachmentBytes(attachmentId:string, content:Buffer) {
 export async function createBackupManifest(companyId:string|null, kind:'database'|'attachments'|'configuration', records:unknown[]) { const manifest={version:1,kind,companyId,recordCount:records.length,records}; const [row]=await getDb().insert(backupManifests).values({companyId,kind,manifest,checksum:checksum(manifest)}).returning(); return row; }
 export function verifyBackupManifest(manifest:Record<string,unknown>, expected:string) { return manifest.version===1 && typeof manifest.recordCount==='number' && verifyChecksum(manifest,expected); }
 
+const backupArchiveScope = 'company_id=$1 AND ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)';
+
+// Service-recorded company associations preserve restore references after membership ends.
+const backupUserScope = `id IN (
+  SELECT user_id FROM memberships WHERE company_id=$1
+  UNION ALL
+  SELECT target_user_id FROM people_audit
+    WHERE company_id=$1 AND action IN (
+      'person.created', 'person.updated', 'person.awaiting_invitation', 'person.invitation_activated',
+      'knowledge.reviewer_assigned'
+    )
+  UNION ALL
+  SELECT actor_user_id FROM people_audit WHERE company_id=$1
+  UNION ALL
+  SELECT owner_id FROM knowledge_articles WHERE company_id=$1
+  UNION ALL
+  SELECT invited_by FROM invitations WHERE company_id=$1
+  UNION ALL
+  SELECT manager_id FROM memberships WHERE company_id=$1
+  UNION ALL
+  SELECT requester_id FROM tickets WHERE company_id=$1
+  UNION ALL
+  SELECT assignee_id FROM tickets WHERE company_id=$1
+  UNION ALL
+  SELECT assignee_id FROM ticket_tasks WHERE ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)
+  UNION ALL
+  SELECT author_user_id FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)
+  UNION ALL
+  SELECT uploaded_by FROM ticket_attachments WHERE ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)
+  UNION ALL
+  SELECT created_by FROM ticket_links
+    WHERE ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)
+      AND linked_ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)
+  UNION ALL
+  SELECT respondent_id FROM ticket_satisfaction
+    WHERE company_id=$1 AND ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)
+  UNION ALL
+  SELECT owner_id FROM services WHERE company_id=$1
+  UNION ALL
+  SELECT problem.owner_id FROM problems problem
+    JOIN problem_audit audit ON audit.company_id=problem.company_id AND audit.problem_id=problem.id
+    WHERE problem.company_id=$1 AND audit.details->>'verifiedOwnerId'=problem.owner_id::text
+  UNION ALL
+  SELECT requester_id FROM changes WHERE company_id=$1
+  UNION ALL
+  SELECT change_record.owner_id FROM changes change_record
+    JOIN change_audit audit ON audit.company_id=change_record.company_id AND audit.change_id=change_record.id
+    WHERE change_record.company_id=$1 AND audit.details->>'verifiedOwnerId'=change_record.owner_id::text
+  UNION ALL
+  SELECT approver_id FROM change_approvals
+    WHERE company_id=$1 AND change_id IN (SELECT id FROM changes WHERE company_id=$1)
+  UNION ALL
+  SELECT requester_id FROM catalog_requests WHERE company_id=$1
+  UNION ALL
+  SELECT approver_id FROM catalog_approvals
+    WHERE company_id=$1 AND request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)
+  UNION ALL
+  SELECT decision_by FROM catalog_approvals
+    WHERE company_id=$1 AND request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)
+  UNION ALL
+  SELECT assignee_id FROM catalog_tasks WHERE request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)
+  UNION ALL
+  SELECT custodian_id FROM assets WHERE company_id=$1
+  UNION ALL
+  SELECT actor_user_id FROM employee_imports WHERE company_id=$1
+  UNION ALL
+  SELECT actor_user_id FROM report_exports WHERE company_id=$1
+  UNION ALL
+  SELECT archived_by FROM archived_tickets WHERE ${backupArchiveScope}
+  UNION ALL
+  SELECT restored_by FROM archived_tickets WHERE ${backupArchiveScope}
+  UNION ALL
+  SELECT user_id FROM ticket_views WHERE company_id=$1
+  UNION ALL
+  SELECT service_owner_id FROM catalog_forms WHERE company_id=$1
+  UNION ALL
+  SELECT actor_user_id FROM asset_imports WHERE company_id=$1
+  UNION ALL
+  SELECT audit.actor_user_id FROM ticket_audit audit
+    JOIN tickets ticket ON ticket.id=audit.ticket_id AND ticket.company_id=audit.company_id
+    WHERE audit.company_id=$1
+  UNION ALL
+  SELECT audit.actor_user_id FROM catalog_audit audit
+    JOIN catalog_requests request ON request.id=audit.request_id AND request.company_id=audit.company_id
+    WHERE audit.company_id=$1
+  UNION ALL
+  SELECT audit.actor_user_id FROM change_audit audit
+    JOIN changes change_record ON change_record.id=audit.change_id AND change_record.company_id=audit.company_id
+    WHERE audit.company_id=$1
+  UNION ALL
+  SELECT audit.actor_user_id FROM problem_audit audit
+    JOIN problems problem ON problem.id=audit.problem_id AND problem.company_id=audit.company_id
+    WHERE audit.company_id=$1
+  UNION ALL
+  SELECT history.actor_user_id FROM asset_history history
+    JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id
+    WHERE history.company_id=$1
+  UNION ALL
+  SELECT history.to_custodian_id FROM asset_history history
+    JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id
+    WHERE history.company_id=$1 AND history.action IN ('assign', 'transfer', 'import', 'deactivation_transfer', 'asset.assigned')
+  UNION ALL
+  SELECT history.from_custodian_id FROM asset_history history
+    JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id
+    WHERE history.company_id=$1 AND history.action IN ('return', 'transfer', 'deactivation_transfer', 'asset.assigned', 'asset.returned')
+)`;
+
 const scopes: Record<string,string> = {
-  companies:'id=$1', users:'id IN (SELECT user_id FROM memberships WHERE company_id=$1)', memberships:'company_id=$1', invitations:'company_id=$1',
+  companies:'id=$1', users:backupUserScope, memberships:'company_id=$1', invitations:'company_id=$1',
   departments:'company_id=$1', sites:'company_id=$1', groups:'company_id=$1', people_audit:'company_id=$1',
   tickets:'company_id=$1', ticket_messages:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_tasks:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_links:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1) OR linked_ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_attachments:'ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)', ticket_audit:'company_id=$1',
   catalog_forms:'company_id=$1', catalog_requests:'company_id=$1', catalog_approvals:'company_id=$1', catalog_tasks:'request_id IN (SELECT id FROM catalog_requests WHERE company_id=$1)', catalog_audit:'company_id=$1',
   sla_policies:'company_id=$1', sla_holidays:'company_id=$1', routing_rules:'company_id=$1', ticket_sla_snapshots:'company_id=$1', sla_events:'company_id=$1',
   services:'company_id=$1', assets:'company_id=$1', asset_history:'company_id=$1', problems:'company_id=$1', problem_tickets:'problem_id IN (SELECT id FROM problems WHERE company_id=$1)', problem_audit:'company_id=$1',
   change_templates:'company_id=$1', changes:'company_id=$1', change_approvals:'company_id=$1', change_services:'change_id IN (SELECT id FROM changes WHERE company_id=$1)', change_assets:'change_id IN (SELECT id FROM changes WHERE company_id=$1)', change_audit:'company_id=$1',
-  knowledge_articles:'company_id=$1', mailbox_messages:'company_id=$1', outbound_emails:'company_id=$1', report_exports:'company_id=$1', archived_tickets:'company_id=$1', attachment_blobs:'attachment_id IN (SELECT a.id FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id WHERE t.company_id=$1)', ticket_satisfaction:'company_id=$1', backup_manifests:'company_id=$1', employee_imports:'company_id=$1', delivery_jobs:'company_id=$1', delivery_attempts:'job_id IN (SELECT id FROM delivery_jobs WHERE company_id=$1)', asset_imports:'company_id=$1', ticket_views:'company_id=$1',
+  knowledge_articles:'company_id=$1', mailbox_messages:'company_id=$1', outbound_emails:'company_id=$1', report_exports:'company_id=$1', archived_tickets:backupArchiveScope, attachment_blobs:'attachment_id IN (SELECT a.id FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id WHERE t.company_id=$1)', ticket_satisfaction:'company_id=$1', backup_manifests:'company_id=$1', employee_imports:'company_id=$1', delivery_jobs:'company_id=$1', delivery_attempts:'job_id IN (SELECT id FROM delivery_jobs WHERE company_id=$1)', asset_imports:'company_id=$1', ticket_views:'company_id=$1',
 };
 const tableOrder = Object.keys(scopes).filter((t)=>t!=='companies');
 type RawTransaction = { unsafe: (query: string, values?: unknown[]) => Promise<Record<string, unknown>[]> };
@@ -47,13 +154,12 @@ async function withTransaction<T>(callback: (tx: RawTransaction) => Promise<T>):
   }
 }
 async function foreignKeyColumns(tx: RawTransaction) {
-  return await tx.unsafe(`SELECT source.relname AS table_name, source_col.attname AS column_name, target.relname AS referenced_table
+  return await tx.unsafe(`SELECT DISTINCT source.relname AS table_name, source_col.attname AS column_name
     FROM pg_constraint fk JOIN pg_class source ON source.oid=fk.conrelid
     JOIN pg_namespace ns ON ns.oid=source.relnamespace
-    JOIN pg_class target ON target.oid=fk.confrelid
-    JOIN unnest(fk.conkey) WITH ORDINALITY AS key(attnum, position) ON true
+    JOIN unnest(fk.conkey) AS key(attnum) ON true
     JOIN pg_attribute source_col ON source_col.attrelid=source.oid AND source_col.attnum=key.attnum
-    WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string;referenced_table:string}>;
+    WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string}>;
 }
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
@@ -70,13 +176,29 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
         return r.row;
       });
     }
-    const foreignKeys=await foreignKeyColumns(tx);
-    const referencedUsers=new Set<string>();
-    for(const fk of foreignKeys.filter((item)=>item.referenced_table==='users')) for(const row of tables[fk.table_name]??[]) if(typeof row[fk.column_name]==='string') referencedUsers.add(row[fk.column_name] as string);
-    const memberUsers=new Set((tables.memberships??[]).map((row)=>row.user_id).filter((id):id is string=>typeof id==='string'));
-    for(const id of referencedUsers) if(!memberUsers.has(id)) {
-      const [user]=await tx.unsafe('SELECT to_jsonb(u) AS row FROM users u WHERE u.id=$1',[id]) as Array<{row:BackupRow}>;
-      if(user) { const safe={...user.row};delete safe.password_hash;delete safe.managed_identity;tables.users.push(safe); }
+    const verifiedUserIds = new Set(tables.users.map((row) => row.id));
+    // These nullable references have legacy writers that did not verify tenant membership.
+    for (const article of tables.knowledge_articles) {
+      if (!verifiedUserIds.has(article.reviewer_id)) article.reviewer_id = null;
+    }
+    for (const record of [...tables.problems, ...tables.changes]) {
+      if (!verifiedUserIds.has(record.owner_id)) record.owner_id = null;
+    }
+    for (const audit of tables.people_audit) {
+      if (!verifiedUserIds.has(audit.target_user_id)) audit.target_user_id = null;
+    }
+    for (const history of tables.asset_history) {
+      if (!verifiedUserIds.has(history.from_custodian_id)) history.from_custodian_id = null;
+      if (!verifiedUserIds.has(history.to_custodian_id)) history.to_custodian_id = null;
+    }
+    const memberIds = new Set(tables.memberships.map((row) => row.user_id));
+    const groupIds = new Set(tables.groups.map((row) => row.id));
+    for (const rule of tables.routing_rules) {
+      const invalidAssignee = rule.target_assignee_id != null && !memberIds.has(rule.target_assignee_id);
+      const invalidGroup = rule.target_group_id != null && !groupIds.has(rule.target_group_id);
+      if (invalidAssignee) rule.target_assignee_id = null;
+      if (invalidGroup) rule.target_group_id = null;
+      if ((invalidAssignee || invalidGroup) && rule.target_assignee_id == null && rule.target_group_id == null) rule.active = false;
     }
     const files=await tx.unsafe(`SELECT a.id,a.filename,b.content,b.sha256,octet_length(decode(b.content,'base64')) AS bytes FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1 ORDER BY a.id`,[companyId]) as Array<{id:string;filename:string;content:string;sha256:string;bytes:number}>;
     for(const file of files) if(createHash('sha256').update(Buffer.from(file.content,'base64')).digest('hex')!==file.sha256) throw new Error('Attachment integrity mismatch before backup');
