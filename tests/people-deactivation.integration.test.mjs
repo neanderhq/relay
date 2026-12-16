@@ -21,6 +21,7 @@ test('CSV imports require a current invitation before sign-in or recovery', asyn
   const admin = await addUser('admin');
   const cookie = 'relay_session=' + await createSession(admin.id);
   const email = `staff-${randomUUID()}@example.test`;
+  const pendingOwnerEmail = `owner-${randomUUID()}@example.test`;
   const password = 'Fictional imported employee password';
   const newPassword = 'Fictional recovered employee password';
   const peoplePath = '/api/people';
@@ -31,16 +32,20 @@ test('CSV imports require a current invitation before sign-in or recovery', asyn
   });
 
   const preview = await importPeopleRoute(request(peoplePath + company, {
-    type: 'import', csv: `email,name,role,department,site,group\n${email},Imported Staff,admin,,,\n`, idempotencyKey: randomUUID(),
+    type: 'import',
+    csv: `email,name,role,department,site,group\n${email},Imported Staff,admin,,,\n${pendingOwnerEmail},Imported Owner,requester,,,\n`,
+    idempotencyKey: randomUUID(),
   }, 'POST', cookie));
   assert.equal(preview.status, 200);
   const { batch } = await preview.json();
   const imported = await importPeopleRoute(request(peoplePath + company, { type: 'apply_import', batchId: batch.id }, 'POST', cookie));
   assert.equal(imported.status, 200);
   const [person] = await sql`select id from users where email=${email}`;
+  const [pendingOwner] = await sql`select id from users where email=${pendingOwnerEmail}`;
   trackUser(person.id);
-  const updatePersonFromDirectory = (body) => updatePersonRoute(
-    request(peoplePath + '/' + person.id + company, body, 'PATCH', cookie), { params: Promise.resolve({ userId: person.id }) },
+  trackUser(pendingOwner.id);
+  const updatePersonFromDirectory = (body, userId = person.id) => updatePersonRoute(
+    request(peoplePath + '/' + userId + company, body, 'PATCH', cookie), { params: Promise.resolve({ userId }) },
   );
   const directoryPerson = async () => {
     const response = await listPeopleRoute(request(peoplePath + company, null, 'GET', cookie));
@@ -78,8 +83,47 @@ test('CSV imports require a current invitation before sign-in or recovery', asyn
   assert.equal(denied.status, 401);
   assert.equal(denied.headers.get('set-cookie'), null);
   assert.equal((await sql`select id from sessions where user_id=${person.id}`).length, 0);
-  await sql`update companies set owner_email=${email} where id=${companyId}`;
+  await sql`update companies set owner_email=${pendingOwnerEmail} where id=${companyId}`;
   assert.equal(await requestBreakGlassRecovery(companyId), false);
+
+  const ownerGrant = randomUUID();
+  await sql`insert into recovery_tokens
+    (user_id, token_hash, expires_at, password_changed_at, break_glass_company_id, break_glass_owner_version)
+    select u.id, ${tokenDigest(ownerGrant)}, now() + interval '1 hour', u.password_changed_at, c.id, c.recovery_owner_version
+    from users u cross join companies c where u.id=${pendingOwner.id} and c.id=${companyId}`;
+  await sql`insert into sessions (user_id, token_hash, expires_at)
+    values (${pendingOwner.id}, ${tokenDigest(randomUUID())}, now() + interval '1 hour')`;
+  const ownerCredentials = () => sql`select active, password_hash, managed_identity, password_changed_at
+    from users where id=${pendingOwner.id}`;
+  const ownerMembership = () => sql`select role, active, awaiting_invitation, invitation_enrollment_blocked
+    from memberships where company_id=${companyId} and user_id=${pendingOwner.id}`;
+  const ownerSessions = () => sql`select id, revoked_at from sessions where user_id=${pendingOwner.id}`;
+  const credentialsBeforeReset = await ownerCredentials();
+  const membershipBeforeReset = await ownerMembership();
+  const sessionsBeforeReset = await ownerSessions();
+  const ownerReset = await reset(ownerGrant);
+  assert.equal(ownerReset.status, 400);
+  assert.equal(ownerReset.headers.get('set-cookie'), null);
+  assert.deepEqual(await ownerCredentials(), credentialsBeforeReset);
+  assert.deepEqual(await ownerMembership(), membershipBeforeReset);
+  assert.deepEqual(await ownerSessions(), sessionsBeforeReset);
+  const [unusedOwnerGrant] = await sql`select used_at from recovery_tokens where token_hash=${tokenDigest(ownerGrant)}`;
+  assert.equal(unusedOwnerGrant.used_at, null);
+
+  assert.equal((await updatePersonFromDirectory({ active: false }, pendingOwner.id)).status, 200);
+  const credentialsAfterDeactivation = await ownerCredentials();
+  const sessionsAfterDeactivation = await ownerSessions();
+  assert.ok(sessionsAfterDeactivation[0].revoked_at);
+  const fresh = await sendInvitation(companyId, admin.id, 'admin', pendingOwnerEmail, 'requester');
+  const rejected = await accept(await invitationToken(fresh.id));
+  assert.equal(rejected.status, 400);
+  assert.deepEqual(await rejected.json(), { error: 'Invalid or expired invitation' });
+  assert.equal(rejected.headers.get('set-cookie'), null);
+  assert.deepEqual(await ownerMembership(), [{
+    role: 'requester', active: false, awaiting_invitation: true, invitation_enrollment_blocked: true,
+  }]);
+  assert.deepEqual(await ownerCredentials(), credentialsAfterDeactivation);
+  assert.deepEqual(await ownerSessions(), sessionsAfterDeactivation);
 
   const toCancel = await sendInvitation(companyId, admin.id, 'admin', email, 'admin');
   assert.equal((await directoryPerson()).canCancelInvitation, true);

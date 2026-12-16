@@ -42,7 +42,11 @@ export async function listPeople(companyId: string) {
     getDb().select().from(sites).where(eq(sites.companyId, companyId)),
     getDb().select().from(groups).where(eq(groups.companyId, companyId)),
   ]);
-  return { people: people.map(({ user, membership, outstandingInvitation }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, awaitingInvitation: membership.awaitingInvitation, canCancelInvitation: membership.awaitingInvitation && outstandingInvitation, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
+  const directory = people.map(({ user, membership, outstandingInvitation }) => {
+    const awaitingInvitation = membership.awaitingInvitation && !membership.invitationEnrollmentBlocked;
+    return { id: user.id, email: user.email, name: user.name, active: user.active && membership.active, awaitingInvitation, canCancelInvitation: awaitingInvitation && outstandingInvitation, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId };
+  });
+  return { people: directory, departments: companyDepartments, sites: companySites, groups: companyGroups };
 }
 
 export async function listActiveDirectory(companyId: string) {
@@ -122,7 +126,11 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === true ? { active: true } : {}), ...(input.active === false && deactivateAccount ? { active: false } : {}) };
     if (Object.keys(userChanges).length) await tx.update(users).set(userChanges).where(eq(users.id, targetUserId));
     const membershipChanges = { ...(input.managerId === undefined ? {} : { managerId: input.managerId }), ...(input.role === undefined ? {} : { role: input.role }), ...(input.active === undefined ? {} : { active: input.active }), ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }), ...(input.siteId === undefined ? {} : { siteId: input.siteId }), ...(input.groupId === undefined ? {} : { groupId: input.groupId }) };
-    if (Object.keys(membershipChanges).length) await tx.update(memberships).set(membershipChanges).where(and(eq(memberships.userId, targetUserId), eq(memberships.companyId, companyId)));
+    const blockEnrollment = input.active === false && membership.awaitingInvitation;
+    if (Object.keys(membershipChanges).length) {
+      await tx.update(memberships).set({ ...membershipChanges, ...(blockEnrollment ? { invitationEnrollmentBlocked: true } : {}) })
+        .where(and(eq(memberships.userId, targetUserId), eq(memberships.companyId, companyId)));
+    }
     if (input.cancelInvitation || input.active === false || (input.role !== undefined && input.role !== membership.role)) {
       await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.companyId, companyId), eq(invitations.email, user.email), isNull(invitations.usedAt)));
     }

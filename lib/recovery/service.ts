@@ -116,6 +116,9 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       if(table==='users'){row.password_hash=await hashPassword(randomBytes(32).toString('base64url'));row.password_changed_at=new Date().toISOString();row.managed_identity=null;}
       if(table==='memberships'){
         row.awaiting_invitation = original.awaiting_invitation ?? legacyPendingUsers.has(original.user_id);
+        // Legacy imports started active. Inactive legacy rows retain their deactivation.
+        row.invitation_enrollment_blocked = original.invitation_enrollment_blocked ??
+          (original.awaiting_invitation == null && row.awaiting_invitation === true && original.active === false);
         if (row.awaiting_invitation) row.active = false;
       }
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');

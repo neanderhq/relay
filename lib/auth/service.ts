@@ -252,7 +252,7 @@ export async function acceptInvitation(token: string, name: string, password: st
     const accountMemberships = existing ? await tx.select().from(memberships).where(eq(memberships.userId, existing.id)) : [];
     const membership = accountMemberships.find((member) => member.companyId === companyId);
     const pending = membership?.awaitingInvitation === true;
-    if (membership && (membership.role !== role || (!membership.active && !pending))) return null;
+    if (membership && (membership.invitationEnrollmentBlocked || membership.role !== role || (!membership.active && !pending))) return null;
     const pendingOnly = accountMemberships.length > 0 && accountMemberships.every((member) => member.awaitingInvitation);
     if (pendingOnly && !pending) return null;
     // An invitation grants a membership. It cannot replace an existing account's credentials.

@@ -11,7 +11,6 @@ import { getDb, getSql } from '../db/client.ts';
 import { queueMail } from '../lib/jobs/queue.ts';
 import { retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { ingestInbound } from '../lib/mail/service.ts';
-import { createTicket } from '../lib/tickets/service.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 
 async function withDatabaseBefore(tag, check) {
@@ -55,13 +54,14 @@ test('migrating imported placeholders preserves enrolled access and retires pend
     const [company, otherCompany] = companies.map(({ id }) => id);
     const { rows: people } = await pool.query(`insert into users(email,name,password_hash) values
       ('pending@example.invalid','Pending','fixture'), ('enrolled@example.invalid','Enrolled','fixture'),
-      ('shared@example.invalid','Shared','fixture') returning id`);
-    const [pending, enrolled, shared] = people.map(({ id }) => id);
-    await pool.query(`insert into memberships(company_id,user_id,role) values
-      ($1,$3,'admin'), ($1,$4,'admin'), ($1,$5,'requester'), ($2,$5,'requester')`, [company, otherCompany, pending, enrolled, shared]);
+      ('shared@example.invalid','Shared','fixture'), ('disabled@example.invalid','Disabled','fixture') returning id`);
+    const [pending, enrolled, shared, disabled] = people.map(({ id }) => id);
+    await pool.query(`insert into memberships(company_id,user_id,role,active) values
+      ($1,$3,'admin',true), ($1,$4,'admin',true), ($1,$5,'requester',true), ($2,$5,'requester',true),
+      ($1,$6,'requester',false), ($2,$6,'requester',true)`, [company, otherCompany, pending, enrolled, shared, disabled]);
     await pool.query(`insert into people_audit(company_id,actor_user_id,target_user_id,action,details) values
       ($1,$3,$2,'person.awaiting_invitation','{}'), ($1,$3,$3,'person.invitation_activated','{}'),
-      ($1,$3,$4,'person.awaiting_invitation','{}')`, [company, pending, enrolled, shared]);
+      ($1,$3,$4,'person.awaiting_invitation','{}'), ($1,$3,$5,'person.awaiting_invitation','{}')`, [company, pending, enrolled, shared, disabled]);
     for (const user of [pending, enrolled, shared]) {
       await pool.query(`insert into recovery_tokens(user_id,token_hash,expires_at)
         values ($1,$2,now()+interval '1 hour')`, [user, randomUUID()]);
@@ -70,11 +70,13 @@ test('migrating imported placeholders preserves enrolled access and retires pend
     }
 
     await migrate(drizzle(pool), { migrationsFolder: './drizzle' });
-    const { rows: memberships } = await pool.query('select company_id,user_id,active,awaiting_invitation from memberships');
+    const { rows: memberships } = await pool.query(
+      'select company_id,user_id,active,awaiting_invitation,invitation_enrollment_blocked from memberships');
     for (const member of memberships) {
-      const awaiting = member.company_id === company && [pending, shared].includes(member.user_id);
+      const awaiting = member.company_id === company && [pending, shared, disabled].includes(member.user_id);
       assert.equal(member.awaiting_invitation, awaiting);
       assert.equal(member.active, !awaiting);
+      assert.equal(member.invitation_enrollment_blocked, member.company_id === company && member.user_id === disabled);
     }
     const { rows: recoveries } = await pool.query('select user_id,used_at from recovery_tokens');
     const { rows: sessions } = await pool.query('select user_id,revoked_at from sessions');
@@ -120,9 +122,9 @@ test('migrating restored delivery history preserves provider references and fres
       const [user] = (await pool.query('insert into users(email,name,password_hash) values($1,$2,$3) returning id',
         [sender, 'Fictional staff', 'unused-fixture-hash'])).rows;
       await pool.query("insert into memberships(company_id,user_id,role) values($1,$2,'admin')", [company.id, user.id]);
-      const ticket = await createTicket(company.id, user.id, 'admin', {
-        type: 'incident', subject: 'Existing ticket', description: 'Migration fixture', impact: 2, urgency: 2,
-      });
+      const [ticket] = (await pool.query(`insert into tickets
+        (company_id, requester_id, type, subject, description, impact, urgency, priority)
+        values ($1,$2,'incident','Existing ticket','Migration fixture',2,2,'p2') returning id`, [company.id, user.id])).rows;
       await pool.query(`insert into people_audit(company_id,actor_user_id,action,details,created_at)
         values($1,$2,'recovery.restored','{}',now() - interval '1 day')`, [company.id, user.id]);
       await pool.query(`insert into delivery_jobs(company_id,ticket_id,kind,event_key,payload,status,provider_id,

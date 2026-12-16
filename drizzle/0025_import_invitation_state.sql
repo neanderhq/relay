@@ -1,7 +1,10 @@
-ALTER TABLE memberships ADD COLUMN awaiting_invitation boolean NOT NULL DEFAULT false;
+ALTER TABLE memberships
+  ADD COLUMN awaiting_invitation boolean NOT NULL DEFAULT false,
+  ADD COLUMN invitation_enrollment_blocked boolean NOT NULL DEFAULT false;
 --> statement-breakpoint
 UPDATE memberships AS member
-SET awaiting_invitation = true, active = false
+-- Before this migration, imports started active. An inactive import was already deactivated.
+SET awaiting_invitation = true, invitation_enrollment_blocked = NOT member.active, active = false
 WHERE EXISTS (
   SELECT 1 FROM people_audit AS audit
   WHERE audit.company_id = member.company_id
@@ -9,8 +12,9 @@ WHERE EXISTS (
     AND audit.action = 'person.awaiting_invitation'
 );
 --> statement-breakpoint
-ALTER TABLE memberships ADD CONSTRAINT memberships_awaiting_invitation_inactive
-  CHECK (NOT (active AND awaiting_invitation));
+ALTER TABLE memberships
+  ADD CONSTRAINT memberships_awaiting_invitation_inactive CHECK (NOT (active AND awaiting_invitation)),
+  ADD CONSTRAINT memberships_blocked_enrollment_requires_invitation CHECK (NOT invitation_enrollment_blocked OR awaiting_invitation);
 --> statement-breakpoint
 UPDATE recovery_tokens AS recovery
 SET used_at = now()

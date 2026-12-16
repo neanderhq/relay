@@ -107,6 +107,11 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
     (company_id, ticket_id, kind, event_key, payload, status, attempts, managed_request, next_at)
     values (${companyId}, ${ticket.id}, 'ticket_reply', 'restore-mail-history', ${seal(payload)}, 'retry', 1, ${request}, now() - interval '1 minute') returning id`;
   await sql`insert into delivery_attempts(job_id, status, detail) values (${retry.id}, 'retry', 'Fixture attempt')`;
+  const disabledImport = await addUser('requester');
+  await sql`update memberships set active=false, awaiting_invitation=true, invitation_enrollment_blocked=true
+    where company_id=${companyId} and user_id=${disabledImport.id}`;
+  await sql`insert into people_audit(company_id, actor_user_id, target_user_id, action, details)
+    values (${companyId}, ${userId}, ${disabledImport.id}, 'person.awaiting_invitation', '{}')`;
   const backup=await backupCompany(companyId,userId,'admin');
   const backupJson=JSON.stringify(backup);
   assert.doesNotMatch(backupJson,/password_hash|token_hash/);
@@ -126,8 +131,14 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [{ password_hash: previousPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
   const olderBackup=structuredClone(backup);
   delete olderBackup.manifest.tables.companies[0].recovery_owner_version;
+  const legacyImport = olderBackup.manifest.tables.memberships.find(row => row.user_id === disabledImport.id);
+  delete legacyImport.awaiting_invitation;
+  delete legacyImport.invitation_enrollment_blocked;
   olderBackup.checksum=signBackupManifest(olderBackup.manifest);
   const restored=await restoreCompany(olderBackup,companyId,userId,'admin');
+  const [restoredImport] = await sql`select active, awaiting_invitation, invitation_enrollment_blocked from memberships
+    where company_id=${restored.company} and user_id=${disabledImport.id}`;
+  assert.deepEqual(restoredImport, { active: false, awaiting_invitation: true, invitation_enrollment_blocked: true });
   let providerCalls = 0;
   const counts = await runJobs(async () => {
     providerCalls++;
