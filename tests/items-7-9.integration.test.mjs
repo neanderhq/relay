@@ -30,9 +30,9 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const reviewer=await addUser('technician');
   const article=(await createArticle(companyId,userId,'admin',{title:'Emergency runbook',body:'Steps',visibility:'it_only',status:'published'}))[0];
   assert.equal(article.status,'draft');
-  await submitArticleReview(companyId,userId,'admin',article.id,reviewer.id);
-  await assert.rejects(()=>publishArticle(companyId,userId,'admin',article.id),/independent reviewer/);
-  assert.equal((await publishArticle(companyId,reviewer.id,'technician',article.id)).status,'published');
+  await submitArticleReview(companyId,userId,'admin',article.id,reviewer.id,article.version);
+  await assert.rejects(()=>publishArticle(companyId,userId,'admin',article.id,article.version),/independent reviewer/);
+  assert.equal((await publishArticle(companyId,reviewer.id,'technician',article.id,article.version)).status,'published');
 
   const emergency=await createChange(companyId,userId,'admin',{number:'CH-EM-1',title:'Emergency patch',description:'Patch service',type:'emergency',risk:4,implementationPlan:'Apply patch',testPlan:'Run checks',rollbackPlan:'Revert patch'});
   const adminApprover=await addUser('admin');

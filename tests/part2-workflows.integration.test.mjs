@@ -57,8 +57,8 @@ test('Part 2 items 1–4 workflows use isolated PostgreSQL records', async (t) =
     await addMessage(companyId, userId, 'it_manager', parent.id, 'Public troubleshooting', 'public', randomUUID());
     const [article] = await createArticle(companyId, userId, 'it_manager', { title: 'Printer help', body: 'Clear the jam', visibility: 'employee' });
     assert.equal((await searchHelp(companyId, requesterId, 'requester', 'Printer')).articles.length, 0);
-    await submitArticleReview(companyId, userId, 'it_manager', article.id, tech.id);
-    await publishArticle(companyId, tech.id, 'technician', article.id);
+    await submitArticleReview(companyId, userId, 'it_manager', article.id, tech.id, article.version);
+    await publishArticle(companyId, tech.id, 'technician', article.id, article.version);
     await assert.rejects(() => getTicket(companyId, outside.id, 'technician', child.id), /not found/);
     assert.equal((await getTicket(companyId, tech.id, 'technician', child.id)).ticket.id, child.id);
     await assert.rejects(() => getTicket(otherCompanyId, userId, 'it_manager', parent.id), /not found/);
