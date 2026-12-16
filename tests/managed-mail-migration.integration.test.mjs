@@ -46,6 +46,44 @@ async function withDatabaseBefore(tag, check) {
   }
 }
 
+test('migrating imported placeholders preserves enrolled access and retires pending credentials', async () => {
+  await withDatabaseBefore('0025_import_invitation_state', async (pool) => {
+    const { rows: companies } = await pool.query(`insert into companies(name,slug)
+      values ('Imports','import-fixture'), ('Other company','other-fixture') returning id`);
+    const [company, otherCompany] = companies.map(({ id }) => id);
+    const { rows: people } = await pool.query(`insert into users(email,name,password_hash) values
+      ('pending@example.invalid','Pending','fixture'), ('enrolled@example.invalid','Enrolled','fixture'),
+      ('shared@example.invalid','Shared','fixture'), ('disabled@example.invalid','Disabled','fixture') returning id`);
+    const [pending, enrolled, shared, disabled] = people.map(({ id }) => id);
+    await pool.query(`insert into memberships(company_id,user_id,role,active) values
+      ($1,$3,'admin',true), ($1,$4,'admin',true), ($1,$5,'requester',true), ($2,$5,'requester',true),
+      ($1,$6,'requester',false), ($2,$6,'requester',true)`, [company, otherCompany, pending, enrolled, shared, disabled]);
+    await pool.query(`insert into people_audit(company_id,actor_user_id,target_user_id,action,details) values
+      ($1,$3,$2,'person.awaiting_invitation','{}'), ($1,$3,$3,'person.invitation_activated','{}'),
+      ($1,$3,$4,'person.awaiting_invitation','{}'), ($1,$3,$5,'person.awaiting_invitation','{}')`, [company, pending, enrolled, shared, disabled]);
+    for (const user of [pending, enrolled, shared]) {
+      await pool.query(`insert into recovery_tokens(user_id,token_hash,expires_at)
+        values ($1,$2,now()+interval '1 hour')`, [user, randomUUID()]);
+      await pool.query(`insert into sessions(user_id,token_hash,expires_at)
+        values ($1,$2,now()+interval '1 hour')`, [user, randomUUID()]);
+    }
+
+    await migrate(drizzle(pool), { migrationsFolder: './drizzle' });
+    const { rows: memberships } = await pool.query(
+      'select company_id,user_id,active,awaiting_invitation,invitation_enrollment_blocked from memberships');
+    for (const member of memberships) {
+      const awaiting = member.company_id === company && [pending, shared, disabled].includes(member.user_id);
+      assert.equal(member.awaiting_invitation, awaiting);
+      assert.equal(member.active, !awaiting);
+      assert.equal(member.invitation_enrollment_blocked, member.company_id === company && member.user_id === disabled);
+    }
+    const { rows: recoveries } = await pool.query('select user_id,used_at from recovery_tokens');
+    const { rows: sessions } = await pool.query('select user_id,revoked_at from sessions');
+    assert.deepEqual(recoveries.filter(({ used_at }) => used_at).map(({ user_id }) => user_id), [pending]);
+    assert.deepEqual(sessions.filter(({ revoked_at }) => revoked_at).map(({ user_id }) => user_id), [pending]);
+  });
+});
+
 test('migrating a populated legacy queue preserves sent evidence and holds attempted sends', async () => {
   await withDatabaseBefore('0020_managed_mail', async (pool) => {
     const [company] = (await pool.query("insert into companies(name,slug) values('Migration fixture','migration-fixture') returning id")).rows;
