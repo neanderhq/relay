@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { fixture } from './integration-support.mjs';
-import { createSession } from '../lib/auth/service.ts';
+import { createSession, getSession } from '../lib/auth/service.ts';
+import { hashPassword } from '../lib/auth/crypto.ts';
 import { addCatalogTask, createCatalogRequest, decideCatalogApproval } from '../lib/catalog/service.ts';
 import { createTicket } from '../lib/tickets/service.ts';
 import { ingestInbound } from '../lib/mail/service.ts';
@@ -13,7 +14,8 @@ import { GET as catalogRequestRoute, PATCH as patchCatalogRequestRoute } from '.
 import { POST as catalogApprovalRoute } from '../app/api/catalog/[requestId]/approvals/route.ts';
 import { POST as addCatalogTaskRoute, PATCH as catalogTaskRoute } from '../app/api/catalog/[requestId]/tasks/route.ts';
 import { PATCH as catalogFormsRoute } from '../app/api/catalog/forms/route.ts';
-import { POST as ticketsRoute } from '../app/api/tickets/route.ts';
+import { POST as signInRoute } from '../app/api/auth/sign-in/route.ts';
+import { GET as listTicketsRoute, POST as ticketsRoute } from '../app/api/tickets/route.ts';
 import { POST as ticketTaskRoute } from '../app/api/tickets/[ticketId]/tasks/route.ts';
 import { POST as archiveRoute } from '../app/api/tickets/[ticketId]/archive/route.ts';
 import { POST as problemsRoute } from '../app/api/problems/route.ts';
@@ -48,6 +50,48 @@ const call = (route, path, session, { method = 'GET', body, params } = {}) => {
   const request = new Request(`http://localhost${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return params ? route(request, { params: Promise.resolve(params) }) : route(request);
 };
+
+test('inactive companies deny session access and sign-in preserves active memberships', async (t) => {
+  const { sql, companyId, otherCompanyId, addUser } = await fixture(t);
+  const shared = await addUser('admin');
+  const localOnly = await addUser('admin');
+  const password = 'Fictional company password 123!';
+  const passwordHash = await hashPassword(password);
+  await sql`update users set password_hash=${passwordHash} where id in (${shared.id}, ${localOnly.id})`;
+  await sql`insert into memberships (company_id, user_id, role) values (${otherCompanyId}, ${shared.id}, 'requester')`;
+  const sharedToken = await createSession(shared.id);
+  const localToken = await createSession(localOnly.id);
+  const ticketsPath = `/api/tickets?companyId=${companyId}`;
+  assert.equal((await call(listTicketsRoute, ticketsPath, sharedToken)).status, 200);
+
+  await sql`update companies set active=false where id=${companyId}`;
+
+  assert.equal((await call(listTicketsRoute, ticketsPath, sharedToken)).status, 401);
+  const ticket = { type: 'incident', subject: 'Inactive company ticket', description: 'Fictional ticket', impact: 3, urgency: 3 };
+  const write = await call(ticketsRoute, ticketsPath, sharedToken, { method: 'POST', body: ticket });
+  assert.equal(write.status, 401);
+  const [{ count }] = await sql`select count(*)::int as count from tickets where company_id=${companyId}`;
+  assert.equal(count, 0);
+  const backup = await call(backupRoute, `/api/recovery/backup?companyId=${companyId}`, sharedToken, { method: 'POST' });
+  assert.equal(backup.status, 403);
+  assert.equal(backup.headers.get('content-disposition'), null);
+  assert.equal(await getSession(localToken), null);
+  assert.equal((await getSession(sharedToken))?.publicUser.companyId, otherCompanyId);
+  assert.equal((await call(listTicketsRoute, `/api/tickets?companyId=${otherCompanyId}`, sharedToken)).status, 200);
+
+  const signIn = (email) => signInRoute(new Request('http://localhost/api/auth/sign-in', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }),
+  }));
+  const denied = await signIn(localOnly.email);
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get('set-cookie'), null);
+  const allowed = await signIn(shared.email);
+  assert.equal(allowed.status, 200);
+  assert.match(allowed.headers.get('set-cookie') ?? '', /^relay_session=/);
+  const { user } = await allowed.json();
+  assert.equal(user.companyId, otherCompanyId);
+  assert.equal(user.role, 'requester');
+});
 
 test('access boundaries hide records with 404 and reject forbidden actions with 403', async (t) => {
   const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);

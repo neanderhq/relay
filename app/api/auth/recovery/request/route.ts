@@ -1,8 +1,11 @@
 import { jsonBody, text } from '../../../../../lib/auth/http.ts';
 import { requestRecovery } from '../../../../../lib/auth/service.ts';
 export async function POST(request: Request) {
-  const body = await jsonBody(request); await (body ? requestRecovery(text(body.email)) : Promise.resolve(null));
-  // The response is intentionally identical for known and unknown addresses; a future mail provider delivers the opaque token.
+  const body = await jsonBody(request);
+  if (body) {
+    try { await requestRecovery(text(body.email)); }
+    catch { console.error('Unable to queue password recovery'); }
+  }
   return Response.json({ ok: true });
 }
 

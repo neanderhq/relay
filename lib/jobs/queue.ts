@@ -3,6 +3,10 @@ import type { DatabaseExecutor } from '../../db/client.ts';
 import { deliveryJobs } from '../../db/schema.ts';
 import { RELAY_EMAIL_V2 } from './email.ts';
 
+export const publicRecoveryJobPrefix = 'password-reset:';
+export const recoveryTokenHours = 2;
+export const deliveryJobDoneAt = new Date('9999-12-31T00:00:00Z');
+
 function key() {
   const secret = process.env.RELAY_QUEUE_SECRET;
   if (!secret || secret.length < 32) throw new Error('Configure a stable RELAY_QUEUE_SECRET of at least 32 characters before queuing private links');
