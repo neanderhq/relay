@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
-import { knowledgeArticles } from '../../db/schema.ts';
+import { knowledgeArticles, peopleAudit } from '../../db/schema.ts';
 import { ConflictError, enumValue, ForbiddenError, NotFoundError, optionalDate } from '../validation.ts';
 import type { Role } from '../auth/authorization.ts';
 import { assertActiveStaff } from '../people/staff.ts';
@@ -19,23 +19,27 @@ function requireArticleVersion(version: unknown) {
 export async function submitArticleReview(companyId: string, actorUserId: string, actorRole: Role, id: string, reviewerId: string, expectedVersion: unknown) {
   if (!staff.includes(actorRole)) throw new ForbiddenError('Only IT staff may request review');
   const version = requireArticleVersion(expectedVersion);
-  const db = getDb();
-  const ownedArticle = and(
-    eq(knowledgeArticles.companyId, companyId),
-    eq(knowledgeArticles.id, id),
-    eq(knowledgeArticles.ownerId, actorUserId),
-  );
-  const [article] = await db.select({ id: knowledgeArticles.id }).from(knowledgeArticles).where(ownedArticle);
-  if (!article) throw new NotFoundError('Article not found or only the owner may request review');
-  if (reviewerId === actorUserId) throw new Error('Owner cannot review own article');
-  await assertActiveStaff(db, companyId, reviewerId, 'Reviewer');
+  return getDb().transaction(async (tx) => {
+    const ownedArticle = and(
+      eq(knowledgeArticles.companyId, companyId),
+      eq(knowledgeArticles.id, id),
+      eq(knowledgeArticles.ownerId, actorUserId),
+    );
+    const [article] = await tx.select({ id: knowledgeArticles.id }).from(knowledgeArticles).where(ownedArticle);
+    if (!article) throw new NotFoundError('Article not found or only the owner may request review');
+    if (reviewerId === actorUserId) throw new Error('Owner cannot review own article');
+    await assertActiveStaff(tx, companyId, reviewerId, 'Reviewer');
 
-  const [row] = await db.update(knowledgeArticles)
-    .set({ status: 'review', reviewerId, updatedAt: new Date() })
-    .where(and(ownedArticle, eq(knowledgeArticles.status, 'draft'), eq(knowledgeArticles.version, version)))
-    .returning();
-  if (!row) throw new ConflictError('Article changed. Reload before requesting review.');
-  return row;
+    const [row] = await tx.update(knowledgeArticles)
+      .set({ status: 'review', reviewerId, updatedAt: new Date() })
+      .where(and(ownedArticle, eq(knowledgeArticles.status, 'draft'), eq(knowledgeArticles.version, version)))
+      .returning();
+    if (!row) throw new ConflictError('Article changed. Reload before requesting review.');
+    await tx.insert(peopleAudit).values({
+      companyId, actorUserId, targetUserId: reviewerId, action: 'knowledge.reviewer_assigned', details: { articleId: id },
+    });
+    return row;
+  });
 }
 
 export async function publishArticle(companyId: string, actorUserId: string, actorRole: Role, id: string, expectedVersion: unknown) {

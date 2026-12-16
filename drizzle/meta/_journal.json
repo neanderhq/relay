@@ -176,6 +176,13 @@
       "when": 1795451500000,
       "tag": "0025_import_invitation_state",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1795451600000,
+      "tag": "0026_routing_target_scope",
+      "breakpoints": true
     }
   ]
 }

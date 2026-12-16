@@ -33,3 +33,9 @@ not replace a tested PostgreSQL backup, durable attachment storage, encryption
 key recovery, or a scheduled restore drill. Those infrastructure procedures
 must be configured and tested by the hosting operator before production recovery
 is considered complete.
+
+The downloaded company backup can include signed `manifest.warnings`. An
+`unverified_owner_assignments` warning lists problem and change numbers whose
+owner references could not be verified against the company. Those records
+restore without an owner. Review the listed records and reassign owners after
+restoring.
