@@ -71,11 +71,15 @@ export function validateCatalogFormData(form: { schema?: { fields?: Array<{ name
   return Object.fromEntries(Object.entries(data).map(([key, value]) => [key, typeof value === 'string' ? value.trim() : value]));
 }
 
-async function chooseApprover(tx: DatabaseExecutor, companyId: string, roles: Role[], exclude: string, used: string[] = [], preferred?: string | null, preferredAnyRole = false) {
+async function chooseApprover(tx: DatabaseExecutor, companyId: string, roles: Role[], exclude: string, used: string[] = [], preferred?: string | null, preferredAnyRole = false, lastResort?: string) {
   const rows = await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true))).orderBy(asc(users.id));
   const eligible = (candidate: typeof rows[number]) => roles.includes(candidate.membership.role) && candidate.user.id !== exclude && !used.includes(candidate.user.id);
   const preferredEligible = (candidate: typeof rows[number]) => candidate.user.id === preferred && candidate.user.id !== exclude && !used.includes(candidate.user.id) && (preferredAnyRole || roles.includes(candidate.membership.role));
-  const row = rows.find(preferredEligible) ?? rows.find((candidate) => eligible(candidate) && ['admin', 'it_manager'].includes(candidate.membership.role)) ?? rows.find(eligible);
+  const ordinaryCandidate = (candidate: typeof rows[number]) => candidate.user.id !== lastResort && eligible(candidate);
+  const row = rows.find(preferredEligible)
+    ?? rows.find((candidate) => ordinaryCandidate(candidate) && ['admin', 'it_manager'].includes(candidate.membership.role))
+    ?? rows.find(ordinaryCandidate)
+    ?? rows.find((candidate) => candidate.user.id === lastResort && eligible(candidate));
   if (!row) throw new Error('No active approver is available for this company');
   return row.user.id as string;
 }
@@ -264,28 +268,38 @@ export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecuto
   for (const step of steps.filter((item) => item.decision === 'pending' && item.approverId === excludeUserId && (!onlyStepId || item.id === onlyStepId))) {
     const used = steps.filter((item) => item.id !== step.id).flatMap((item) => [item.approverId, item.decisionBy].filter((id): id is string => !!id));
     let preferred: string | null | undefined;
+    let lastResort: string | undefined;
     let mustUseConfiguredOwner = false;
     if (excludeUserId) {
       used.push(excludeUserId);
       if (onlyStepId && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role !== 'admin') {
         used.push(actorUserId);
       }
-    } else if (step.stage === 'manager') {
-      used.push(actorUserId);
-      preferred = (await findActiveUser(tx, request.companyId, request.requesterId))?.membership.managerId;
     } else {
       const [form] = await tx.select({ owner: catalogForms.serviceOwnerId, requiresOwner: catalogForms.requiresConfiguredOwner })
         .from(catalogForms).where(and(eq(catalogForms.id, request.formId), eq(catalogForms.companyId, request.companyId))).for('share');
-      preferred = form?.owner;
-      // Explicit repair may restore an administrator's existing form-owner assignment.
-      const actorIsConfiguredAdmin = preferred === actorUserId
-        && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role === 'admin';
-      mustUseConfiguredOwner = actorIsConfiguredAdmin || form?.requiresOwner === true;
-      if (!actorIsConfiguredAdmin) used.push(actorUserId);
+      if (step.stage === 'manager') {
+        if (form?.requiresOwner && steps.some((sibling) => sibling.stage === 'service_owner'
+          && sibling.decision === 'pending' && sibling.approverId === null)) {
+          const requiredOwner = await requireConfiguredOwner(tx, request.companyId, form.owner, [request.requesterId, ...used]);
+          used.push(requiredOwner);
+        }
+        used.push(actorUserId);
+        preferred = (await findActiveUser(tx, request.companyId, request.requesterId))?.membership.managerId;
+      } else {
+        preferred = form?.owner;
+        // Only an explicit administrator repair may assign its operator on an ownerless form.
+        const mayAssignActor = Boolean(onlyStepId)
+          && (preferred === actorUserId || (form?.owner === null && !form.requiresOwner))
+          && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role === 'admin';
+        mustUseConfiguredOwner = (mayAssignActor && preferred === actorUserId) || form?.requiresOwner === true;
+        if (!mayAssignActor) used.push(actorUserId);
+        else if (!mustUseConfiguredOwner) lastResort = actorUserId;
+      }
     }
     const approverId = mustUseConfiguredOwner
       ? await requireConfiguredOwner(tx, request.companyId, preferred, [request.requesterId, ...used])
-      : await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, used, preferred, step.stage === 'manager');
+      : await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, used, preferred, step.stage === 'manager', lastResort);
     await tx.update(catalogApprovals).set({ approverId }).where(eq(catalogApprovals.id, step.id));
     step.approverId = approverId;
     reassigned.push({ approverId, stage: step.stage });

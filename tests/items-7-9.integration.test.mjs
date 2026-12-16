@@ -454,6 +454,78 @@ test('a sole administrator can repair a restored request as its configured servi
   assert.equal(repairedStages.find((step) => step.stage === 'service_owner').approver_id, admin);
 });
 
+test('bulk repair reserves a required service owner before choosing a manager', async (t) => {
+  const { sql, companyId, requesterId, userId: operator, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const admin = await addUser('admin');
+  const approver = await addUser('approver');
+  const pending = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', {
+    model: 'Fixture laptop', startDate: '2027-01-01', reason: 'Fictional request',
+  });
+  const backup = await backupCompany(companyId, admin.id, 'admin');
+  await setCatalogOwner(companyId, 'admin', pending.formId, admin.id);
+  await cancelCatalogRequest(companyId, requesterId, 'requester', pending.id, 'Cancelled in the source company');
+  const { company: restored } = await restoreCompany(backup, companyId, admin.id, 'admin');
+  trackCompany(restored);
+
+  const [request] = await sql`select id, form_id from catalog_requests where company_id=${restored} and item_type='laptop'`;
+  await setCatalogOwner(restored, 'admin', request.form_id, admin.id);
+  const params = { params: Promise.resolve({ requestId: request.id }) };
+  const assignments = async () => Object.fromEntries((await sql`
+    select stage, approver_id from catalog_approvals where request_id=${request.id}
+  `).map(({ stage, approver_id }) => [stage, approver_id]));
+  assert.deepEqual(await assignments(), { manager: null, service_owner: null });
+  const repair = await catalogApprovalRoute(companyRequest(
+    `catalog/${request.id}/approvals`, restored, await createSession(operator), 'POST', { action: 'repair_inactive' },
+  ), params);
+  assert.equal(repair.status, 200);
+  assert.deepEqual(await repair.json(), { changed: 2 });
+  assert.deepEqual(await assignments(), { manager: approver.id, service_owner: admin.id });
+});
+
+test('bulk repair can recover an ownerless request with a sole administrator', async (t) => {
+  const { sql, companyId, requesterId, userId: admin, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const manager = await addUser('requester');
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${admin}`;
+  await sql`update memberships set manager_id=${manager.id} where company_id=${companyId} and user_id=${requesterId}`;
+  const pending = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', {
+    model: 'Fixture laptop', startDate: '2027-01-01', reason: 'Fictional request',
+  });
+  const backup = await backupCompany(companyId, admin, 'admin');
+  await cancelCatalogRequest(companyId, requesterId, 'requester', pending.id, 'Cancelled in the source company');
+  const { company: restored } = await restoreCompany(backup, companyId, admin, 'admin');
+  trackCompany(restored);
+
+  const [request] = await sql`select id, form_id from catalog_requests where company_id=${restored} and item_type='laptop'`;
+  const params = { params: Promise.resolve({ requestId: request.id }) };
+  const approval = (token, body) => catalogApprovalRoute(
+    companyRequest(`catalog/${request.id}/approvals`, restored, token, 'POST', body), params,
+  );
+  const adminSession = await createSession(admin);
+  const managerSession = await createSession(manager.id);
+  const assignments = async () => Object.fromEntries((await sql`
+    select stage, approver_id from catalog_approvals where request_id=${request.id}
+  `).map(({ stage, approver_id }) => [stage, approver_id]));
+  assert.deepEqual(await assignments(), { manager: null, service_owner: null });
+  const repair = await approval(adminSession, { action: 'repair_inactive' });
+  assert.equal(repair.status, 200);
+  assert.deepEqual(await repair.json(), { changed: 2 });
+  assert.deepEqual(await assignments(), { manager: manager.id, service_owner: admin });
+  const [audit] = await sql`select actor_user_id, details from catalog_audit
+    where request_id=${request.id} and action='catalog.inactive_approver_reassigned'
+      and details->>'stage'='service_owner'`;
+  assert.equal(audit.actor_user_id, admin);
+  assert.equal(audit.details.approverId, admin);
+
+  const [repaired] = await sql`select revision from catalog_requests where id=${request.id}`;
+  assert.equal((await approval(managerSession, { stage: 'manager', decision: 'approved', revision: repaired.revision })).status, 200);
+  assert.equal((await approval(adminSession, { stage: 'service_owner', decision: 'approved', revision: repaired.revision + 1 })).status, 200);
+  const [finished] = await sql`select r.status, f.service_owner_id, f.requires_configured_owner
+    from catalog_requests r join catalog_forms f on f.id=r.form_id where r.id=${request.id}`;
+  assert.deepEqual(finished, { status: 'approved', service_owner_id: null, requires_configured_owner: false });
+});
+
 test('break-glass recovery rejects superseded and unbound grants', async (t) => {
   const { sql, companyId, userId, addUser } = await fixture(t);
   process.env.RELAY_RECOVERY_SECRET = 'isolated-break-glass-secret-for-integration-tests';
