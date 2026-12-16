@@ -14,9 +14,9 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ar
     const article = body.action === 'archive'
       ? await archiveArticle(companyId, session.user.id, session.membership.role, articleId)
       : body.action === 'publish'
-      ? await publishArticle(companyId, session.user.id, session.membership.role, articleId)
+      ? await publishArticle(companyId, session.user.id, session.membership.role, articleId, body.version)
       : body.action === 'review'
-        ? await submitArticleReview(companyId, session.user.id, session.membership.role, articleId, String(body.reviewerId ?? ''))
+        ? await submitArticleReview(companyId, session.user.id, session.membership.role, articleId, String(body.reviewerId ?? ''), body.version)
         : await editArticle(companyId, session.user.id, session.membership.role, articleId, body);
     return Response.json({ article });
   } catch (error) { return Response.json({ error: error instanceof Error ? error.message : 'Unable to update article' }, { status: errorStatus(error) }); }

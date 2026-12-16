@@ -103,13 +103,13 @@ export default function Knowledge() {
             </details>
             <form onSubmit={(event) => {
               event.preventDefault(); const form = new FormData(event.currentTarget);
-              void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'review', reviewerId: form.get('reviewerId') }, 'Review requested.');
+              void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'review', reviewerId: form.get('reviewerId'), version: article.version }, 'Review requested.');
             }}>
               <label>Reviewer <select name="reviewerId" required defaultValue=""><option value="" disabled>Select a reviewer</option>{reviewers.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
               <button disabled={busy || reviewers.length === 0}>Request review</button>
             </form>
           </>}
-          {isStaff && article.status === 'review' && <>{isReviewer ? <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'publish' }, 'Article published.')}>Publish article</button> : isOwner && <p>Publishing is blocked because the reviewer must differ from the article owner. Ask the assigned independent reviewer to publish.</p>}</>}
+          {isStaff && article.status === 'review' && <>{isReviewer ? <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'publish', version: article.version }, 'Article published.')}>Publish article</button> : isOwner && <p>Publishing is blocked because the reviewer must differ from the article owner. Ask the assigned independent reviewer to publish.</p>}</>}
           {isStaff && (article.status === 'draft' || article.status === 'published') && <button disabled={busy} onClick={() => void submit(`/api/knowledge/${article.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { action: 'archive' }, 'Article archived.')}>Archive article</button>}
         </li>;
       })}</ul>}
