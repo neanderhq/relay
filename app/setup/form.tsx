@@ -45,7 +45,7 @@ export default function SetupForm() {
   }
   return <AuthFrame wide>
     <h1 ref={heading} tabIndex={-1}>Set up Relay</h1><p className="authIntro">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
-    <form className="authForm" onSubmit={submit}>
+    <form className="authForm" method="post" action="/api/setup" onSubmit={submit}>
       {code && <>
         <label>Company name<Input name="companyName" autoComplete="organization" maxLength={200} required /></label>
         <label>Company timezone<Input name="timezone" defaultValue="UTC" placeholder="Europe/Rome" required /></label>
