@@ -413,7 +413,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await expect(directoryType).toHaveValue('site');
   });
 
-  await t.test('denied help search clears its controls and previous results', async () => {
+  await t.test('denied help search hides stale results and offers a retry when the session check fails', async () => {
     await page.goto(`${serverOrigin}/login`);
     await signIn();
     await openTickets();
@@ -426,11 +426,36 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     assert.equal(found.status(), 200);
     await expect(result).toBeVisible();
 
-    assert.equal(await submitAfterReset(search, 'GET', '/api/help'), 401);
-    await expectWorkspaceSignIn();
-    await expect(query).toHaveCount(0);
+    const finishCheck = Promise.withResolvers();
+    await page.route(`${serverOrigin}/api/me`, async (route) => {
+      await finishCheck.promise;
+      await route.fulfill({ status: 503 });
+    }, { times: 1 });
+    const [firstSessionCheck] = await Promise.all([
+      apiResponse('GET', '/api/me'),
+      (async () => {
+        try {
+          assert.equal(await submitAfterReset(search, 'GET', '/api/help'), 401);
+          await expect(page.getByRole('status').filter({ hasText: 'Checking your session…' })).toBeVisible();
+          await expect(query).toHaveCount(0);
+          await expect(search).toHaveCount(0);
+          await expect(page.getByRole('link', { name: queued.subject, exact: true })).toHaveCount(0);
+        } finally {
+          finishCheck.resolve();
+        }
+      })(),
+    ]);
+    assert.equal(firstSessionCheck.status(), 503);
+    await expect(page.getByRole('status').filter({ hasText: 'Unable to check your session.' })).toBeVisible();
+    await expect(page.getByText('You no longer have access to this company workspace.')).toHaveCount(0);
+    await expect(signInLink).toHaveCount(0);
     await expect(search).toHaveCount(0);
-    await expect(page.getByRole('link', { name: queued.subject, exact: true })).toHaveCount(0);
+
+    const retry = page.getByRole('button', { name: 'Retry session check' });
+    const [retried] = await Promise.all([apiResponse('GET', '/api/me'), retry.press('Enter')]);
+    assert.equal(retried.status(), 401);
+    await expectWorkspaceSignIn();
+    await expect(search).toHaveCount(0);
   });
 
   await page.goto(`${serverOrigin}/login`);
