@@ -58,8 +58,15 @@ type Account = { email: string; name: string; managedIdentity: string | null };
 type Credential = Account & { passwordHash: string };
 type PasswordValues = { passwordHash: string; managedIdentity: string | null };
 
+const identityLockKey = (email: string) => sql`hashtext('relay-managed-identity'), hashtext(${email})`;
+
 export function lockIdentity(db: Pick<ReturnType<typeof getDb>, 'execute'>, email: string) {
-  return db.execute(sql`SELECT pg_advisory_xact_lock(hashtext('relay-managed-identity'), hashtext(${email}))`);
+  return db.execute(sql`SELECT pg_advisory_xact_lock(${identityLockKey(email)})`);
+}
+
+export async function tryLockIdentity(db: Pick<ReturnType<typeof getDb>, 'execute'>, email: string) {
+  const { rows: [lock] } = await db.execute<{ acquired: boolean }>(sql`SELECT pg_try_advisory_xact_lock(${identityLockKey(email)}) AS acquired`);
+  return lock?.acquired === true;
 }
 
 function expectedUid(identity: NonNullable<Runtime>, account: Account) {
