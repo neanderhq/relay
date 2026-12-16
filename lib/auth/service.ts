@@ -1,14 +1,15 @@
-import { and, eq, gt, gte, isNull, or, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, gte, isNull, like, lt, or, sql } from 'drizzle-orm';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb, type DatabaseTransaction } from '../../db/client.ts';
-import { companies, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
+import { companies, deliveryJobs, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
 import { authenticatePassword, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
-import { publicOrigin, queueMail } from '../jobs/queue.ts';
+import { deliveryJobDoneAt, publicOrigin, publicRecoveryJobPrefix, queueMail, recoveryTokenHours } from '../jobs/queue.ts';
 
 const SESSION_DAYS = 14;
-const TOKEN_HOURS = 2;
+const RECOVERY_COOLDOWN_MINUTES = 5;
+const MAX_SCHEDULED_RECOVERY_JOBS = 50;
 const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 
@@ -22,7 +23,12 @@ export async function getSession(token: string | undefined, companyId?: string) 
   if (!token) return null;
   const rows = await getDb().select({ session: sessions, user: users, membership: memberships })
     .from(sessions).innerJoin(users, eq(users.id, sessions.userId)).innerJoin(memberships, eq(memberships.userId, users.id))
-    .where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()), eq(users.active, true), eq(memberships.active, true), companyId ? eq(memberships.companyId, companyId) : undefined));
+    .innerJoin(companies, eq(companies.id, memberships.companyId))
+    .where(and(
+      eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt), gt(sessions.expiresAt, new Date()),
+      eq(users.active, true), eq(memberships.active, true), eq(companies.active, true),
+      companyId ? eq(memberships.companyId, companyId) : undefined,
+    ));
   const row = rows[0];
   if (!row || row.user.passwordChangedAt > row.session.createdAt || !await linkedSessionIsCurrent(row.user, row.session.createdAt)) return null;
   return { ...row, publicUser: safeUser(row.user, row.membership as { companyId: string; role: Role }) };
@@ -44,8 +50,11 @@ export async function signIn(email: string, password: string) {
     if (identity) await lockIdentity(tx, address);
     const [user] = await tx.select().from(users).where(eq(users.email, address)).for('update');
     if (!user?.active) return null;
-    const [membership] = await tx.select().from(memberships).where(and(eq(memberships.userId, user.id), eq(memberships.active, true)));
-    if (!membership) return null;
+    const [row] = await tx.select({ membership: memberships })
+      .from(memberships).innerJoin(companies, eq(companies.id, memberships.companyId))
+      .where(and(eq(memberships.userId, user.id), eq(memberships.active, true), eq(companies.active, true)));
+    if (!row) return null;
+    const { membership } = row;
     const credentials = await authenticatePassword(identity, user, password);
     if (!credentials) return null;
     if (credentials.managedIdentity !== user.managedIdentity) await tx.update(users).set(credentials).where(eq(users.id, user.id));
@@ -55,11 +64,17 @@ export async function signIn(email: string, password: string) {
   });
 }
 
-async function issueRecoveryToken(tx: DatabaseTransaction, userId: string, token: string) {
+async function issueRecoveryToken(
+  tx: DatabaseTransaction, userId: string, token: string,
+  binding?: { breakGlassCompanyId: string; breakGlassOwnerVersion: number },
+) {
   // Copy the locked user's credential epoch in PostgreSQL to preserve timestamp precision.
   const passwordChangedAt = tx.select({ epoch: users.passwordChangedAt }).from(users).where(eq(users.id, userId));
   const [recovery] = await tx.insert(recoveryTokens).values({
-    userId, tokenHash: tokenDigest(token), expiresAt: expiry(TOKEN_HOURS), passwordChangedAt: sql`(${passwordChangedAt})`,
+    userId, tokenHash: tokenDigest(token), passwordChangedAt: sql`(${passwordChangedAt})`,
+    createdAt: sql`statement_timestamp()`,
+    expiresAt: sql`statement_timestamp() + ${recoveryTokenHours}::int * interval '1 hour'`,
+    ...binding,
   }).returning();
   return recovery;
 }
@@ -68,17 +83,58 @@ function invalidateRecoveryTokens(tx: DatabaseTransaction, userId: string, now: 
   return tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, userId), isNull(recoveryTokens.usedAt)));
 }
 
+function recoveryMatchesPasswordEpoch() {
+  // Links issued before epoch binding use their issuance time.
+  return or(
+    eq(recoveryTokens.passwordChangedAt, users.passwordChangedAt),
+    and(isNull(recoveryTokens.passwordChangedAt), gte(recoveryTokens.createdAt, users.passwordChangedAt)),
+  );
+}
+
 export async function requestRecovery(email: string) {
   return getDb().transaction(async (tx) => {
     const [user] = await tx.select({ id: users.id, email: users.email, active: users.active }).from(users)
       .where(eq(users.email, normalizedEmail(email))).for('no key update');
     if (!user?.active) return null;
+    const [member] = await tx.select({ companyId: memberships.companyId }).from(memberships)
+      .where(and(eq(memberships.userId, user.id), eq(memberships.active, true))).limit(1);
+    if (!member) return null;
+
+    const account = eq(recoveryTokens.userId, user.id);
+    const live = and(isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, sql`statement_timestamp()`));
+    // Read the owner binding without taking a company lock after the user lock.
+    const ownerBinding = exists(tx.select({ id: companies.id }).from(companies)
+      .innerJoin(memberships, eq(memberships.companyId, companies.id))
+      .where(and(
+        eq(companies.id, recoveryTokens.breakGlassCompanyId), eq(companies.active, true),
+        eq(companies.recoveryOwnerVersion, recoveryTokens.breakGlassOwnerVersion),
+        eq(sql`lower(btrim(${companies.ownerEmail}))`, user.email),
+        eq(memberships.userId, user.id),
+      )));
+    const [blocked] = await tx.select({ id: recoveryTokens.id }).from(recoveryTokens)
+      .innerJoin(users, eq(users.id, recoveryTokens.userId))
+      .where(and(account, or(
+        gt(recoveryTokens.createdAt, sql`statement_timestamp() - ${RECOVERY_COOLDOWN_MINUTES}::int * interval '1 minute'`),
+        and(live, ownerBinding, recoveryMatchesPasswordEpoch()),
+      ))).limit(1);
+    if (blocked) return null;
+
+    // Serialize the capacity check and enqueue across companies and app replicas.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('relay-public-password-reset'))`);
+    const [full] = await tx.select({ id: deliveryJobs.id }).from(deliveryJobs).where(and(
+      eq(deliveryJobs.kind, 'password_reset'), like(deliveryJobs.eventKey, publicRecoveryJobPrefix + '%'),
+      lt(deliveryJobs.nextAt, deliveryJobDoneAt),
+    )).limit(1).offset(MAX_SCHEDULED_RECOVERY_JOBS - 1);
+    if (full) return null;
+
+    await tx.update(recoveryTokens).set({ usedAt: sql`statement_timestamp()` }).where(and(
+      account, live, isNull(recoveryTokens.breakGlassCompanyId),
+    ));
     const token = newOpaqueToken();
     const recovery = await issueRecoveryToken(tx, user.id, token);
-    const member = (await tx.select().from(memberships).where(and(eq(memberships.userId,user.id),eq(memberships.active,true))).limit(1))[0];
-    if (member) await queueMail(tx, member.companyId, 'password_reset', `password-reset:${recovery.id}`, {
+    await queueMail(tx, member.companyId, 'password_reset', publicRecoveryJobPrefix + recovery.id, {
       email: user.email, subject: 'Reset your Relay password', preview: 'Choose a new password for your account.',
-      text: `Use this link to reset your Relay password. It expires in ${TOKEN_HOURS} hours.\n\nIf you didn’t request a reset, you can ignore this email.`,
+      text: `Use this link to reset your Relay password. It expires in ${recoveryTokenHours} hours.\n\nIf you didn’t request a reset, you can ignore this email.`,
       actionUrl: `${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,
       actionLabel: 'Reset password', recoveryId: recovery.id,
     });
@@ -94,7 +150,8 @@ export function validRecoverySecret(authorization: string | null, secret: string
 
 export async function requestBreakGlassRecovery(companyId: string) {
   return getDb().transaction(async (tx) => {
-    const [company] = await tx.select({ ownerEmail: companies.ownerEmail }).from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true)));
+    const [company] = await tx.select({ ownerEmail: companies.ownerEmail, ownerVersion: companies.recoveryOwnerVersion })
+      .from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true))).for('no key update');
     if (!company?.ownerEmail) return false;
     const [owner] = await tx.select({ userId: users.id, email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id))
       .where(and(eq(users.email, normalizedEmail(company.ownerEmail)), eq(memberships.companyId, companyId)))
@@ -103,12 +160,14 @@ export async function requestBreakGlassRecovery(companyId: string) {
     const now = new Date();
     await invalidateRecoveryTokens(tx, owner.userId, now);
     const token = newOpaqueToken();
-    const recovery = await issueRecoveryToken(tx, owner.userId, token);
+    const recovery = await issueRecoveryToken(tx, owner.userId, token, {
+      breakGlassCompanyId: companyId, breakGlassOwnerVersion: company.ownerVersion,
+    });
     await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, owner.userId), isNull(sessions.revokedAt)));
     await tx.insert(peopleAudit).values({ companyId, actorUserId: owner.userId, targetUserId: owner.userId, action: 'recovery.break_glass_requested', details: { recoveryTokenId: recovery.id, expiresAt: recovery.expiresAt.toISOString() } });
     await queueMail(tx, companyId, 'password_reset', `break-glass:${recovery.id}`, {
       email: owner.email, subject: 'Relay administrator recovery', preview: 'Recover access to your administrator account.',
-      text: `Use this link to reset your Relay administrator password. It expires in ${TOKEN_HOURS} hours.`,
+      text: `Use this link to reset your Relay administrator password. It expires in ${recoveryTokenHours} hours.`,
       actionUrl: `${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,
       actionLabel: 'Reset administrator password', recoveryId: recovery.id,
     });
@@ -121,31 +180,48 @@ export async function resetPassword(token: string, password: string) {
   return getDb().transaction(async (tx) => {
     const tokenHash = tokenDigest(token);
     const unclaimed = () => and(eq(recoveryTokens.tokenHash, tokenHash), isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, new Date()));
-    const [candidate] = await tx.select({ userId: users.id, email: users.email }).from(recoveryTokens)
+    const [candidate] = await tx.select({ userId: users.id, email: users.email, companyId: recoveryTokens.breakGlassCompanyId }).from(recoveryTokens)
       .innerJoin(users, eq(users.id, recoveryTokens.userId)).where(unclaimed());
     if (!candidate) return false;
+
+    // Match issuance's company-before-user lock order and serialize with owner changes.
+    const { companyId } = candidate;
+    const company = companyId ? (await tx.select({ ownerEmail: companies.ownerEmail, ownerVersion: companies.recoveryOwnerVersion })
+      .from(companies).where(and(eq(companies.id, companyId), eq(companies.active, true))).for('no key update'))[0] : undefined;
+    if (companyId && !company?.ownerEmail) return false;
+
     const identity = managedIdentity();
     if (identity) await lockIdentity(tx, candidate.email);
     const [user] = await tx.select().from(users).where(eq(users.id, candidate.userId)).for('no key update');
     if (!user) return false;
-    // Re-read after locking the user. Links issued before epoch binding use their issuance time.
-    const [recovery] = await tx.select({ id: recoveryTokens.id }).from(recoveryTokens)
+    // Re-read after locking the user.
+    const [recovery] = await tx.select({
+      id: recoveryTokens.id, companyId: recoveryTokens.breakGlassCompanyId, ownerVersion: recoveryTokens.breakGlassOwnerVersion,
+    }).from(recoveryTokens)
       .innerJoin(users, eq(users.id, recoveryTokens.userId))
-      .where(and(unclaimed(), eq(recoveryTokens.userId, user.id), or(
-        eq(recoveryTokens.passwordChangedAt, users.passwordChangedAt),
-        and(isNull(recoveryTokens.passwordChangedAt), gte(recoveryTokens.createdAt, users.passwordChangedAt)),
-      )));
-    if (!recovery) return false;
-    const [breakGlass] = await tx.select({ companyId: peopleAudit.companyId }).from(peopleAudit).where(and(eq(peopleAudit.action, 'recovery.break_glass_requested'), eq(peopleAudit.targetUserId, user.id), sql`${peopleAudit.details}->>'recoveryTokenId' = ${recovery.id}`));
-    if (!user.active && !breakGlass) return false;
+      .where(and(unclaimed(), eq(recoveryTokens.userId, user.id), recoveryMatchesPasswordEpoch()));
+    if (!recovery || recovery.companyId !== companyId) return false;
+    const ownerMembership = companyId ? and(eq(memberships.userId, user.id), eq(memberships.companyId, companyId)) : undefined;
+    if (ownerMembership) {
+      if (!company?.ownerEmail || company.ownerVersion !== recovery.ownerVersion || user.email !== normalizedEmail(company.ownerEmail)) return false;
+      const [member] = await tx.select({ userId: memberships.userId }).from(memberships).where(ownerMembership).for('no key update');
+      if (!member) return false;
+    } else {
+      if (!user.active || recovery.ownerVersion !== null) return false;
+      // Audit history can disqualify a legacy grant, but never authorize a reset.
+      const [legacy] = await tx.select({ id: peopleAudit.id }).from(peopleAudit).where(and(
+        eq(peopleAudit.action, 'recovery.break_glass_requested'), sql`${peopleAudit.details}->>'recoveryTokenId' = ${recovery.id}`,
+      )).limit(1);
+      if (legacy) return false;
+    }
     const credentials = await replacePassword(identity, user, password);
     const now = new Date();
     await invalidateRecoveryTokens(tx, user.id, now);
     await tx.update(users).set({ ...credentials, passwordChangedAt: now }).where(eq(users.id, user.id));
-    if (breakGlass) {
+    if (companyId && ownerMembership) {
       await tx.update(users).set({ active: true }).where(eq(users.id, user.id));
-      await tx.update(memberships).set({ active: true, role: 'admin' }).where(and(eq(memberships.userId, user.id), eq(memberships.companyId, breakGlass.companyId)));
-      await tx.insert(peopleAudit).values({ companyId: breakGlass.companyId, actorUserId: user.id, targetUserId: user.id, action: 'recovery.break_glass_completed', details: { recoveryTokenId: recovery.id } });
+      await tx.update(memberships).set({ active: true, role: 'admin' }).where(ownerMembership);
+      await tx.insert(peopleAudit).values({ companyId, actorUserId: user.id, targetUserId: user.id, action: 'recovery.break_glass_completed', details: { recoveryTokenId: recovery.id } });
     }
     await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, user.id), isNull(sessions.revokedAt)));
     return true;

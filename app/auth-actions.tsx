@@ -1,5 +1,6 @@
 'use client';
 
+import { DropdownMenu } from 'radix-ui';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef } from 'react';
 
@@ -13,11 +14,23 @@ export function WorkspaceStartHeading() {
   return <h2 ref={heading} tabIndex={-1}>Bring your team into Relay</h2>;
 }
 
-export default function SignOutButton() {
+export default function SignOutButton({ name, role }: { name: string; role?: string }) {
   const router = useRouter();
   async function signOut() {
     await fetch('/api/auth/sign-out', { method: 'POST' });
     router.refresh();
   }
-  return <button className="authAction" type="button" onClick={signOut}>Sign out</button>;
+  const initials = name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase();
+  return <DropdownMenu.Root>
+    <DropdownMenu.Trigger data-ui="account" aria-label={`${initials} Account menu for ${name}`}>
+      <span aria-hidden="true" data-ui="avatar">{initials}</span>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" fill="none" strokeWidth="1.5" /></svg>
+    </DropdownMenu.Trigger>
+    <DropdownMenu.Portal>
+      <DropdownMenu.Content className="family-menu" align="end" sideOffset={6}>
+        <DropdownMenu.Label><strong>{name}</strong><small>{role?.replaceAll('_', ' ')}</small></DropdownMenu.Label>
+        <DropdownMenu.Item onSelect={signOut}>Sign out</DropdownMenu.Item>
+      </DropdownMenu.Content>
+    </DropdownMenu.Portal>
+  </DropdownMenu.Root>;
 }

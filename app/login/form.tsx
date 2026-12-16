@@ -22,12 +22,13 @@ export default function LoginForm({ setupOpen }: { setupOpen: boolean }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? 'Unable to sign in. Try again.');
       router.replace('/');
+      router.refresh();
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to sign in. Try again.'); }
     finally { setSubmitting(false); }
   }
   return <AuthFrame>
     <h1>Welcome back</h1><p className="authIntro">Sign in to your Relay workspace.</p>
-    <form className="authForm" onSubmit={submit}>
+    <form className="authForm" method="post" action="/api/auth/sign-in" onSubmit={submit}>
       <label>Email address<Input name="email" type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
       <div className="authField"><div className="authLabelRow"><label htmlFor="login-password">Password</label><Link href="/forgot-password">Forgot password?</Link></div><Input id="login-password" name="password" type="password" autoComplete="current-password" required /></div>
       <Button type="submit" disabled={submitting}>{submitting ? 'Signing in…' : 'Sign in'}</Button>
