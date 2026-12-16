@@ -1,11 +1,12 @@
 'use client';
 import SignOutButton from '../app/auth-actions';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 
-import type { ReactNode } from 'react';
+import { useCallback, type ReactNode } from 'react';
 import { ProductMark } from './product-mark';
 import { Sidebar, Drawer, Glyph } from './family-sidebar';
+import { SignedInWorkspaceContext, useSessionResume } from './workspace-session';
 
 const destinations = [
   ['/', 'Overview', 'M3 10l9-7 9 7v11H3zM9 21v-8h6v8'],
@@ -22,6 +23,9 @@ const destinations = [
 
 export default function AppHeader({ name, role, children }: { name?: string; role?: string; children: ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const refreshHome = useCallback(() => router.refresh(), [router]);
+  useSessionResume(name && pathname === '/' ? refreshHome : null);
   if (['/login','/setup','/forgot-password','/reset','/invitations'].some(path => pathname === path || pathname.startsWith(path + '/'))) return children;
   const brand = <span className="appBrand"><span data-ui="brand-mark" aria-hidden="true"><ProductMark /></span><span data-ui="brand-name">Relay</span></span>;
   if (!name) return <><header className="appHeader"><Link href="/">{brand}</Link></header>{children}</>;
@@ -39,7 +43,7 @@ export default function AppHeader({ name, role, children }: { name?: string; rol
         <nav aria-label="Breadcrumb"><Link href="/">Relay</Link> / <span aria-current="page">{active?.[1] ?? 'Workspace'}</span></nav>
         <SignOutButton name={name} role={role} />
       </header>
-      {children}
+      <SignedInWorkspaceContext value={true}>{children}</SignedInWorkspaceContext>
     </div>
   </div>;
 }
