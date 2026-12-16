@@ -1,8 +1,8 @@
 import { and, asc, eq, inArray, isNull, notInArray, sql } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { assets, memberships, routingRules, services, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
+import { assets, groups, memberships, routingRules, services, slaEvents, slaHolidays, slaPolicies, ticketSlaSnapshots, tickets, users } from '../../db/schema.ts';
 import type { Role } from '../auth/authorization.ts';
-import { ForbiddenError, NotFoundError } from '../validation.ts';
+import { ForbiddenError, NotFoundError, ValidationError } from '../validation.ts';
 import type { TicketPriority, TicketStatus } from '../tickets/service.ts';
 import { queueMail } from '../jobs/queue.ts';
 import { assertCanWork, ticketAccess, visibleTicket } from '../tickets/access.ts';
@@ -185,10 +185,35 @@ export async function listHolidays(companyId: string, actorRole: Role, policyId:
 export async function listSlaQueue(companyId: string, userId: string, role: Role) { return getDb().select({ ticket: { id: tickets.id, subject: tickets.subject, status: tickets.status, priority: tickets.priority, assigneeId: tickets.assigneeId }, snapshot: ticketSlaSnapshots }).from(ticketSlaSnapshots).innerJoin(tickets, eq(tickets.id, ticketSlaSnapshots.ticketId)).where(ticketAccess(companyId, userId, role)).orderBy(asc(ticketSlaSnapshots.resolutionBreached), asc(tickets.createdAt)); }
 
 export async function listRoutingRules(companyId: string, actorRole: Role) { if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may view routing rules'); return getDb().select().from(routingRules).where(eq(routingRules.companyId, companyId)).orderBy(asc(routingRules.sortOrder)); }
+function eligibleRoutingStaff(companyId: string) {
+  return and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, staffRoles));
+}
+
+type RoutingRuleInput = Pick<typeof routingRules.$inferInsert, 'name' | 'priority' | 'targetGroupId' | 'targetAssigneeId' | 'sortOrder'>;
+
+export async function createRoutingRule(companyId: string, role: Role, input: RoutingRuleInput) {
+  if (role !== 'admin' && role !== 'it_manager') throw new ForbiddenError('Only managers may manage routing rules');
+  if (!input.name) throw new ValidationError('Rule name is required');
+  return getDb().transaction(async (tx) => {
+    if (input.targetAssigneeId) {
+      const [assignee] = await tx.select({ id: users.id }).from(memberships).innerJoin(users, eq(users.id, memberships.userId))
+        .where(and(eligibleRoutingStaff(companyId), eq(memberships.userId, input.targetAssigneeId))).for('share');
+      if (!assignee) throw new ValidationError('Routing assignee must be active IT staff in this company');
+    }
+    if (input.targetGroupId) {
+      const [group] = await tx.select({ id: groups.id }).from(groups)
+        .where(and(eq(groups.companyId, companyId), eq(groups.id, input.targetGroupId))).for('share');
+      if (!group) throw new ValidationError('Routing group must belong to this company');
+    }
+    const [rule] = await tx.insert(routingRules).values({ ...input, companyId }).returning();
+    return rule;
+  });
+}
+
 export async function routeTicket(tx: DatabaseExecutor, companyId: string, ticket: Pick<typeof tickets.$inferSelect, 'priority' | 'assigneeId' | 'groupId'>) {
   const rules = await tx.select().from(routingRules).where(and(eq(routingRules.companyId, companyId), eq(routingRules.active, true))).orderBy(asc(routingRules.sortOrder));
   const rule = rules.find((r) => !r.priority || r.priority === ticket.priority); if (!rule) return ticket.assigneeId;
-  const assignable = and(eq(memberships.companyId, companyId), eq(memberships.active, true), eq(users.active, true), inArray(memberships.role, staffRoles));
+  const assignable = eligibleRoutingStaff(companyId);
   if (rule.targetAssigneeId) { const member = (await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.userId, rule.targetAssigneeId))))[0]; if (member) { try { await assertCanWork(tx, companyId, rule.targetAssigneeId, ticket.groupId); return rule.targetAssigneeId; } catch { /* Skip candidates outside the sensitive queue. */ } } }
   if (rule.targetGroupId) { const candidates = await tx.select({ membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(assignable, eq(memberships.groupId, rule.targetGroupId))).orderBy(asc(memberships.userId)); for (const { membership } of candidates) { try { await assertCanWork(tx, companyId, membership.userId, ticket.groupId); return membership.userId; } catch { /* Skip candidates outside the sensitive queue. */ } } }
   return ticket.assigneeId;

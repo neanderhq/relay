@@ -1,0 +1,170 @@
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import pg from 'pg';
+import { getSql } from '../db/client.ts';
+import { createProblem, linkProblemTicket, updateProblem } from '../lib/problems/service.ts';
+import { backupCompany, restoreCompany } from '../lib/recovery/service.ts';
+import { addAttachment, addMessage, createTicket } from '../lib/tickets/service.ts';
+
+test('routing migration and backups retain company targets and preserve audited history from former staff', async () => {
+  const database = new URL(process.env.DATABASE_URL);
+  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname));
+  assert.equal(database.search, '');
+  const adminUrl = new URL('/postgres', database);
+  const admin = new pg.Pool({ connectionString: adminUrl.href });
+  const databaseName = 'relay_routing_' + randomUUID().replaceAll('-', '');
+  const previous = await mkdtemp(join(tmpdir(), 'relay-routing-before-'));
+  let pool;
+  try {
+    await admin.query(`CREATE DATABASE "${databaseName}"`);
+    database.pathname = '/' + databaseName;
+    process.env.DATABASE_URL = database.href;
+    process.env.RELAY_BACKUP_SIGNING_KEY = randomUUID();
+    process.env.RELAY_QUEUE_SECRET = randomUUID();
+    const migrations = resolve('drizzle');
+    const journal = JSON.parse(await readFile(join(migrations, 'meta/_journal.json'), 'utf8'));
+    const cutoff = journal.entries.findIndex(({ tag }) => tag === '0025_routing_target_scope');
+    assert.ok(cutoff > 0);
+    journal.entries = journal.entries.slice(0, cutoff);
+    await mkdir(join(previous, 'meta'));
+    await writeFile(join(previous, 'meta/_journal.json'), JSON.stringify(journal));
+    for (const { tag } of journal.entries) await symlink(join(migrations, `${tag}.sql`), join(previous, `${tag}.sql`));
+    pool = getSql();
+    const db = drizzle(pool);
+    await migrate(db, { migrationsFolder: previous });
+
+    const { rows: [source, other] } = await pool.query("INSERT INTO companies (name, slug) VALUES ('Source company','source'), ('Other company','other') RETURNING id");
+    const { rows: [manager, replier, noteAuthor, outsider, inactiveMember, inactiveAccount, requester] } = await pool.query(`
+      INSERT INTO users (name, email, password_hash, active) VALUES
+        ('Manager','manager@example.test','unused',true), ('Former replier','replier@example.test','unused',true),
+        ('Former note author','notes@example.test','unused',true), ('Unrelated staff','other@example.test','unused',true),
+        ('Inactive membership','member@example.test','unused',true), ('Inactive account','account@example.test','unused',false),
+        ('Requester','requester@example.test','unused',true) RETURNING id, name, email`);
+    await pool.query(`INSERT INTO memberships (user_id, company_id, role, active) VALUES
+      ($1,$8,'admin',true), ($2,$8,'technician',true), ($3,$8,'technician',true), ($4,$9,'technician',true),
+      ($5,$8,'technician',false), ($6,$8,'technician',true), ($7,$8,'requester',true)`,
+      [manager.id, replier.id, noteAuthor.id, outsider.id, inactiveMember.id, inactiveAccount.id, requester.id, source.id, other.id]);
+    const { rows: [queue, outsideQueue] } = await pool.query("INSERT INTO groups (company_id, name) VALUES ($1,'Local queue'), ($2,'Other queue') RETURNING id", [source.id, other.id]);
+    const ticket = await createTicket(source.id, manager.id, 'admin', {
+      type: 'incident', subject: 'Preserve message history', description: 'Fictional recovery fixture', impact: 3, urgency: 3,
+    });
+    await addMessage(source.id, replier.id, 'technician', ticket.id, 'Public reply', 'public');
+    await addMessage(source.id, noteAuthor.id, 'technician', ticket.id, 'Private note', 'private');
+    const { rows: [uploader, problemCreator, problemEditor, problemLinker, backupAdmin] } = await pool.query(`INSERT INTO users (name, email, password_hash)
+      VALUES ('Former uploader','uploader@example.test','unused'), ('Former problem creator','creator@example.test','unused'),
+        ('Former problem editor','editor@example.test','unused'), ('Former problem linker','linker@example.test','unused'),
+        ('Former backup administrator','backup@example.test','unused')
+      RETURNING id, email`);
+    await pool.query(`INSERT INTO memberships (user_id, company_id, role) VALUES
+      ($2,$1,'technician'), ($3,$1,'technician'), ($4,$1,'technician'), ($5,$1,'technician'), ($6,$1,'admin')`,
+      [source.id, uploader.id, problemCreator.id, problemEditor.id, problemLinker.id, backupAdmin.id]);
+    const content = Buffer.from('Fictional attachment content');
+    const attachment = await addAttachment(source.id, uploader.id, 'technician', ticket.id, {
+      filename: 'fixture.txt', contentType: 'text/plain', bytes: content, visibility: 'public',
+    });
+    const problem = await createProblem(source.id, problemCreator.id, 'technician', {
+      number: 'PRB-1', title: 'Recurring service interruption', description: 'Fictional problem history',
+    });
+    await updateProblem(source.id, problemEditor.id, 'technician', problem.id, { version: problem.version, status: 'open' });
+    await linkProblemTicket(source.id, problemLinker.id, 'technician', problem.id, ticket.id);
+    const earlierBackup = await backupCompany(source.id, backupAdmin.id, 'admin');
+    const formerUsers = [replier, noteAuthor, uploader, problemCreator, problemEditor, problemLinker, backupAdmin];
+    await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id=ANY($2::uuid[])',
+      [source.id, formerUsers.map(({ id }) => id)]);
+
+    await pool.query(`INSERT INTO routing_rules (company_id, name, target_assignee_id, target_group_id) VALUES
+      ($1,'Foreign targets',$2,$3), ($1,'Inactive membership',$4,$7), ($1,'Inactive account',$5,NULL),
+      ($1,'Non-staff member',$6,NULL), ($1,'Valid targets',$8,$7)`,
+      [source.id, outsider.id, outsideQueue.id, inactiveMember.id, inactiveAccount.id, requester.id, queue.id, manager.id]);
+    const legacy = await backupCompany(source.id, manager.id, 'admin');
+    for (const value of [outsider.id, outsider.name, outsider.email, outsideQueue.id]) {
+      assert.equal(JSON.stringify(legacy.manifest).includes(value), false);
+    }
+    const legacyRule = legacy.manifest.tables.routing_rules.find(({ name }) => name === 'Foreign targets');
+    assert.deepEqual([legacyRule.target_assignee_id, legacyRule.target_group_id, legacyRule.active], [null, null, false]);
+
+    await migrate(db, { migrationsFolder: migrations });
+    const { rows: rules } = await pool.query('SELECT name, target_assignee_id, target_group_id, active FROM routing_rules WHERE company_id=$1', [source.id]);
+    assert.deepEqual(Object.fromEntries(rules.map(rule => [rule.name, [rule.target_assignee_id, rule.target_group_id, rule.active]])), {
+      'Foreign targets': [null, null, false],
+      'Inactive membership': [null, queue.id, true],
+      'Inactive account': [null, null, false],
+      'Non-staff member': [null, null, false],
+      'Valid targets': [manager.id, queue.id, true],
+    });
+    for (const [assignee, group, constraint] of [
+      [outsider.id, null, 'routing_rules_company_assignee_fk'],
+      [null, outsideQueue.id, 'routing_rules_company_group_fk'],
+    ]) {
+      await assert.rejects(pool.query("INSERT INTO routing_rules (company_id, name, target_assignee_id, target_group_id) VALUES ($1,'Rejected fixture',$2,$3)",
+        [source.id, assignee, group]), { code: '23503', constraint });
+    }
+
+    const backup = await backupCompany(source.id, manager.id, 'admin');
+    assert.equal(backup.manifest.tables.users.some(({ id }) => id === outsider.id), false);
+    for (const user of formerUsers) {
+      const profile = backup.manifest.tables.users.find(({ id }) => id === user.id);
+      assert.equal(profile?.email, user.email);
+      assert.equal(Object.hasOwn(profile, 'password_hash'), false);
+      assert.equal(Object.hasOwn(profile, 'managed_identity'), false);
+    }
+    const restored = await restoreCompany(backup, source.id, manager.id, 'admin');
+    const { rows: messages } = await pool.query(`SELECT message.author_user_id, message.visibility FROM ticket_messages message
+      JOIN tickets ticket ON ticket.id=message.ticket_id WHERE ticket.company_id=$1 ORDER BY message.body`, [restored.company]);
+    assert.deepEqual(messages, [
+      { author_user_id: noteAuthor.id, visibility: 'private' },
+      { author_user_id: replier.id, visibility: 'public' },
+    ]);
+    const { rows: [restoredAttachment] } = await pool.query(`
+      SELECT attachment.id, attachment.filename, attachment.uploaded_by, audit.actor_user_id
+      FROM ticket_attachments attachment
+      JOIN tickets ticket ON ticket.id=attachment.ticket_id
+      JOIN ticket_audit audit ON audit.company_id=ticket.company_id AND audit.ticket_id=ticket.id
+        AND audit.action='ticket.attachment_added' AND audit.details->>'attachmentId'=attachment.id::text
+      WHERE ticket.company_id=$1`, [restored.company]);
+    assert.notEqual(restoredAttachment.id, attachment.id);
+    assert.equal(restoredAttachment.filename, attachment.filename);
+    assert.equal(restoredAttachment.uploaded_by, uploader.id);
+    assert.equal(restoredAttachment.actor_user_id, uploader.id);
+    assert.equal(restored.attachmentsVerified, 1);
+    assert.deepEqual(restored.attachmentChecksums, [{
+      attachmentId: restoredAttachment.id,
+      sha256: createHash('sha256').update(content).digest('hex'),
+      bytes: content.length,
+    }]);
+    const { rows: restoredProblemAudit } = await pool.query(`
+      SELECT audit.action, audit.problem_id, audit.actor_user_id FROM problem_audit audit
+      JOIN problems problem ON problem.id=audit.problem_id AND problem.company_id=audit.company_id
+      WHERE problem.company_id=$1 AND problem.number=$2`,
+      [restored.company, problem.number]);
+    assert.ok(restoredProblemAudit.every(({ problem_id }) => problem_id !== problem.id));
+    assert.deepEqual(Object.fromEntries(restoredProblemAudit.map(({ action, actor_user_id }) => [action, actor_user_id])), {
+      'problem.created': problemCreator.id,
+      'problem.updated': problemEditor.id,
+      'problem.ticket_linked': problemLinker.id,
+    });
+    const { rows: restoredBackupAudit } = await pool.query(`
+      SELECT actor_user_id FROM people_audit
+      WHERE company_id=$1 AND action='recovery.backup_created' AND details->>'checksum'=$2`,
+      [restored.company, earlierBackup.checksum]);
+    assert.deepEqual(restoredBackupAudit, [{ actor_user_id: backupAdmin.id }]);
+    assert.equal(restored.counts.routing_rules, rules.length);
+    await pool.query('DELETE FROM memberships WHERE user_id=$1 AND company_id=$2', [manager.id, source.id]);
+    await pool.query('DELETE FROM groups WHERE id=$1', [queue.id]);
+    const { rows: [clearedRule] } = await pool.query("SELECT company_id, target_assignee_id, target_group_id FROM routing_rules WHERE company_id=$1 AND name='Valid targets'", [source.id]);
+    assert.deepEqual(clearedRule, { company_id: source.id, target_assignee_id: null, target_group_id: null });
+  } finally {
+    await pool?.end();
+    try { await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`); }
+    finally {
+      await admin.end();
+      await rm(previous, { recursive: true, force: true });
+    }
+  }
+});

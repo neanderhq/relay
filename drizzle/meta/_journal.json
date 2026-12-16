@@ -169,6 +169,13 @@
       "when": 1795451400000,
       "tag": "0024_public_recovery_admission",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795451500000,
+      "tag": "0025_routing_target_scope",
+      "breakpoints": true
     }
   ]
 }
