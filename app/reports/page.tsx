@@ -11,6 +11,7 @@ type Data = {
   agingBuckets: Record<string, number>;
   workload: Record<string, number>;
   assigneeNames: Record<string, string>;
+  groupNames: Record<string, string>;
   workloadByGroup: Record<string, number>;
   resolved: number;
   sla: { responseBreached: number; resolutionBreached: number };
@@ -82,7 +83,7 @@ export default function Reports() {
             </ul>
             <h3>By group</h3>
             <ul className="ticketList">
-              {Object.entries(data.workloadByGroup).map(([key, value]) => <li key={key}>{key === 'unassigned' ? 'No group' : key}: {value}</li>)}
+              {Object.entries(data.workloadByGroup).map(([key, value]) => <li key={key}>{key === 'unassigned' ? 'No group' : data.groupNames?.[key] ?? 'Unknown group'}: {value}</li>)}
             </ul>
           </section>
           <section className="ticketPanel">

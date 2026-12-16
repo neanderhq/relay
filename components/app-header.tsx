@@ -21,7 +21,7 @@ const destinations = [
   ['/settings/sla', 'SLAs', 'M12 3a9 9 0 1 0 .1 0M12 7v6l4 2'],
 ] as const;
 
-export default function AppHeader({ name, role, children }: { name?: string; role?: string; children: ReactNode }) {
+export default function AppHeader({ name, email, role, children }: { name?: string; email?: string; role?: string; children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const refreshHome = useCallback(() => router.refresh(), [router]);
@@ -32,7 +32,7 @@ export default function AppHeader({ name, role, children }: { name?: string; rol
   const active = destinations.find(([href]) => pathname === href || pathname.startsWith(href + '/'));
   const links = <nav aria-label="Main navigation">{destinations.map(([href,label,path]) =>
     <Link key={href} href={href} aria-label={label} title={label} aria-current={active?.[0] === href ? 'page' : undefined}>
-      <Glyph path={path}/>{label}
+      <Glyph path={path}/><span>{label}</span>
     </Link>
   )}</nav>;
   return <div className="relay-shell">
@@ -41,7 +41,7 @@ export default function AppHeader({ name, role, children }: { name?: string; rol
       <header className="appHeader" data-ui="shell-header">
         <Drawer brand={brand}>{links}</Drawer>
         <nav aria-label="Breadcrumb"><Link href="/">Relay</Link> / <span aria-current="page">{active?.[1] ?? 'Workspace'}</span></nav>
-        <SignOutButton name={name} role={role} />
+        <SignOutButton name={name} email={email} role={role} />
       </header>
       <SignedInWorkspaceContext value={true}>{children}</SignedInWorkspaceContext>
     </div>
