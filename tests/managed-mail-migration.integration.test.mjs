@@ -9,8 +9,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
 import { retryJob, runJobs } from '../lib/jobs/worker.ts';
-import { ingestInbound, queueStaffEmail } from '../lib/mail/service.ts';
-import { createTicket } from '../lib/tickets/service.ts';
+import { ingestInbound } from '../lib/mail/service.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 
 async function withDatabaseBefore(tag, check) {
@@ -84,9 +83,9 @@ test('migrating restored delivery history preserves provider references and fres
       const [user] = (await pool.query('insert into users(email,name,password_hash) values($1,$2,$3) returning id',
         [sender, 'Fictional staff', 'unused-fixture-hash'])).rows;
       await pool.query("insert into memberships(company_id,user_id,role) values($1,$2,'admin')", [company.id, user.id]);
-      const ticket = await createTicket(company.id, user.id, 'admin', {
-        type: 'incident', subject: 'Existing ticket', description: 'Migration fixture', impact: 2, urgency: 2,
-      });
+      const [ticket] = (await pool.query(`insert into tickets
+        (company_id, requester_id, type, subject, description, impact, urgency, priority)
+        values ($1,$2,'incident','Existing ticket','Migration fixture',2,2,'p2') returning id`, [company.id, user.id])).rows;
       await pool.query(`insert into people_audit(company_id,actor_user_id,action,details,created_at)
         values($1,$2,'recovery.restored','{}',now() - interval '1 day')`, [company.id, user.id]);
       await pool.query(`insert into delivery_jobs(company_id,ticket_id,kind,event_key,payload,status,provider_id,
@@ -94,6 +93,7 @@ test('migrating restored delivery history preserves provider references and fres
         values ($1,$2,'ticket_reply','history-accepted','fixture-payload','accepted','fixture-provider-ref',$3,null,true,now() - interval '2 days',null),
                ($1,$2,'ticket_reply','history-retry','fixture-payload','retry',null,$3,$4,false,now() - interval '2 days','Fixture worker error')`,
         [company.id, ticket.id, 'fixture-frozen-request', randomUUID()]);
+      const { queueStaffEmail } = await import('../lib/mail/service.ts');
       const fresh = await queueStaffEmail(company.id, user.id, 'admin', {
         userId: user.id, idempotencyKey: 'fresh-mail', subject: 'New delivery', body: 'Fictional message',
       });
