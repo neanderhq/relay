@@ -1,5 +1,13 @@
 export type DraftFields = Record<string, string>;
 
+export function getDraftStorage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
+  try {
+    return window[kind];
+  } catch {
+    return null;
+  }
+}
+
 export function draftStorageKey(userId: string, ticketId: string) {
   return `relay:draft:${userId}:${ticketId}`;
 }
