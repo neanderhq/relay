@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, ne, notInArray } from 'drizzle-orm';
+import { and, asc, eq, exists, gt, isNull, ne, notInArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { assetHistory, assets, catalogRequests, departments, groups, invitations, memberships, peopleAudit, recoveryTokens, sessions, sites, ticketAudit, tickets, users } from '../../db/schema.ts';
 import { initializePassword, lockIdentity, managedIdentity } from '../auth/managed-identity.ts';
@@ -6,7 +6,7 @@ import { recordTicketChange } from '../sla/service.ts';
 import { ROLES, type Role } from '../auth/authorization.ts';
 import { reassignInactiveApprovalsInTransaction } from '../catalog/service.ts';
 import { assertCanWork } from '../tickets/access.ts';
-import { NotFoundError } from '../validation.ts';
+import { ConflictError, NotFoundError } from '../validation.ts';
 
 export type DirectoryResource = 'departments' | 'sites' | 'groups';
 const resourceTables = { departments, sites, groups } as const;
@@ -31,13 +31,22 @@ async function audit(tx: { insert: (table: typeof peopleAudit) => { values: (val
 }
 
 export async function listPeople(companyId: string) {
+  const db = getDb();
+  const outstandingInvitation = exists(db.select({ id: invitations.id }).from(invitations).where(and(
+    eq(invitations.companyId, memberships.companyId), eq(invitations.email, users.email),
+    eq(invitations.role, memberships.role), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date()),
+  ))).mapWith(Boolean).as('outstanding_invitation');
   const [people, companyDepartments, companySites, companyGroups] = await Promise.all([
-    getDb().select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.companyId, companyId)),
+    db.select({ user: users, membership: memberships, outstandingInvitation }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(eq(memberships.companyId, companyId)),
     getDb().select().from(departments).where(eq(departments.companyId, companyId)),
     getDb().select().from(sites).where(eq(sites.companyId, companyId)),
     getDb().select().from(groups).where(eq(groups.companyId, companyId)),
   ]);
-  return { people: people.map(({ user, membership }) => ({ id: user.id, email: user.email, name: user.name, active: user.active && membership.active, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId })), departments: companyDepartments, sites: companySites, groups: companyGroups };
+  const directory = people.map(({ user, membership, outstandingInvitation }) => {
+    const awaitingInvitation = membership.awaitingInvitation && !membership.invitationEnrollmentBlocked;
+    return { id: user.id, email: user.email, name: user.name, active: user.active && membership.active, awaitingInvitation, canCancelInvitation: awaitingInvitation && outstandingInvitation, role: membership.role, departmentId: membership.departmentId, siteId: membership.siteId, groupId: membership.groupId, managerId: membership.managerId };
+  });
+  return { people: directory, departments: companyDepartments, sites: companySites, groups: companyGroups };
 }
 
 export async function listActiveDirectory(companyId: string) {
@@ -66,7 +75,7 @@ export async function createPerson(companyId: string, actorUserId: string, actor
   });
 }
 
-export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null; managerId?: string | null; reassignTo?: string }) {
+export async function updatePerson(companyId: string, actorUserId: string, actorRole: Role, targetUserId: string, input: { name?: string; role?: Role; active?: boolean; departmentId?: string | null; siteId?: string | null; groupId?: string | null; managerId?: string | null; reassignTo?: string; reassignOnly?: boolean; cancelInvitation?: boolean }) {
   return getDb().transaction(async (tx) => {
     if (input.role !== undefined && !validRole(input.role)) throw new Error('Invalid role');
     await validateReferences(tx, companyId, input);
@@ -75,7 +84,9 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     if (!user || !membership) throw new NotFoundError('Person not found');
     const row = { user, membership };
     if (!canManageRole(actorRole, row.membership.role as Role) || (input.role && !canManageRole(actorRole, input.role))) throw new Error('Role is not permitted');
-    const removingAdmin = row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
+    if (membership.awaitingInvitation && input.active === true) throw new ConflictError('The person must accept a current invitation');
+    if (!membership.awaitingInvitation && (input.cancelInvitation || input.reassignOnly)) throw new ConflictError('This membership no longer requires an invitation');
+    const removingAdmin = !membership.awaitingInvitation && row.membership.role === 'admin' && (input.role && input.role !== 'admin' || input.active === false);
     if (removingAdmin) {
       // Lock every admin membership first so two concurrent demotions cannot both see "another admin remains".
       const admins = await tx.select({ userId: memberships.userId, userActive: users.active }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.role, 'admin'), eq(memberships.active, true))).orderBy(asc(memberships.userId)).for('update', { of: memberships });
@@ -87,7 +98,8 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     }
     const now = new Date();
     let deactivateAccount = false;
-    if (input.active === false) {
+    let revokeAccountAccess = false;
+    if (input.active === false || input.reassignOnly) {
       const replacementId = input.reassignTo ?? actorUserId;
       const [replacement] = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, replacementId), eq(memberships.active, true), eq(users.active, true)));
       if (!replacement || replacementId === targetUserId || !['admin', 'it_manager', 'technician'].includes(replacement.member.role)) throw new Error('Choose another active staff member for reassignment');
@@ -107,17 +119,29 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
       for (const request of requests) {
         await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, targetUserId);
       }
-      const [otherActiveMembership] = await tx.select({ userId: memberships.userId }).from(memberships).where(and(eq(memberships.userId, targetUserId), ne(memberships.companyId, companyId), eq(memberships.active, true))).limit(1);
-      deactivateAccount = !otherActiveMembership;
+      if (input.active === false) {
+        const otherMemberships = await tx.select({
+          active: memberships.active,
+          awaitingInvitation: memberships.awaitingInvitation,
+          invitationEnrollmentBlocked: memberships.invitationEnrollmentBlocked,
+        }).from(memberships).where(and(eq(memberships.userId, targetUserId), ne(memberships.companyId, companyId)));
+        revokeAccountAccess = !otherMemberships.some((member) => member.active);
+        // An eligible pending membership still needs the existing account to accept its invitation.
+        deactivateAccount = revokeAccountAccess && !otherMemberships.some((member) => member.awaitingInvitation && !member.invitationEnrollmentBlocked);
+      }
     }
     const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === true ? { active: true } : {}), ...(input.active === false && deactivateAccount ? { active: false } : {}) };
     if (Object.keys(userChanges).length) await tx.update(users).set(userChanges).where(eq(users.id, targetUserId));
     const membershipChanges = { ...(input.managerId === undefined ? {} : { managerId: input.managerId }), ...(input.role === undefined ? {} : { role: input.role }), ...(input.active === undefined ? {} : { active: input.active }), ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }), ...(input.siteId === undefined ? {} : { siteId: input.siteId }), ...(input.groupId === undefined ? {} : { groupId: input.groupId }) };
-    if (Object.keys(membershipChanges).length) await tx.update(memberships).set(membershipChanges).where(and(eq(memberships.userId, targetUserId), eq(memberships.companyId, companyId)));
-    if (input.active === false || (input.role !== undefined && input.role !== membership.role)) {
+    const blockEnrollment = input.active === false && membership.awaitingInvitation;
+    if (Object.keys(membershipChanges).length) {
+      await tx.update(memberships).set({ ...membershipChanges, ...(blockEnrollment ? { invitationEnrollmentBlocked: true } : {}) })
+        .where(and(eq(memberships.userId, targetUserId), eq(memberships.companyId, companyId)));
+    }
+    if (input.cancelInvitation || input.active === false || (input.role !== undefined && input.role !== membership.role)) {
       await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.companyId, companyId), eq(invitations.email, user.email), isNull(invitations.usedAt)));
     }
-    if (input.active === false && deactivateAccount) {
+    if (revokeAccountAccess) {
       await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
       await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, targetUserId), isNull(recoveryTokens.usedAt)));
     }
