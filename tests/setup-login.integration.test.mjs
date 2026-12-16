@@ -86,9 +86,10 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const nativeContext = await browser.newContext({ javaScriptEnabled: false });
   try {
     const nativePage = await nativeContext.newPage();
-    for (const [path, action, button] of [
-      ['/login', '/api/auth/sign-in', 'Sign in'],
-      ['/setup', '/api/setup', 'Send sign-in link'],
+    for (const [path, action, button, rejectionStatus] of [
+      ['/login', '/api/auth/sign-in', 'Sign in', 415],
+      // Setup's no-referrer policy makes Chromium send a null Origin on a native POST.
+      ['/setup', '/api/setup', 'Send sign-in link', 403],
     ]) {
       const pageUrl = `${serverOrigin}${path}`;
       const actionUrl = `${serverOrigin}${action}`;
@@ -107,7 +108,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       ]);
       assert.equal(response.request().method(), 'POST', `${path} native request method`);
       assert.equal(response.url(), actionUrl, `${path} native request URL`);
-      assert.equal(response.status(), 415, `${path} rejects native form encoding`);
+      assert.equal(response.status(), rejectionStatus, `${path} rejects native submission`);
       await nativePage.waitForURL(actionUrl);
       await nativePage.goBack();
       assert.equal(nativePage.url(), pageUrl, `${path} previous history URL`);
