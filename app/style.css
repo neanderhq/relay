@@ -135,3 +135,30 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px soli
 .setupCard :is(a, button, input, h1, .authError) { scroll-margin-block: 10px; }
 
 .workspaceStart h2[tabindex] { scroll-margin-block: 10px; }
+
+/* Keep only the main submit action prominent in a multi-form workspace. */
+.ticketWorkspace:has([data-action="primary"]) .ticketPanel button:not([data-slot], [data-action], .asset-register button) {
+  background: var(--background);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+  height: auto;
+  min-height: 36px;
+  padding-block: 6px;
+}
+.ticketWorkspace:has([data-action="primary"]) .ticketPanel button:not([data-slot], [data-action]):hover { background: var(--accent); }
+.ticketWorkspace .ticketPanel button[data-action="primary"]:not([data-slot]) {
+  background: linear-gradient(#287abd, #1765a5);
+  border-color: #155a91;
+  color: white;
+}
+@media (max-width: 767px) {
+  .ticketWorkspace .ticketPanel button:not([data-slot]) { min-height: 44px; }
+}
+
+@media (max-width: 767px) {
+  .ticketWorkspace .ticketPanel :is(input:not([type=radio],[type=checkbox],[type=hidden]),select,button) { min-height: 44px; }
+}
+
+@media (max-width: 767px) {
+  .ticketList li > label.rowSelect { display: inline-flex; justify-content: center; align-items: center; width: 44px; height: 44px; margin: 0; }
+}

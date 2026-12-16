@@ -72,7 +72,7 @@ export default function Knowledge() {
         <label>Title <input name="title" required maxLength={200} /></label>
         <label>Article <textarea name="body" required /></label>
         <label>Visibility <select name="visibility" defaultValue="employee"><option value="employee">Employees</option><option value="it_only">IT only</option></select></label>
-        <button disabled={busy}>Save draft</button>
+        <button data-action="primary" disabled={busy}>Save draft</button>
       </form>
     </section>}
 
@@ -98,7 +98,7 @@ export default function Knowledge() {
                 <label>Title <input name="title" defaultValue={article.title} required maxLength={200} /></label>
                 <label>Article <textarea name="body" defaultValue={article.body} required /></label>
                 <label>Visibility <select name="visibility" defaultValue={article.visibility}><option value="employee">Employees</option><option value="it_only">IT only</option></select></label>
-                <button disabled={busy}>Save draft</button>
+                <button data-action="primary" disabled={busy}>Save draft</button>
               </form>
             </details>
             <form onSubmit={(event) => {
