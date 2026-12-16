@@ -58,7 +58,14 @@ async function foreignKeyColumns(tx: RawTransaction) {
 type BackupRow=Record<string,unknown>;
 type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
 const membershipReferences = ['manager_id', 'department_id', 'site_id', 'group_id'] as const;
-type SourceMembership = { user_id: string; role: Role } & Record<typeof membershipReferences[number], string | null>;
+type SourceMembership = {
+  user_id: string;
+  role: Role;
+  active: boolean;
+  user_active: boolean;
+  awaiting_invitation: boolean;
+  invitation_enrollment_blocked: boolean;
+} & Record<typeof membershipReferences[number], string | null>;
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
   if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
   return withTransaction(async (tx) => {
@@ -98,12 +105,13 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
   for(const file of manifest.files??[]){const bytes=Buffer.from(file.content,'base64');if(bytes.length!==file.bytes||createHash('sha256').update(bytes).digest('hex')!==file.sha256)throw new Error('Attachment byte verification failed');}
   return withTransaction(async(tx)=>{
     const source = await tx.unsafe('SELECT id FROM companies WHERE id=$1 AND active FOR SHARE', [sourceCompanyId]);
-    const current = await tx.unsafe(`SELECT m.user_id, m.role, m.manager_id, m.department_id, m.site_id, m.group_id
+    const current = await tx.unsafe(`SELECT m.user_id, m.role, m.manager_id, m.department_id, m.site_id, m.group_id,
+        m.active, u.active AS user_active, m.awaiting_invitation, m.invitation_enrollment_blocked
       FROM memberships m JOIN users u ON u.id=m.user_id
-      WHERE m.company_id=$1 AND m.active AND u.active ORDER BY m.user_id FOR SHARE OF m,u`, [sourceCompanyId]) as SourceMembership[];
+      WHERE m.company_id=$1 ORDER BY m.user_id FOR SHARE OF m,u`, [sourceCompanyId]) as SourceMembership[];
     const currentMembers = new Map(current.map((member) => [member.user_id, member]));
     const actor = currentMembers.get(actorUserId);
-    if (!source.length || actor?.role !== 'admin') {
+    if (!source.length || actor?.role !== 'admin' || !actor.active || !actor.user_active || actor.awaiting_invitation) {
       throw new ForbiddenError('Only active source administrators may restore a backup');
     }
     const mapping=new Map<string,string>();
@@ -117,12 +125,17 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       if(!Array.isArray(rows))throw new Error(`Invalid backup rows for ${table}`);
       for(const row of rows) for(const fk of foreignKeys.filter((item)=>item.table_name===table)) { const value=row[fk.column_name]; if(value!==null&&value!==undefined&&(typeof value!=='string'||!uuidPattern.test(value)||!mapping.has(value))) throw new Error(`Backup contains an invalid or foreign UUID reference in ${table}.${fk.column_name}`); }
     }
+    const legacyPendingUsers = new Set((manifest.tables.people_audit ?? [])
+      .filter((row) => row.company_id === sourceCompanyId && row.action === 'person.awaiting_invitation')
+      .map((row) => row.target_user_id));
     const restoredMembers = new Map<string, SourceMembership>();
     for (const row of manifest.tables.memberships ?? []) {
       if (typeof row.user_id !== 'string' || mapping.get(row.user_id) !== row.user_id) continue;
       const currentMember = currentMembers.get(row.user_id);
       // Relay roles grant different capabilities. A changed role requires a fresh grant.
-      if (currentMember && row.active === true && row.role === currentMember.role) {
+      if (currentMember?.active && currentMember.user_active && !currentMember.awaiting_invitation
+        && row.active === true && !(row.awaiting_invitation ?? legacyPendingUsers.has(row.user_id))
+        && row.role === currentMember.role) {
         restoredMembers.set(row.user_id, currentMember);
       }
     }
@@ -149,7 +162,17 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       if(table==='invitations')row.token_hash=createHash('sha256').update(randomBytes(32)).digest('hex');
       if (table === 'memberships') {
         const member = typeof original.user_id === 'string' ? restoredMembers.get(original.user_id) : undefined;
+        const live = typeof original.user_id === 'string' && original.user_id === row.user_id
+          ? currentMembers.get(original.user_id) : undefined;
         const isActor = row.user_id === actorUserId;
+        const snapshotPending = original.awaiting_invitation ?? legacyPendingUsers.has(original.user_id);
+        const snapshotBlocked = original.invitation_enrollment_blocked ??
+          (original.awaiting_invitation == null && snapshotPending === true && original.active === false);
+        const livePending = live?.awaiting_invitation === true;
+        const awaitingInvitation = !isActor && (snapshotPending === true || livePending);
+        row.awaiting_invitation = awaitingInvitation;
+        row.invitation_enrollment_blocked = awaitingInvitation && (snapshotBlocked === true
+          || live?.invitation_enrollment_blocked === true || (snapshotPending === true) !== livePending);
         row.active = isActor || Boolean(member);
         row.role = isActor ? actor.role : member?.role ?? 'requester';
         for (const field of membershipReferences) {
@@ -171,8 +194,10 @@ export async function restoreCompany(backup: {manifest:RecoveryManifest;checksum
       }
       if (table === 'catalog_forms') {
         const owner = typeof original.service_owner_id === 'string' ? restoredMembers.get(original.service_owner_id) : undefined;
+        row.requires_configured_owner = original.requires_configured_owner === true;
         if (!owner || owner.role === 'requester' || ownersByForm.get(original.id) !== original.service_owner_id) {
           row.service_owner_id = null;
+          if (typeof original.service_owner_id === 'string') row.requires_configured_owner = true;
         }
       }
       if (table === 'catalog_approvals') {

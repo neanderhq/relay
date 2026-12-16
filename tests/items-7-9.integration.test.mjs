@@ -12,7 +12,7 @@ import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
 import { createSession, getSession, resetPassword } from '../lib/auth/service.ts';
-import { createCatalogRequest, decideCatalogApproval, ensureDefaultCatalogForms, setCatalogOwner } from '../lib/catalog/service.ts';
+import { cancelCatalogRequest, createCatalogRequest, decideCatalogApproval, ensureDefaultCatalogForms, setCatalogOwner } from '../lib/catalog/service.ts';
 import { tokenDigest } from '../lib/auth/crypto.ts';
 import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest } from '../lib/recovery/service.ts';
 import { createProblem } from '../lib/problems/service.ts';
@@ -113,6 +113,11 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
     (company_id, ticket_id, kind, event_key, payload, status, attempts, managed_request, next_at)
     values (${companyId}, ${ticket.id}, 'ticket_reply', 'restore-mail-history', ${seal(payload)}, 'retry', 1, ${request}, now() - interval '1 minute') returning id`;
   await sql`insert into delivery_attempts(job_id, status, detail) values (${retry.id}, 'retry', 'Fixture attempt')`;
+  const disabledImport = await addUser('requester');
+  await sql`update memberships set active=false, awaiting_invitation=true, invitation_enrollment_blocked=true
+    where company_id=${companyId} and user_id=${disabledImport.id}`;
+  await sql`insert into people_audit(company_id, actor_user_id, target_user_id, action, details)
+    values (${companyId}, ${userId}, ${disabledImport.id}, 'person.awaiting_invitation', '{}')`;
   const backup=await backupCompany(companyId,userId,'admin');
   const backupJson=JSON.stringify(backup);
   assert.doesNotMatch(backupJson,/password_hash|token_hash/);
@@ -132,8 +137,14 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [{ password_hash: previousPasswordHash }]=await sql`select password_hash from users where id=${userId}`;
   const olderBackup=structuredClone(backup);
   delete olderBackup.manifest.tables.companies[0].recovery_owner_version;
+  const legacyImport = olderBackup.manifest.tables.memberships.find(row => row.user_id === disabledImport.id);
+  delete legacyImport.awaiting_invitation;
+  delete legacyImport.invitation_enrollment_blocked;
   olderBackup.checksum=signBackupManifest(olderBackup.manifest);
   const restored=await restoreCompany(olderBackup,companyId,userId,'admin');
+  const [restoredImport] = await sql`select active, awaiting_invitation, invitation_enrollment_blocked from memberships
+    where company_id=${restored.company} and user_id=${disabledImport.id}`;
+  assert.deepEqual(restoredImport, { active: false, awaiting_invitation: true, invitation_enrollment_blocked: true });
   let providerCalls = 0;
   const counts = await runJobs(async () => {
     providerCalls++;
@@ -186,6 +197,9 @@ test('signed restore requires current membership grants and preserves recovery a
   const removed = await addUser('technician');
   const lostGroup = await addUser('technician');
   const keptGroup = await addUser('technician');
+  const pending = await addUser('requester');
+  await sql`update memberships set active=false, awaiting_invitation=true
+    where company_id=${companyId} and user_id=${pending.id}`;
   await sql`insert into memberships (company_id, user_id, role) values (${otherCompanyId}, ${removed.id}, 'technician')`;
   const [group] = await sql`insert into groups (company_id, name, sensitive) values (${companyId}, 'Restricted', true) returning id`;
   await sql`update memberships set group_id=${group.id} where company_id=${companyId} and user_id in (${lostGroup.id}, ${keptGroup.id})`;
@@ -199,6 +213,8 @@ test('signed restore requires current membership grants and preserves recovery a
   await sql`update memberships set role='requester' where company_id=${companyId} and user_id=${previousAdmin.id}`;
   await sql`delete from memberships where company_id=${companyId} and user_id=${removed.id}`;
   await sql`update memberships set group_id=null where company_id=${companyId} and user_id=${lostGroup.id}`;
+  await sql`update memberships set invitation_enrollment_blocked=true
+    where company_id=${companyId} and user_id=${pending.id}`;
 
   const adminSession = await createSession(admin.id);
   const restore = await restoreRoute(companyRequest('recovery/restore', companyId, adminSession, 'POST', backup));
@@ -208,6 +224,9 @@ test('signed restore requires current membership grants and preserves recovery a
   assert.equal((await getSession(adminSession, restored))?.membership.role, 'admin');
   const [company] = await sql`select owner_email from companies where id=${restored}`;
   assert.equal(company.owner_email, null);
+  const [restoredPending] = await sql`select active, awaiting_invitation, invitation_enrollment_blocked from memberships
+    where company_id=${restored} and user_id=${pending.id}`;
+  assert.deepEqual(restoredPending, { active: false, awaiting_invitation: true, invitation_enrollment_blocked: true });
 
   const demotedSession = await createSession(previousAdmin.id);
   const removedSession = await createSession(removed.id);
@@ -286,13 +305,19 @@ test('signed restore keeps current catalog assignments and requires explicit rep
   const ownerStage = denied.approvals.find((step) => step.stage === 'service_owner');
   assert.equal(ownerStage.approverId, null);
   assert.equal(ownerStage.decision, 'pending');
+  const [softwareForm] = await sql`select id, service_owner_id, requires_configured_owner from catalog_forms where company_id=${restored} and item_type='software'`;
+  assert.equal(softwareForm.service_owner_id, null);
+  assert.equal(softwareForm.requires_configured_owner, true);
+  assert.equal((await approval(repairerSession, software.id, { action: 'repair_inactive' })).status, 409);
+  await setCatalogOwner(restored, 'admin', softwareForm.id, repairer.id);
+  assert.equal((await approval(repairerSession, software.id, { action: 'repair_inactive' })).status, 409);
+  await setCatalogOwner(restored, 'admin', softwareForm.id, replacement.id);
   const repair = await approval(repairerSession, software.id, { action: 'repair_inactive' });
   assert.equal(repair.status, 200);
   assert.deepEqual(await repair.json(), { changed: 1 });
   const repaired = await (await detail(adminSession, software.id)).json();
   const repairedOwner = repaired.approvals.find((step) => step.stage === 'service_owner');
-  assert.ok(repairedOwner.approverId);
-  assert.notEqual(repairedOwner.approverId, repairer.id);
+  assert.equal(repairedOwner.approverId, replacement.id);
   const selfDecision = await decide(repairerSession, software.id, 'service_owner', repaired.request.revision);
   assert.equal(selfDecision.status, 400);
   assert.match((await selfDecision.json()).error, /not assigned/);
@@ -307,8 +332,80 @@ test('signed restore keeps current catalog assignments and requires explicit rep
   const { request } = await created.json();
   const fresh = await (await detail(adminSession, request.id)).json();
   assert.equal(fresh.approvals.find((step) => step.stage === 'service_owner').approverId, admin.id);
-  const [softwareForm] = await sql`select service_owner_id from catalog_forms where company_id=${restored} and item_type='software'`;
-  assert.equal(softwareForm.service_owner_id, null);
+  const softwareCreated = await createCatalogRoute(companyRequest('catalog', restored, requesterSession, 'POST', {
+    itemType: 'software', formData: softwareData,
+  }));
+  assert.equal(softwareCreated.status, 201);
+  const { request: freshSoftware } = await softwareCreated.json();
+  const freshSoftwareDetail = await (await detail(adminSession, freshSoftware.id)).json();
+  assert.equal(freshSoftwareDetail.approvals.find((step) => step.stage === 'service_owner').approverId, replacement.id);
+});
+
+test('a restored form with a stale owner cannot fall back to that former owner', async (t) => {
+  const { sql, companyId, userId: admin, requesterId: manager, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const formerOwner = await addUser('approver');
+  await sql`update memberships set role='admin', manager_id=${manager} where company_id=${companyId} and user_id=${admin}`;
+  const forms = await ensureDefaultCatalogForms(companyId);
+  const softwareForm = forms.find((form) => form.itemType === 'software');
+  await setCatalogOwner(companyId, 'admin', softwareForm.id, formerOwner.id);
+  const backup = await backupCompany(companyId, admin, 'admin');
+  await setCatalogOwner(companyId, 'admin', softwareForm.id, admin);
+  const { company: restored } = await restoreCompany(backup, companyId, admin, 'admin');
+  trackCompany(restored);
+  const session = await createSession(admin);
+  const submit = (itemType, formData) => createCatalogRoute(
+    companyRequest('catalog', restored, session, 'POST', { itemType, formData }),
+  );
+
+  const blocked = await submit('software', { software: 'Fixture editor', licenseType: 'Team', reason: 'Fictional request' });
+  assert.equal(blocked.status, 409);
+  assert.match((await blocked.json()).error, /configure an active, independent service owner/i);
+  const [result] = await sql`select count(*)::int as count from catalog_requests where company_id=${restored} and item_type='software'`;
+  assert.equal(result.count, 0);
+
+  const ownerless = await submit('laptop', { model: 'Fixture laptop', startDate: '2027-01-01', reason: 'Fictional request' });
+  assert.equal(ownerless.status, 201);
+  const { request } = await ownerless.json();
+  const [owner] = await sql`select approver_id from catalog_approvals where request_id=${request.id} and stage='service_owner'`;
+  assert.equal(owner.approver_id, formerOwner.id);
+});
+
+test('a sole administrator can repair a restored request as its configured service owner', async (t) => {
+  const { sql, companyId, requesterId, userId: admin, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const manager = await addUser('requester');
+  await sql`update memberships set role='admin' where company_id=${companyId} and user_id=${admin}`;
+  await sql`update memberships set manager_id=${manager.id} where company_id=${companyId} and user_id=${requesterId}`;
+  const forms = await ensureDefaultCatalogForms(companyId);
+  await setCatalogOwner(companyId, 'admin', forms.find((form) => form.itemType === 'laptop').id, admin);
+  const pending = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', {
+    model: 'Fixture laptop', startDate: '2027-01-01', reason: 'Fictional request',
+  });
+  const backup = await backupCompany(companyId, admin, 'admin');
+  await cancelCatalogRequest(companyId, requesterId, 'requester', pending.id, 'Cancelled in the source company');
+  const { company: restored } = await restoreCompany(backup, companyId, admin, 'admin');
+  trackCompany(restored);
+
+  const [request] = await sql`select id from catalog_requests where company_id=${restored} and item_type='laptop'`;
+  const adminSession = await createSession(admin);
+  const managerSession = await createSession(manager.id);
+  const params = { params: Promise.resolve({ requestId: request.id }) };
+  const approval = (session, body) => catalogApprovalRoute(companyRequest(`catalog/${request.id}/approvals`, restored, session, 'POST', body), params);
+  const assignments = async () => Object.fromEntries((await sql`
+    select stage, approver_id from catalog_approvals where request_id=${request.id}
+  `).map(({ stage, approver_id }) => [stage, approver_id]));
+  assert.deepEqual(await assignments(), { manager: null, service_owner: null });
+  const repair = await approval(adminSession, { action: 'repair_inactive' });
+  assert.equal(repair.status, 200);
+  assert.deepEqual(await repair.json(), { changed: 2 });
+  assert.deepEqual(await assignments(), { manager: manager.id, service_owner: admin });
+
+  const [repaired] = await sql`select revision from catalog_requests where id=${request.id}`;
+  assert.equal((await approval(managerSession, { stage: 'manager', decision: 'approved', revision: repaired.revision })).status, 200);
+  assert.equal((await approval(adminSession, { stage: 'service_owner', decision: 'approved', revision: repaired.revision + 1 })).status, 200);
+  const [finished] = await sql`select status from catalog_requests where id=${request.id}`;
+  assert.equal(finished.status, 'approved');
 });
 
 test('break-glass recovery rejects superseded and unbound grants', async (t) => {

@@ -2,16 +2,21 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { after, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { sql as statement } from 'drizzle-orm';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import pg from 'pg';
 import postgres from 'postgres';
-import { getSql } from '../db/client.ts';
+import { POST as postSignIn } from '../app/api/auth/sign-in/route.ts';
+import { getDb, getSql } from '../db/client.ts';
 import { tokenDigest } from '../lib/auth/crypto.ts';
-import { managedIdentity } from '../lib/auth/managed-identity.ts';
+import { sessionToken } from '../lib/auth/http.ts';
+import { lockIdentity, managedIdentity } from '../lib/auth/managed-identity.ts';
 import { createFirstCompany } from '../lib/auth/setup.ts';
 import { acceptInvitation, createSession, getSession, requestBreakGlassRecovery, requestRecovery, resetPassword, revokeSession, signIn } from '../lib/auth/service.ts';
 import { updatePerson } from '../lib/people/service.ts';
+import { applyImport, previewImport } from '../lib/people/workflows.ts';
 import { seedTemplate } from '../scripts/seed-template.mjs';
 import { companyId, people } from '../scripts/template-fixtures.mjs';
 import { unseal } from '../lib/jobs/queue.ts';
@@ -88,6 +93,22 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   assert.equal(await signIn(ownerEmail, nextPassword), null);
   assert.equal((await signIn(ownerEmail, password)).user.id, owner.user.id);
 
+  const importedEmail = 'invited-staff@example.invalid';
+  const batch = await previewImport(owner.company.id, owner.user.id, 'admin',
+    `email,name,role,department,site,group\n${importedEmail},Invited Staff,admin,,,\n`, randomUUID());
+  await applyImport(owner.company.id, owner.user.id, 'admin', batch.id);
+  assert.equal(await requestRecovery(importedEmail), null);
+  await assert.rejects(native.getUserByEmail(importedEmail), { code: 'auth/user-not-found' });
+  const [importMail] = await sql`select payload from delivery_jobs where company_id=${owner.company.id} and kind='invitation'`;
+  const importToken = new URL(unseal(importMail.payload).actionUrl).searchParams.get('token');
+  const imported = await acceptInvitation(importToken, 'Invited Staff', password);
+  assert.equal((await getSession(imported.token, owner.company.id)).membership.role, 'admin');
+  assert.equal((await native.getUserByEmail(importedEmail)).email, importedEmail);
+  const importedRecovery = await requestRecovery(importedEmail);
+  assert.ok(importedRecovery);
+  assert.equal(await resetPassword(importedRecovery, nextPassword), true);
+  assert.equal((await signIn(importedEmail, nextPassword)).user.role, 'admin');
+
   async function invite(company, email, role, inviter = owner.user.id) {
     const value = randomUUID();
     await sql`insert into invitations(company_id,email,role,token_hash,expires_at,invited_by) values
@@ -147,6 +168,64 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   await sql`delete from users`;
   assert.equal(await seedTemplate(sql, seedPassword), 'initialized');
   const demo = people[0];
+  const [{ password_hash: legacyHash }] = await sql`select password_hash from users where id = ${demo.id}`;
+
+  for (const lock of ['advisory', 'row']) {
+    await t.test(`legacy sign-in returns a bounded 429 under ${lock} lock contention`, async (t) => {
+      const email = `legacy-${lock}@example.invalid`;
+      const [{ id }] = await sql`insert into users (email, name, password_hash)
+        values (${email}, 'Legacy account', ${legacyHash}) returning id`;
+      await sql`insert into memberships (company_id, user_id, role) values (${companyId}, ${id}, 'requester')`;
+      const createUser = t.mock.method(managedIdentity().tenant, 'createUser');
+      const origin = process.env.RELAY_PUBLIC_URL;
+      const signInRequest = () => postSignIn(new Request(`${origin}/api/auth/sign-in`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin },
+        body: JSON.stringify({ email, password: seedPassword }),
+      }));
+
+      let attemptedSignIn;
+      const deadline = new AbortController();
+      try {
+        await getDb().transaction(async (tx) => {
+          if (lock === 'advisory') await lockIdentity(tx, email);
+          else await tx.execute(statement`SELECT id FROM users WHERE id = ${id} FOR UPDATE`);
+          attemptedSignIn = signInRequest();
+          const result = await Promise.race([
+            attemptedSignIn,
+            delay(4000, undefined, { signal: deadline.signal, ref: false }).then(() => {
+              assert.fail('Sign-in must finish while the competing transaction still holds its lock');
+            }),
+          ]);
+          assert.equal(result.status, 429);
+          assert.equal(result.headers.has('set-cookie'), false);
+        });
+      } finally {
+        deadline.abort();
+        // The transaction has released its lock even if the deadline fired.
+        await attemptedSignIn?.catch(() => {});
+      }
+
+      assert.equal(createUser.mock.callCount(), 0);
+      const [legacy] = await sql`select password_hash, managed_identity from users where id = ${id}`;
+      assert.equal(legacy.password_hash, legacyHash);
+      assert.equal(legacy.managed_identity, null);
+      const sessionCount = async () => (await sql`select count(*)::int as total from sessions where user_id = ${id}`)[0].total;
+      assert.equal(await sessionCount(), 0);
+
+      const retry = await signInRequest();
+      assert.equal(retry.status, 200);
+      assert.equal(createUser.mock.callCount(), 1);
+      const [enrolled] = await sql`select password_hash, managed_identity from users where id = ${id}`;
+      assert.equal(enrolled.password_hash, 'managed');
+      assert.equal(enrolled.managed_identity, `${project}/${tenantId}/${(await native.getUserByEmail(email)).uid}`);
+      assert.equal(await sessionCount(), 1);
+      const cookie = retry.headers.get('set-cookie');
+      assert.ok(cookie);
+      const token = await sessionToken(new Request(origin, { headers: { cookie: cookie.split(';')[0] } }));
+      assert.equal((await getSession(token, companyId)).publicUser.id, id);
+    });
+  }
+
   const previous = await createSession(demo.id);
   assert.equal(await signIn(demo.email, password), null);
   assert.equal((await signIn(demo.email, seedPassword)).user.id, demo.id);

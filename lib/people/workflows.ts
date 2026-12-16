@@ -72,7 +72,7 @@ export async function applyImport(companyId: string, actorUserId: string, actorR
         refs.push(ref?.id ?? null);
       }
       const [user] = await tx.insert(users).values({ email, name, passwordHash: await hashPassword(randomUUID() + randomUUID()) }).returning();
-      await tx.insert(memberships).values({ companyId, userId: user.id, role: role as Role, departmentId: refs[0], siteId: refs[1], groupId: refs[2] });
+      await tx.insert(memberships).values({ companyId, userId: user.id, role: role as Role, active: false, awaitingInvitation: true, departmentId: refs[0], siteId: refs[1], groupId: refs[2] });
       await tx.insert(peopleAudit).values({ companyId, actorUserId, targetUserId: user.id, action: 'person.awaiting_invitation', details: { batchId } });
       await inviteInTransaction(tx, companyId, actorUserId, email, role as Role, `import:${batch.id}:${row.row}`);
     }

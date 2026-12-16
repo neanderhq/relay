@@ -45,3 +45,6 @@ for the restored company if break-glass recovery is needed.
 
 Catalog stages whose assignments cannot be verified against the source must be
 reassigned before a decision. Use the catalog request's reassignment controls.
+If restore cleared a stale form owner, configure an active service owner
+before submitting new requests for that form or repairing its unassigned
+service-owner stage.

@@ -80,11 +80,19 @@ async function chooseApprover(tx: DatabaseExecutor, companyId: string, roles: Ro
   return row.user.id as string;
 }
 
+async function requireConfiguredOwner(tx: DatabaseExecutor, companyId: string, ownerId: string | null | undefined, excluded: string[]) {
+  if (ownerId && !excluded.includes(ownerId)) {
+    const owner = await findActiveUser(tx, companyId, ownerId);
+    if (owner && approverRoles.includes(owner.membership.role)) return ownerId;
+  }
+  throw new ConflictError('Configure an active, independent service owner for this form');
+}
+
 export async function createCatalogRequest(companyId: string, actorUserId: string, actorRole: Role, itemType: CatalogItemType, formData: unknown) {
   if (!(Object.keys(defaultForms) as string[]).includes(itemType)) throw new Error('Invalid catalog item');
   return getDb().transaction(async (tx) => {
     await activeUser(tx, companyId, actorUserId);
-    let forms = await tx.select().from(catalogForms).where(and(eq(catalogForms.companyId, companyId), eq(catalogForms.itemType, itemType), eq(catalogForms.active, true))).orderBy(asc(catalogForms.version));
+    let forms = await tx.select().from(catalogForms).where(and(eq(catalogForms.companyId, companyId), eq(catalogForms.itemType, itemType), eq(catalogForms.active, true))).orderBy(asc(catalogForms.version)).for('share');
     if (!forms.length) {
       const definition = defaultForms[itemType];
       const [seeded] = await tx.insert(catalogForms).values({ companyId, itemType, version: 1, title: definition.title, schema: definition.schema }).returning();
@@ -95,7 +103,9 @@ export async function createCatalogRequest(companyId: string, actorUserId: strin
     const data = validateCatalogFormData(form, formData);
     const requester = await activeUser(tx, companyId, actorUserId);
     const managerId = await chooseApprover(tx, companyId, approverRoles, actorUserId, [], requester.membership.managerId, true);
-    const ownerId = await chooseApprover(tx, companyId, approverRoles, actorUserId, [managerId], form.serviceOwnerId);
+    const ownerId = form.requiresConfiguredOwner
+      ? await requireConfiguredOwner(tx, companyId, form.serviceOwnerId, [actorUserId, managerId])
+      : await chooseApprover(tx, companyId, approverRoles, actorUserId, [managerId], form.serviceOwnerId);
     const [request] = await tx.insert(catalogRequests).values({ companyId, formId: form.id, requesterId: actorUserId, itemType, formVersion: form.version, formData: data }).returning();
     await tx.insert(catalogApprovals).values([{ requestId: request.id, companyId, stage: 'manager', approverId: managerId }, { requestId: request.id, companyId, stage: 'service_owner', approverId: ownerId }]);
     await queueApproval(tx, request, managerId, 'manager');
@@ -253,19 +263,26 @@ export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecuto
   for (const step of steps.filter((item) => item.decision === 'pending' && item.approverId === excludeUserId && (!onlyStepId || item.id === onlyStepId))) {
     const used = steps.filter((item) => item.id !== step.id).flatMap((item) => [item.approverId, item.decisionBy].filter((id): id is string => !!id));
     let preferred: string | null | undefined;
+    let mustUseConfiguredOwner = false;
     if (excludeUserId) {
       used.push(excludeUserId);
-    } else {
+      if (onlyStepId) used.push(actorUserId);
+    } else if (step.stage === 'manager') {
       used.push(actorUserId);
-      if (step.stage === 'manager') {
-        preferred = (await findActiveUser(tx, request.companyId, request.requesterId))?.membership.managerId;
-      } else {
-        const [form] = await tx.select({ owner: catalogForms.serviceOwnerId }).from(catalogForms)
-          .where(and(eq(catalogForms.id, request.formId), eq(catalogForms.companyId, request.companyId)));
-        preferred = form?.owner;
-      }
+      preferred = (await findActiveUser(tx, request.companyId, request.requesterId))?.membership.managerId;
+    } else {
+      const [form] = await tx.select({ owner: catalogForms.serviceOwnerId, requiresOwner: catalogForms.requiresConfiguredOwner })
+        .from(catalogForms).where(and(eq(catalogForms.id, request.formId), eq(catalogForms.companyId, request.companyId))).for('share');
+      preferred = form?.owner;
+      // Explicit repair may restore an administrator's existing form-owner assignment.
+      const actorIsConfiguredAdmin = preferred === actorUserId
+        && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role === 'admin';
+      mustUseConfiguredOwner = actorIsConfiguredAdmin || form?.requiresOwner === true;
+      if (!actorIsConfiguredAdmin) used.push(actorUserId);
     }
-    const approverId = await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, used, preferred, step.stage === 'manager');
+    const approverId = mustUseConfiguredOwner
+      ? await requireConfiguredOwner(tx, request.companyId, preferred, [request.requesterId, ...used])
+      : await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, used, preferred, step.stage === 'manager');
     await tx.update(catalogApprovals).set({ approverId }).where(eq(catalogApprovals.id, step.id));
     step.approverId = approverId;
     reassigned.push({ approverId, stage: step.stage });
