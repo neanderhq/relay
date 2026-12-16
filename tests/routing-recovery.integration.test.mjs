@@ -10,7 +10,7 @@ import pg from 'pg';
 import { getSql } from '../db/client.ts';
 import { createAsset, importAssets } from '../lib/assets/service.ts';
 import { ensureDefaultCatalogForms, setCatalogOwner } from '../lib/catalog/service.ts';
-import { createChange } from '../lib/changes/service.ts';
+import { createChange, updateChange } from '../lib/changes/service.ts';
 import { createArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { applyImport, previewImport } from '../lib/people/workflows.ts';
 import { createProblem, linkProblemTicket, updateProblem } from '../lib/problems/service.ts';
@@ -88,10 +88,26 @@ test('routing migration and backups retain company targets and preserve history 
     });
     await submitArticleReview(source.id, articleOwner.id, 'technician', article.id, articleReviewer.id, article.version);
     await exportTickets(source.id, exporter.id, 'it_manager');
+    // Recreate the persisted forms of assignments from before provenance markers.
+    const { rows: [priorReviewer, priorProblemOwner, priorChangeOwner] } = await pool.query(`
+      INSERT INTO users (name, email, password_hash) VALUES
+        ('Pre-patch reviewer','prior-reviewer@example.test','unused'),
+        ('Pre-patch problem owner','prior-problem@example.test','unused'),
+        ('Pre-patch change owner','prior-change@example.test','unused')
+      RETURNING id, email`);
+    await pool.query(`INSERT INTO memberships (user_id, company_id, role) VALUES
+      ($2,$1,'technician'), ($3,$1,'technician'), ($4,$1,'technician')`,
+      [source.id, priorReviewer.id, priorProblemOwner.id, priorChangeOwner.id]);
+    const { rows: [priorArticle] } = await pool.query(`
+      INSERT INTO knowledge_articles (company_id, owner_id, reviewer_id, title, body, visibility, status)
+      VALUES ($1,$2,$3,'Pre-patch review','Fictional article content','it_only','review') RETURNING id, title`,
+      [source.id, articleOwner.id, priorReviewer.id]);
+    await saveView(source.id, priorProblemOwner.id, 'Prior owner view', { status: 'open' });
     const [legacyArticle] = await createArticle(source.id, manager.id, 'admin', {
       title: 'Legacy reviewer reference', body: 'Fictional article content', visibility: 'it_only',
     });
-    await pool.query('UPDATE knowledge_articles SET reviewer_id=$1 WHERE id=$2', [outsider.id, legacyArticle.id]);
+    await pool.query("UPDATE knowledge_articles SET reviewer_id=$1, status='published', published_at=created_at WHERE id=$2",
+      [outsider.id, legacyArticle.id]);
 
     const { rows: [previewActor, taskAssignee, legacyCustodian, problemOwner, changeOwner] } = await pool.query(`
       INSERT INTO users (name, email, password_hash) VALUES
@@ -108,16 +124,42 @@ test('routing migration and backups retain company targets and preserve history 
       'email,name,role,department,site,group\npreview@example.test,Preview only,requester,,,', 'employee-preview-only');
     const task = await addTask(source.id, manager.id, 'admin', ticket.id, 'Retained assignment', taskAssignee.id);
     const ownedProblem = await createProblem(source.id, manager.id, 'admin', {
-      number: 'PRB-OWNER', title: 'Preserved ownership', description: 'Fictional owner fixture', ownerId: problemOwner.id,
+      number: 'PRB-OWNER', title: 'Preserved ownership', description: 'Fictional owner fixture',
+    });
+    await updateProblem(source.id, manager.id, 'admin', ownedProblem.id, {
+      version: ownedProblem.version, ownerId: problemOwner.id.toUpperCase(),
     });
     const ownedChange = await createChange(source.id, manager.id, 'admin', {
       number: 'CHG-OWNER', type: 'normal', title: 'Preserved change owner', description: 'Fictional change',
-      ownerId: changeOwner.id, risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
+      risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
     });
+    await updateChange(source.id, manager.id, 'admin', ownedChange.id, {
+      version: ownedChange.version, ownerId: changeOwner.id.toUpperCase(),
+    });
+    const priorProblem = await createProblem(source.id, manager.id, 'admin', {
+      number: 'PRB-PRIOR', title: 'Pre-patch problem owner', description: 'Fictional prior record', ownerId: priorProblemOwner.id,
+    });
+    await pool.query("DELETE FROM people_audit WHERE action='problem.owner_verified' AND details->>'problemId'=$1", [priorProblem.id]);
+    const priorChange = await createChange(source.id, manager.id, 'admin', {
+      number: 'CHG-PRIOR', type: 'normal', title: 'Pre-patch change owner', description: 'Fictional prior record',
+      ownerId: priorChangeOwner.id, risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
+    });
+    await pool.query("DELETE FROM people_audit WHERE action='change.owner_verified' AND details->>'changeId'=$1", [priorChange.id]);
+    await pool.query("UPDATE change_audit SET details=details-'ownerEvidenceRecorded' WHERE change_id=$1", [priorChange.id]);
+    const legacyChange = await createChange(source.id, manager.id, 'admin', {
+      number: 'CHG-LEGACY', type: 'normal', title: 'Legacy change owner', description: 'Fictional legacy record',
+      risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
+    });
+    await pool.query("UPDATE change_audit SET details='{}' WHERE change_id=$1", [legacyChange.id]);
+    await pool.query('UPDATE changes SET owner_id=$1 WHERE id=$2', [outsider.id, legacyChange.id]);
     const legacyProblem = await createProblem(source.id, manager.id, 'admin', {
       number: 'PRB-LEGACY', title: 'Legacy owner reference', description: 'Fictional legacy record',
     });
+    await pool.query("UPDATE problem_audit SET details='{}' WHERE problem_id=$1", [legacyProblem.id]);
     await pool.query('UPDATE problems SET owner_id=$1 WHERE id=$2', [outsider.id, legacyProblem.id]);
+    await pool.query(`INSERT INTO problem_audit (company_id, problem_id, actor_user_id, action, details)
+      VALUES ($1,$2,$3,'problem.updated',jsonb_build_object('ownerId',$4::text,'verifiedOwnerId',$4::text,'version',1))`,
+      [source.id, legacyProblem.id, manager.id, outsider.id]);
     const [legacyAsset] = await createAsset(source.id, 'admin', {
       assetTag: 'LEGACY-CUSTODY', type: 'equipment', name: 'Fictional legacy asset',
     });
@@ -153,7 +195,7 @@ test('routing migration and backups retain company targets and preserve history 
     const earlierBackup = await backupCompany(source.id, backupAdmin.id, 'admin');
     const formerUsers = [replier, noteAuthor, uploader, problemCreator, problemEditor, problemLinker, backupAdmin,
       articleOwner, articleReviewer, exporter, importedEmployee, archiver, unarchiver, viewOwner, formOwner, assetImporter,
-      previewActor, taskAssignee, legacyCustodian, problemOwner, changeOwner];
+      previewActor, taskAssignee, legacyCustodian, problemOwner, changeOwner, priorReviewer, priorProblemOwner, priorChangeOwner];
     const formerUserIds = formerUsers.map(({ id }) => id);
     const removed = await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id=ANY($2::uuid[])',
       [source.id, formerUserIds]);
@@ -164,7 +206,8 @@ test('routing migration and backups retain company targets and preserve history 
       ($1,'Non-staff member',$6,NULL), ($1,'Valid targets',$8,$7)`,
       [source.id, outsider.id, outsideQueue.id, inactiveMember.id, inactiveAccount.id, requester.id, queue.id, manager.id]);
     const legacy = await backupCompany(source.id, manager.id, 'admin');
-    for (const value of [outsider.id, outsider.name, outsider.email, outsideQueue.id]) {
+    assert.equal(legacy.manifest.tables.users.some(({ id }) => id === outsider.id), false);
+    for (const value of [outsider.name, outsider.email, outsideQueue.id]) {
       assert.equal(JSON.stringify(legacy.manifest).includes(value), false);
     }
     const legacyRule = legacy.manifest.tables.routing_rules.find(({ name }) => name === 'Foreign targets');
@@ -239,6 +282,10 @@ test('routing migration and backups retain company targets and preserve history 
       'SELECT owner_id, reviewer_id FROM knowledge_articles WHERE company_id=$1 AND title=$2',
       [restored.company, article.title]);
     assert.deepEqual(restoredArticles, [{ owner_id: articleOwner.id, reviewer_id: articleReviewer.id }]);
+    const { rows: restoredPriorArticles } = await pool.query(
+      'SELECT status, reviewer_id FROM knowledge_articles WHERE company_id=$1 AND title=$2',
+      [restored.company, priorArticle.title]);
+    assert.deepEqual(restoredPriorArticles, [{ status: 'review', reviewer_id: priorReviewer.id }]);
     const { rows: restoredLegacyArticles } = await pool.query(
       'SELECT reviewer_id FROM knowledge_articles WHERE company_id=$1 AND title=$2',
       [restored.company, legacyArticle.title]);
@@ -252,15 +299,22 @@ test('routing migration and backups retain company targets and preserve history 
       JOIN tickets ticket ON ticket.id=task.ticket_id
       WHERE ticket.company_id=$1 AND task.title=$2`, [restored.company, task.title]);
     assert.deepEqual(restoredTasks, [{ assignee_id: taskAssignee.id }]);
-    const { rows: restoredProblemOwner } = await pool.query(
-      'SELECT owner_id FROM problems WHERE company_id=$1 AND number=$2', [restored.company, ownedProblem.number]);
-    assert.deepEqual(restoredProblemOwner, [{ owner_id: problemOwner.id }]);
-    const { rows: restoredChangeOwner } = await pool.query(
-      'SELECT owner_id FROM changes WHERE company_id=$1 AND number=$2', [restored.company, ownedChange.number]);
-    assert.deepEqual(restoredChangeOwner, [{ owner_id: changeOwner.id }]);
-    const { rows: restoredLegacyProblem } = await pool.query(
-      'SELECT owner_id FROM problems WHERE company_id=$1 AND number=$2', [restored.company, legacyProblem.number]);
-    assert.deepEqual(restoredLegacyProblem, [{ owner_id: null }]);
+    const { rows: restoredProblemOwners } = await pool.query(
+      'SELECT number, owner_id FROM problems WHERE company_id=$1 AND number=ANY($2::text[]) ORDER BY number',
+      [restored.company, [ownedProblem.number, priorProblem.number, legacyProblem.number]]);
+    assert.deepEqual(restoredProblemOwners, [
+      { number: legacyProblem.number, owner_id: null },
+      { number: ownedProblem.number, owner_id: problemOwner.id },
+      { number: priorProblem.number, owner_id: priorProblemOwner.id },
+    ]);
+    const { rows: restoredChangeOwners } = await pool.query(
+      'SELECT number, owner_id FROM changes WHERE company_id=$1 AND number=ANY($2::text[]) ORDER BY number',
+      [restored.company, [ownedChange.number, priorChange.number, legacyChange.number]]);
+    assert.deepEqual(restoredChangeOwners, [
+      { number: legacyChange.number, owner_id: null },
+      { number: ownedChange.number, owner_id: changeOwner.id },
+      { number: priorChange.number, owner_id: priorChangeOwner.id },
+    ]);
     const { rows: restoredCustody } = await pool.query(`
       SELECT history.action, history.from_custodian_id, history.to_custodian_id FROM asset_history history
       JOIN assets asset ON asset.id=history.asset_id AND asset.company_id=history.company_id

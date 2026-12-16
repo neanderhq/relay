@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
-import { assets, changeApprovals, changeAssets, changeAudit, changeServices, changeTemplates, changes, memberships, services, users } from '../../db/schema.ts';
+import { assets, changeApprovals, changeAssets, changeAudit, changeServices, changeTemplates, changes, memberships, peopleAudit, services, users } from '../../db/schema.ts';
 import { ConflictError, enumValue, ForbiddenError, NotFoundError, optionalDate, optionalString } from '../validation.ts';
 import type { Role } from '../auth/authorization.ts';
 import { publicOrigin, queueMail } from '../jobs/queue.ts';
@@ -29,7 +29,11 @@ export async function createChange(companyId: string, actorUserId: string, actor
     const serviceIds=idList(input.services??[],'services'),assetIds=idList(input.assets??[],'assets');
     if(serviceIds.length){const valid=await tx.select({id:services.id}).from(services).where(and(eq(services.companyId,companyId),inArray(services.id,serviceIds)));if(valid.length!==serviceIds.length)throw new Error('One or more services are outside this company');await tx.insert(changeServices).values(serviceIds.map(serviceId=>({changeId:change.id,serviceId})));}
     if(assetIds.length){const valid=await tx.select({id:assets.id}).from(assets).where(and(eq(assets.companyId,companyId),inArray(assets.id,assetIds)));if(valid.length!==assetIds.length)throw new Error('One or more assets are outside this company');await tx.insert(changeAssets).values(assetIds.map(assetId=>({changeId:change.id,assetId})));}
-    await tx.insert(changeAudit).values({companyId,changeId:change.id,actorUserId,action:'change.created',details:{services:serviceIds,assets:assetIds,verifiedOwnerId:change.ownerId}});return change;
+    await tx.insert(changeAudit).values({companyId,changeId:change.id,actorUserId,action:'change.created',details:{services:serviceIds,assets:assetIds,ownerEvidenceRecorded:true}});
+    if (ownerId && change.ownerId) await tx.insert(peopleAudit).values({
+      companyId, actorUserId, targetUserId: change.ownerId, action: 'change.owner_verified', details: { changeId: change.id },
+    });
+    return change;
   });
 }
 export async function approveChange(companyId: string, actorUserId: string, actorRole: Role, changeId: string, decision: 'approved' | 'rejected', version: number, comment?: string, idempotencyKey?: string) {
@@ -88,7 +92,12 @@ export async function updateChange(companyId: string, actorUserId: string, actor
         actionUrl: `${publicOrigin()}/changes#change-list-heading`, actionLabel: 'Open change approvals',
       });
     }
-    if (material) await tx.update(changeApprovals).set({ state: 'invalidated' }).where(and(eq(changeApprovals.changeId, changeId), inArray(changeApprovals.state, ['pending', 'approved'])));     await tx.insert(changeAudit).values({ companyId, changeId, actorUserId, action: material ? 'change.material_edit' : 'change.updated', details: { ...input, verifiedOwnerId: reassignedOwner } }); return updated;
+    if (material) await tx.update(changeApprovals).set({ state: 'invalidated' }).where(and(eq(changeApprovals.changeId, changeId), inArray(changeApprovals.state, ['pending', 'approved'])));
+    await tx.insert(changeAudit).values({ companyId, changeId, actorUserId, action: material ? 'change.material_edit' : 'change.updated', details: input });
+    if (reassignedOwner && updated.ownerId) await tx.insert(peopleAudit).values({
+      companyId, actorUserId, targetUserId: updated.ownerId, action: 'change.owner_verified', details: { changeId },
+    });
+    return updated;
   });
 }
 

@@ -36,8 +36,8 @@ export async function submitArticleReview(companyId: string, actorUserId: string
       .returning();
     if (!row) throw new ConflictError('Article changed. Reload before requesting review.');
     await tx.insert(peopleAudit).values({
-    companyId, actorUserId, targetUserId: reviewerId, action: 'knowledge.reviewer_assigned', details: { articleId: id },
-  });
+      companyId, actorUserId, targetUserId: reviewerId, action: 'knowledge.reviewer_assigned', details: { articleId: id },
+    });
     return row;
   });
 }

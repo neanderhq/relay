@@ -21,19 +21,24 @@ export function verifyBackupManifest(manifest:Record<string,unknown>, expected:s
 
 const backupArchiveScope = 'company_id=$1 AND ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)';
 
-// Service-recorded company associations preserve restore references after membership ends.
+// Old article creation could set a reviewer, but only the validated review workflow wrote
+// the pending review state. Old change creation with empty audit details did not validate
+// owners. The later writer validated owners when it began recording both linked-ID arrays.
 const backupUserScope = `id IN (
   SELECT user_id FROM memberships WHERE company_id=$1
   UNION ALL
   SELECT target_user_id FROM people_audit
     WHERE company_id=$1 AND action IN (
       'person.created', 'person.updated', 'person.awaiting_invitation', 'person.invitation_activated',
-      'knowledge.reviewer_assigned'
+      'knowledge.reviewer_assigned', 'problem.owner_verified', 'change.owner_verified'
     )
   UNION ALL
   SELECT actor_user_id FROM people_audit WHERE company_id=$1
   UNION ALL
   SELECT owner_id FROM knowledge_articles WHERE company_id=$1
+  UNION ALL
+  SELECT reviewer_id FROM knowledge_articles
+    WHERE company_id=$1 AND status='review' AND published_at IS NULL AND reviewer_id<>owner_id
   UNION ALL
   SELECT invited_by FROM invitations WHERE company_id=$1
   UNION ALL
@@ -58,15 +63,14 @@ const backupUserScope = `id IN (
   UNION ALL
   SELECT owner_id FROM services WHERE company_id=$1
   UNION ALL
-  SELECT problem.owner_id FROM problems problem
-    JOIN problem_audit audit ON audit.company_id=problem.company_id AND audit.problem_id=problem.id
-    WHERE problem.company_id=$1 AND audit.details->>'verifiedOwnerId'=problem.owner_id::text
-  UNION ALL
   SELECT requester_id FROM changes WHERE company_id=$1
   UNION ALL
   SELECT change_record.owner_id FROM changes change_record
     JOIN change_audit audit ON audit.company_id=change_record.company_id AND audit.change_id=change_record.id
-    WHERE change_record.company_id=$1 AND audit.details->>'verifiedOwnerId'=change_record.owner_id::text
+    WHERE change_record.company_id=$1 AND audit.action='change.created'
+      AND NOT (audit.details ? 'ownerEvidenceRecorded')
+      AND jsonb_typeof(audit.details->'services')='array'
+      AND jsonb_typeof(audit.details->'assets')='array'
   UNION ALL
   SELECT approver_id FROM change_approvals
     WHERE company_id=$1 AND change_id IN (SELECT id FROM changes WHERE company_id=$1)
@@ -181,6 +185,8 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
     for (const article of tables.knowledge_articles) {
       if (!verifiedUserIds.has(article.reviewer_id)) article.reviewer_id = null;
     }
+    // Older problem ownership alone carries no proof. Verified historical tenant activity
+    // still preserves the assignment when the membership and owner marker are absent.
     for (const record of [...tables.problems, ...tables.changes]) {
       if (!verifiedUserIds.has(record.owner_id)) record.owner_id = null;
     }
