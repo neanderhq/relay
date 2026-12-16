@@ -3,13 +3,16 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb, type DatabaseTransaction } from '../../db/client.ts';
 import { companies, deliveryJobs, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { authenticatePassword, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword } from './managed-identity.ts';
+import { authenticatePassword, IdentityThrottled, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword, tryLockIdentity } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
 import { deliveryJobDoneAt, publicOrigin, publicRecoveryJobPrefix, queueMail, recoveryTokenHours } from '../jobs/queue.ts';
 
 const SESSION_DAYS = 14;
 const RECOVERY_COOLDOWN_MINUTES = 5;
 const MAX_SCHEDULED_RECOVERY_JOBS = 50;
+// Leave capacity in the shared ten-connection pool even during legacy enrollment.
+const MAX_PENDING_SIGN_INS = 4;
+const pendingSignIns = new Set<string>();
 const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 
@@ -42,26 +45,59 @@ export async function revokeSession(token: string | undefined) {
   await getDb().update(sessions).set({ revokedAt: new Date() }).where(and(eq(sessions.tokenHash, tokenDigest(token)), isNull(sessions.revokedAt)));
 }
 
+function activeSignInMembership(db: Pick<DatabaseTransaction, 'select'>, userId: string | typeof users.id) {
+  return db.select({ membership: memberships }).from(memberships).innerJoin(companies, eq(companies.id, memberships.companyId))
+    .where(and(eq(memberships.userId, userId), eq(memberships.active, true), eq(companies.active, true)));
+}
+
 export async function signIn(email: string, password: string) {
   if (!password || password.length > 200) return null;
-  const identity = managedIdentity();
   const address = normalizedEmail(email);
-  return getDb().transaction(async (tx) => {
-    if (identity) await lockIdentity(tx, address);
-    const [user] = await tx.select().from(users).where(eq(users.email, address)).for('update');
-    if (!user?.active) return null;
-    const [row] = await tx.select({ membership: memberships })
-      .from(memberships).innerJoin(companies, eq(companies.id, memberships.companyId))
-      .where(and(eq(memberships.userId, user.id), eq(memberships.active, true), eq(companies.active, true)));
-    if (!row) return null;
-    const { membership } = row;
-    const credentials = await authenticatePassword(identity, user, password);
-    if (!credentials) return null;
-    if (credentials.managedIdentity !== user.managedIdentity) await tx.update(users).set(credentials).where(eq(users.id, user.id));
-    const token = newOpaqueToken();
-    await tx.insert(sessions).values({ userId: user.id, tokenHash: tokenDigest(token), createdAt: new Date(), expiresAt: expiry(SESSION_DAYS * 24) });
-    return { token, user: safeUser(user, membership as { companyId: string; role: Role }) };
-  });
+  if (pendingSignIns.size >= MAX_PENDING_SIGN_INS || pendingSignIns.has(address)) throw new IdentityThrottled();
+  pendingSignIns.add(address);
+  try {
+    const identity = managedIdentity();
+    const db = getDb();
+    // Keep PostgreSQL's full timestamp precision for the credential recheck.
+    const credentialState = { user: users, passwordEpoch: sql<string>`${users.passwordChangedAt}::text` };
+    const [candidate] = await db.select(credentialState).from(users).where(and(
+      eq(users.email, address), eq(users.active, true), exists(activeSignInMembership(db, users.id)),
+    ));
+    if (!candidate) return null;
+    const original = candidate.user;
+    // A provider cutoff that advances during sign-in must still apply to this session.
+    const verificationStartedAt = new Date();
+    if (!await authenticatePassword(original.managedIdentity ? identity : null, original, password)) return null;
+
+    return await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
+      if (identity && !await tryLockIdentity(tx, address)) throw new IdentityThrottled();
+      const [current] = await tx.select(credentialState).from(users).where(eq(users.id, original.id)).for('update');
+      if (!current) return null;
+      const { user, passwordEpoch } = current;
+      if (!user.active || user.email !== address || passwordEpoch !== candidate.passwordEpoch ||
+          user.managedIdentity !== original.managedIdentity || user.passwordHash !== original.passwordHash) return null;
+      const [row] = await activeSignInMembership(tx, user.id).limit(1);
+      if (!row) return null;
+
+      if (identity && !user.managedIdentity) {
+        const enrolled = await initializePassword(identity, user, password);
+        await tx.update(users).set(enrolled).where(eq(users.id, user.id));
+      }
+      const token = newOpaqueToken();
+      await tx.insert(sessions).values({
+        userId: user.id, tokenHash: tokenDigest(token), expiresAt: expiry(SESSION_DAYS * 24),
+        createdAt: user.managedIdentity ? verificationStartedAt : new Date(),
+      });
+      return { token, user: safeUser(user, row.membership as { companyId: string; role: Role }) };
+    });
+  } catch (error) {
+    const queryError = error as { code?: string; cause?: { code?: string } } | null;
+    if (queryError?.code === '55P03' || queryError?.cause?.code === '55P03') throw new IdentityThrottled();
+    throw error;
+  } finally {
+    pendingSignIns.delete(address);
+  }
 }
 
 async function issueRecoveryToken(
