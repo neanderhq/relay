@@ -8,11 +8,14 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
+import { importAssets } from '../lib/assets/service.ts';
+import { ensureDefaultCatalogForms, setCatalogOwner } from '../lib/catalog/service.ts';
 import { createArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { applyImport, previewImport } from '../lib/people/workflows.ts';
 import { createProblem, linkProblemTicket, updateProblem } from '../lib/problems/service.ts';
-import { backupCompany, restoreCompany } from '../lib/recovery/service.ts';
+import { archiveTicket, backupCompany, restoreCompany, restoreTicket } from '../lib/recovery/service.ts';
 import { exportTickets } from '../lib/reports/service.ts';
+import { saveView } from '../lib/tickets/queries.ts';
 import { addAttachment, addMessage, createTicket } from '../lib/tickets/service.ts';
 
 test('routing migration and backups retain company targets and preserve history after membership removal', async () => {
@@ -84,6 +87,26 @@ test('routing migration and backups retain company targets and preserve history 
     });
     await submitArticleReview(source.id, articleOwner.id, 'technician', article.id, articleReviewer.id);
     await exportTickets(source.id, exporter.id, 'it_manager');
+    const { rows: [archiver, unarchiver, viewOwner, formOwner, assetImporter] } = await pool.query(`
+      INSERT INTO users (name, email, password_hash) VALUES
+        ('Former archiver','archiver@example.test','unused'), ('Former unarchiver','unarchiver@example.test','unused'),
+        ('Former view owner','view@example.test','unused'), ('Former catalog owner','catalog@example.test','unused'),
+        ('Former asset importer','assets@example.test','unused')
+      RETURNING id, email`);
+    await pool.query(`INSERT INTO memberships (user_id, company_id, role) VALUES
+      ($2,$1,'it_manager'), ($3,$1,'it_manager'), ($4,$1,'technician'), ($5,$1,'it_manager'), ($6,$1,'it_manager')`,
+      [source.id, archiver.id, unarchiver.id, viewOwner.id, formOwner.id, assetImporter.id]);
+    const archive = await archiveTicket(source.id, ticket.id, archiver.id, 'it_manager', 'Fictional archive history');
+    await restoreTicket(source.id, ticket.id, unarchiver.id, 'it_manager');
+    const view = await saveView(source.id, viewOwner.id, 'Open recovery tickets', { status: 'open' });
+    const [form] = await ensureDefaultCatalogForms(source.id);
+    await setCatalogOwner(source.id, 'admin', form.id, formOwner.id);
+    const assetImportKey = 'recovery-asset-preview';
+    const assetPreview = await importAssets(source.id, assetImporter.id, 'it_manager', {
+      csv: 'assetTag,type,name\nRECOVERY-001,equipment,Recovery fixture laptop', idempotencyKey: assetImportKey,
+    });
+    assert.equal(assetPreview.applied, false);
+    assert.deepEqual(assetPreview.rows.map(({ errors }) => errors), [[]]);
     const importedEmail = 'imported@example.test';
     const batch = await previewImport(source.id, manager.id, 'admin',
       `email,name,role,department,site,group\n${importedEmail},Imported employee,requester,,,`, 'recovery-fixture');
@@ -91,7 +114,7 @@ test('routing migration and backups retain company targets and preserve history 
     const { rows: [importedEmployee] } = await pool.query('SELECT id, email FROM users WHERE email=$1', [importedEmail]);
     const earlierBackup = await backupCompany(source.id, backupAdmin.id, 'admin');
     const formerUsers = [replier, noteAuthor, uploader, problemCreator, problemEditor, problemLinker, backupAdmin,
-      articleOwner, articleReviewer, exporter, importedEmployee];
+      articleOwner, articleReviewer, exporter, importedEmployee, archiver, unarchiver, viewOwner, formOwner, assetImporter];
     const formerUserIds = formerUsers.map(({ id }) => id);
     const removed = await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id=ANY($2::uuid[])',
       [source.id, formerUserIds]);
@@ -180,6 +203,23 @@ test('routing migration and backups retain company targets and preserve history 
     const { rows: restoredExports } = await pool.query(
       "SELECT actor_user_id FROM report_exports WHERE company_id=$1 AND report_type='tickets'", [restored.company]);
     assert.deepEqual(restoredExports, [{ actor_user_id: exporter.id }]);
+    const { rows: restoredArchives } = await pool.query(`
+      SELECT archive.archived_by, archive.restored_by FROM archived_tickets archive
+      JOIN tickets ticket ON ticket.id=archive.ticket_id AND ticket.company_id=archive.company_id
+      WHERE archive.company_id=$1 AND archive.reason=$2 AND archive.restored_at IS NOT NULL`,
+      [restored.company, archive.reason]);
+    assert.deepEqual(restoredArchives, [{ archived_by: archiver.id, restored_by: unarchiver.id }]);
+    const { rows: restoredViews } = await pool.query(
+      'SELECT user_id, filters FROM ticket_views WHERE company_id=$1 AND name=$2', [restored.company, view.name]);
+    assert.deepEqual(restoredViews, [{ user_id: viewOwner.id, filters: view.filters }]);
+    const { rows: restoredForms } = await pool.query(
+      'SELECT service_owner_id FROM catalog_forms WHERE company_id=$1 AND item_type=$2 AND version=$3',
+      [restored.company, form.itemType, form.version]);
+    assert.deepEqual(restoredForms, [{ service_owner_id: formOwner.id }]);
+    const { rows: restoredAssetPreviews } = await pool.query(
+      'SELECT actor_user_id, applied_at FROM asset_imports WHERE company_id=$1 AND idempotency_key=$2',
+      [restored.company, assetImportKey]);
+    assert.deepEqual(restoredAssetPreviews, [{ actor_user_id: assetImporter.id, applied_at: null }]);
     const { rows: restoredImportAudit } = await pool.query(`
       SELECT audit.target_user_id FROM people_audit audit
       JOIN employee_imports batch ON batch.company_id=audit.company_id AND batch.id::text=audit.details->>'batchId'

@@ -19,6 +19,8 @@ export async function saveAttachmentBytes(attachmentId:string, content:Buffer) {
 export async function createBackupManifest(companyId:string|null, kind:'database'|'attachments'|'configuration', records:unknown[]) { const manifest={version:1,kind,companyId,recordCount:records.length,records}; const [row]=await getDb().insert(backupManifests).values({companyId,kind,manifest,checksum:checksum(manifest)}).returning(); return row; }
 export function verifyBackupManifest(manifest:Record<string,unknown>, expected:string) { return manifest.version===1 && typeof manifest.recordCount==='number' && verifyChecksum(manifest,expected); }
 
+const backupArchiveScope = 'company_id=$1 AND ticket_id IN (SELECT id FROM tickets WHERE company_id=$1)';
+
 // Service-recorded company associations preserve restore references after membership ends.
 const backupUserScope = `id IN (
   SELECT user_id FROM memberships WHERE company_id=$1
@@ -35,6 +37,16 @@ const backupUserScope = `id IN (
   SELECT reviewer_id FROM knowledge_articles WHERE company_id=$1
   UNION ALL
   SELECT actor_user_id FROM report_exports WHERE company_id=$1
+  UNION ALL
+  SELECT archived_by FROM archived_tickets WHERE ${backupArchiveScope}
+  UNION ALL
+  SELECT restored_by FROM archived_tickets WHERE ${backupArchiveScope}
+  UNION ALL
+  SELECT user_id FROM ticket_views WHERE company_id=$1
+  UNION ALL
+  SELECT service_owner_id FROM catalog_forms WHERE company_id=$1
+  UNION ALL
+  SELECT actor_user_id FROM asset_imports WHERE company_id=$1
   UNION ALL
   SELECT audit.actor_user_id FROM ticket_audit audit
     JOIN tickets ticket ON ticket.id=audit.ticket_id AND ticket.company_id=audit.company_id
@@ -73,7 +85,7 @@ const scopes: Record<string,string> = {
   sla_policies:'company_id=$1', sla_holidays:'company_id=$1', routing_rules:'company_id=$1', ticket_sla_snapshots:'company_id=$1', sla_events:'company_id=$1',
   services:'company_id=$1', assets:'company_id=$1', asset_history:'company_id=$1', problems:'company_id=$1', problem_tickets:'problem_id IN (SELECT id FROM problems WHERE company_id=$1)', problem_audit:'company_id=$1',
   change_templates:'company_id=$1', changes:'company_id=$1', change_approvals:'company_id=$1', change_services:'change_id IN (SELECT id FROM changes WHERE company_id=$1)', change_assets:'change_id IN (SELECT id FROM changes WHERE company_id=$1)', change_audit:'company_id=$1',
-  knowledge_articles:'company_id=$1', mailbox_messages:'company_id=$1', outbound_emails:'company_id=$1', report_exports:'company_id=$1', archived_tickets:'company_id=$1', attachment_blobs:'attachment_id IN (SELECT a.id FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id WHERE t.company_id=$1)', ticket_satisfaction:'company_id=$1', backup_manifests:'company_id=$1', employee_imports:'company_id=$1', delivery_jobs:'company_id=$1', delivery_attempts:'job_id IN (SELECT id FROM delivery_jobs WHERE company_id=$1)', asset_imports:'company_id=$1', ticket_views:'company_id=$1',
+  knowledge_articles:'company_id=$1', mailbox_messages:'company_id=$1', outbound_emails:'company_id=$1', report_exports:'company_id=$1', archived_tickets:backupArchiveScope, attachment_blobs:'attachment_id IN (SELECT a.id FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id WHERE t.company_id=$1)', ticket_satisfaction:'company_id=$1', backup_manifests:'company_id=$1', employee_imports:'company_id=$1', delivery_jobs:'company_id=$1', delivery_attempts:'job_id IN (SELECT id FROM delivery_jobs WHERE company_id=$1)', asset_imports:'company_id=$1', ticket_views:'company_id=$1',
 };
 const tableOrder = Object.keys(scopes).filter((t)=>t!=='companies');
 type RawTransaction = { unsafe: (query: string, values?: unknown[]) => Promise<Record<string, unknown>[]> };
