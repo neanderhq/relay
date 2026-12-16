@@ -229,8 +229,8 @@ test('ticket, catalog, routing, asset, problem, change and knowledge requirement
     const otherManager = await addUser('it_manager', otherCompanyId, 'Other company knowledge manager');
     const otherManagerSession = await createSession(otherManager.id);
     const [published] = await createArticle(companyId, technician.id, 'technician', { title: 'Printer reset guide', body: 'Hold the reset button', visibility: 'employee' });
-    await submitArticleReview(companyId, technician.id, 'technician', published.id, userId);
-    await publishArticle(companyId, userId, 'it_manager', published.id);
+    await submitArticleReview(companyId, technician.id, 'technician', published.id, userId, published.version);
+    await publishArticle(companyId, userId, 'it_manager', published.id, published.version);
     const [draft] = await createArticle(companyId, technician.id, 'technician', { title: 'Draft to retire', body: 'Old notes', visibility: 'employee' });
     const archive = (session, id, scope = companyId) => call(articleRoute, `/api/knowledge/${id}?companyId=${scope}`, session, { method: 'PATCH', params: { articleId: id }, body: { action: 'archive' } });
     const listed = async (session, query = '') => (await (await call(listArticlesRoute, `/api/knowledge?companyId=${companyId}${query}`, session)).json()).articles.map((article) => article.id);
