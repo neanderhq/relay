@@ -1,12 +1,12 @@
 import { and, eq, inArray, or } from 'drizzle-orm';
 import { getDb, type DatabaseExecutor } from '../../db/client.ts';
 import { deliveryJobs, mailboxMessages, ticketAudit, ticketMessages, tickets, users, memberships } from '../../db/schema.ts';
-import { queueMail } from '../jobs/queue.ts';
+import { hasOnlyRejectedSubmissions, queueMail, seal, unseal } from '../jobs/queue.ts';
 import { visibleTicket } from '../tickets/access.ts';
 import { createTicketInTransaction, staffRoles } from '../tickets/service.ts';
 import { recordHumanResponse } from '../sla/service.ts';
 import type { Role } from '../auth/authorization.ts';
-import { ForbiddenError, NotFoundError } from '../validation.ts';
+import { ConflictError, ForbiddenError, NotFoundError } from '../validation.ts';
 
 export class InboundMessageError extends Error {}
 export function senderAddress(sender: string) {
@@ -110,16 +110,76 @@ export async function ingestInboundInTransaction(tx: DatabaseExecutor, companyId
   const [message] = await tx.update(mailboxMessages).set({ ticketId }).where(eq(mailboxMessages.id, mail.id)).returning();
   return { message, ticketId, ticketMessageId };
 }
-async function queueOutbound(tx: DatabaseExecutor, companyId:string,input:{toAddress:string;subject:string;body:string;ticketId?:string|null;idempotencyKey:string}) { if (!input.toAddress.includes('@') || !input.idempotencyKey) throw new Error('Valid recipient and idempotency key are required'); const [existing] = await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey))); if (existing) return { ...existing, ...input }; const [queued] = await queueMail(tx, companyId, 'ticket_reply', input.idempotencyKey, { toAddress: input.toAddress, subject: input.subject, body: input.body, preview: 'A message from your Relay service desk.', ticketId: input.ticketId ?? null }); const job = queued ? (await tx.select().from(deliveryJobs).where(eq(deliveryJobs.id, queued.id)))[0] : (await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey))))[0]; return { ...job, ...input }; }
+type OutboundInput = {
+  toAddress: string; subject: string; body: string; ticketId?: string | null; idempotencyKey: string;
+};
+
+async function reauthorizeLegacyMail(tx: DatabaseExecutor, job: typeof deliveryJobs.$inferSelect | undefined,
+  recipientUserId: string, input: OutboundInput) {
+  const conflict = new ConflictError('No matching unsent legacy staff message can be reauthorized');
+  if (job?.kind !== 'ticket_reply' || (job.ticketId && job.ticketId !== input.ticketId)) throw conflict;
+  if (job.managedClaim || job.managedReceiptSeen || job.providerId !== null || job.outboundMessageId !== null) throw conflict;
+  if (!['pending', 'held', 'not_configured', 'failed'].includes(job.status)) throw conflict;
+
+  let stored: unknown;
+  try { stored = unseal(job.payload); }
+  catch { throw conflict; }
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw conflict;
+  const payload = stored as Record<string, unknown>;
+  if (payload.recipientUserId !== undefined || payload.toAddress !== input.toAddress ||
+      payload.subject !== input.subject || payload.body !== input.body ||
+      (payload.ticketId ?? null) !== (input.ticketId ?? null)) throw conflict;
+
+  if (job.managedRequest === null && job.status === 'failed') throw conflict;
+  if (!await hasOnlyRejectedSubmissions(tx, job.id, job.attempts, job.managedRequest !== null)) throw conflict;
+
+  // Keep the original job ID and frozen request for the provider retry.
+  const [updated] = await tx.update(deliveryJobs).set({
+    payload: seal({ ...payload, recipientUserId }), status: 'pending', attempts: 0, nextAt: new Date(), lastError: null,
+  }).where(eq(deliveryJobs.id, job.id)).returning();
+  if (!updated) throw conflict;
+  return updated;
+}
+
+async function queueOutbound(tx: DatabaseExecutor, companyId: string, recipientUserId: string, input: OutboundInput,
+  reauthorizeLegacy?: boolean) {
+  if (!input.toAddress.includes('@') || !input.idempotencyKey) throw new Error('Valid recipient and idempotency key are required');
+  const jobKey = and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey));
+  const query = tx.select().from(deliveryJobs).where(jobKey);
+  if (reauthorizeLegacy) {
+    const [existing] = await query.for('update');
+    const job = await reauthorizeLegacyMail(tx, existing, recipientUserId, input);
+    return { ...job, ...input };
+  }
+  const [existing] = await query;
+  if (existing) return { ...existing, ...input };
+  const [queued] = await queueMail(tx, companyId, 'ticket_reply', input.idempotencyKey, {
+    toAddress: input.toAddress, recipientUserId, subject: input.subject, body: input.body,
+    preview: 'A message from your Relay service desk.', ticketId: input.ticketId ?? null,
+  });
+  const [job] = await tx.select().from(deliveryJobs).where(queued ? eq(deliveryJobs.id, queued.id) : jobKey);
+  return { ...job, ...input };
+}
 // Staff-only: the recipient always comes from Relay's own records, never from the client.
-export async function queueStaffEmail(companyId:string,actorUserId:string,actorRole:Role,input:{ticketId?:string|null;userId?:string|null;subject:string;body:string;idempotencyKey:string}) {
-  if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may send email'); if (!input.subject.trim() || !input.body.trim()) throw new Error('Subject and body are required'); if (!input.ticketId && !input.userId) throw new Error('A ticket or recipient is required');
+export async function queueStaffEmail(companyId: string, actorUserId: string, actorRole: Role, input: {
+  ticketId?: string | null; userId?: string | null; subject: string; body: string; idempotencyKey: string;
+  reauthorizeLegacy?: boolean;
+}) {
+  if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may send email');
+  if (!input.subject.trim() || !input.body.trim()) throw new Error('Subject and body are required');
+  if (!input.ticketId && !input.userId) throw new Error('A ticket or recipient is required');
+  if (input.reauthorizeLegacy && !input.userId) throw new Error('Select a recipient to reauthorize legacy mail');
   return getDb().transaction(async (tx) => {
-    const ticket = input.ticketId ? (await tx.select().from(tickets).where(and(eq(tickets.id, input.ticketId), eq(tickets.companyId, companyId))))[0] : null; if (input.ticketId && !ticket) throw new NotFoundError('Ticket not found');
-    if (ticket) await visibleTicket(tx, companyId, actorUserId, actorRole, ticket.id);
+    const ticket = input.ticketId ? await visibleTicket(tx, companyId, actorUserId, actorRole, input.ticketId) : null;
     const recipientId = input.userId ?? ticket!.requesterId;
-    const recipient = (await tx.select({ email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id)).where(and(eq(users.id, recipientId), eq(memberships.companyId, companyId), eq(users.active, true), eq(memberships.active, true))))[0]; if (!recipient) throw new Error('Recipient is not an active company member');
-    const email = await queueOutbound(tx, companyId, { toAddress: recipient.email, subject: input.subject.trim(), body: input.body.trim(), ticketId: ticket?.id ?? null, idempotencyKey: input.idempotencyKey });
+    const [recipient] = await tx.select({ id: users.id, email: users.email }).from(users)
+      .innerJoin(memberships, eq(memberships.userId, users.id))
+      .where(and(eq(users.id, recipientId), eq(memberships.companyId, companyId), eq(users.active, true), eq(memberships.active, true)));
+    if (!recipient) throw new Error('Recipient is not an active company member');
+    const email = await queueOutbound(tx, companyId, recipient.id, {
+      toAddress: recipient.email, subject: input.subject.trim(), body: input.body.trim(),
+      ticketId: ticket?.id ?? null, idempotencyKey: input.idempotencyKey,
+    }, input.reauthorizeLegacy);
     if (ticket) await tx.insert(ticketAudit).values({ companyId, ticketId: ticket.id, actorUserId, action: 'ticket.email_queued', details: { outboundEmailId: email.id } });
     return email;
   });
