@@ -16,6 +16,7 @@ import { lockIdentity, managedIdentity } from '../lib/auth/managed-identity.ts';
 import { createFirstCompany } from '../lib/auth/setup.ts';
 import { acceptInvitation, createSession, getSession, requestBreakGlassRecovery, requestRecovery, resetPassword, revokeSession, signIn } from '../lib/auth/service.ts';
 import { updatePerson } from '../lib/people/service.ts';
+import { applyImport, previewImport } from '../lib/people/workflows.ts';
 import { seedTemplate } from '../scripts/seed-template.mjs';
 import { companyId, people } from '../scripts/template-fixtures.mjs';
 import { unseal } from '../lib/jobs/queue.ts';
@@ -91,6 +92,22 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   await other.createUser({ email: ownerEmail, password: nextPassword, displayName: 'Other Tenant' });
   assert.equal(await signIn(ownerEmail, nextPassword), null);
   assert.equal((await signIn(ownerEmail, password)).user.id, owner.user.id);
+
+  const importedEmail = 'invited-staff@example.invalid';
+  const batch = await previewImport(owner.company.id, owner.user.id, 'admin',
+    `email,name,role,department,site,group\n${importedEmail},Invited Staff,admin,,,\n`, randomUUID());
+  await applyImport(owner.company.id, owner.user.id, 'admin', batch.id);
+  assert.equal(await requestRecovery(importedEmail), null);
+  await assert.rejects(native.getUserByEmail(importedEmail), { code: 'auth/user-not-found' });
+  const [importMail] = await sql`select payload from delivery_jobs where company_id=${owner.company.id} and kind='invitation'`;
+  const importToken = new URL(unseal(importMail.payload).actionUrl).searchParams.get('token');
+  const imported = await acceptInvitation(importToken, 'Invited Staff', password);
+  assert.equal((await getSession(imported.token, owner.company.id)).membership.role, 'admin');
+  assert.equal((await native.getUserByEmail(importedEmail)).email, importedEmail);
+  const importedRecovery = await requestRecovery(importedEmail);
+  assert.ok(importedRecovery);
+  assert.equal(await resetPassword(importedRecovery, nextPassword), true);
+  assert.equal((await signIn(importedEmail, nextPassword)).user.role, 'admin');
 
   async function invite(company, email, role, inviter = owner.user.id) {
     const value = randomUUID();
