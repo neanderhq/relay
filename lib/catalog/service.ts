@@ -21,8 +21,12 @@ const defaultForms: Record<CatalogItemType, { title: string; schema: Record<stri
 
 function cleanText(value: unknown, field: string, max = 1000) { if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${field} is required`); return value.trim(); }
 function isStaff(role: Role) { return staffRoles.includes(role); }
+async function findActiveUser(tx: DatabaseExecutor, companyId: string, userId: string) {
+  const [row] = await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true)));
+  return row;
+}
 async function activeUser(tx: DatabaseExecutor, companyId: string, userId: string) {
-  const row = (await tx.select({ user: users, membership: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, userId), eq(memberships.active, true), eq(users.active, true))))[0];
+  const row = await findActiveUser(tx, companyId, userId);
   if (!row) throw new Error('User is not active in this company');
   return row;
 }
@@ -76,11 +80,19 @@ async function chooseApprover(tx: DatabaseExecutor, companyId: string, roles: Ro
   return row.user.id as string;
 }
 
+async function requireConfiguredOwner(tx: DatabaseExecutor, companyId: string, ownerId: string | null | undefined, excluded: string[]) {
+  if (ownerId && !excluded.includes(ownerId)) {
+    const owner = await findActiveUser(tx, companyId, ownerId);
+    if (owner && approverRoles.includes(owner.membership.role)) return ownerId;
+  }
+  throw new ConflictError('Configure an active, independent service owner for this form');
+}
+
 export async function createCatalogRequest(companyId: string, actorUserId: string, actorRole: Role, itemType: CatalogItemType, formData: unknown) {
   if (!(Object.keys(defaultForms) as string[]).includes(itemType)) throw new Error('Invalid catalog item');
   return getDb().transaction(async (tx) => {
-    await activeUser(tx, companyId, actorUserId);
-    let forms = await tx.select().from(catalogForms).where(and(eq(catalogForms.companyId, companyId), eq(catalogForms.itemType, itemType), eq(catalogForms.active, true))).orderBy(asc(catalogForms.version));
+    const requester = await activeUser(tx, companyId, actorUserId);
+    let forms = await tx.select().from(catalogForms).where(and(eq(catalogForms.companyId, companyId), eq(catalogForms.itemType, itemType), eq(catalogForms.active, true))).orderBy(asc(catalogForms.version)).for('share');
     if (!forms.length) {
       const definition = defaultForms[itemType];
       const [seeded] = await tx.insert(catalogForms).values({ companyId, itemType, version: 1, title: definition.title, schema: definition.schema }).returning();
@@ -89,9 +101,12 @@ export async function createCatalogRequest(companyId: string, actorUserId: strin
     const form = forms.at(-1);
     if (!form) throw new Error('Catalog form is unavailable');
     const data = validateCatalogFormData(form, formData);
-    const requester = await activeUser(tx, companyId, actorUserId);
-    const managerId = await chooseApprover(tx, companyId, approverRoles, actorUserId, [], requester.membership.managerId, true);
-    const ownerId = await chooseApprover(tx, companyId, approverRoles, actorUserId, [managerId], form.serviceOwnerId);
+    const requiredOwner = form.requiresConfiguredOwner
+      ? await requireConfiguredOwner(tx, companyId, form.serviceOwnerId, [actorUserId])
+      : null;
+    const managerId = await chooseApprover(tx, companyId, approverRoles, actorUserId,
+      requiredOwner ? [requiredOwner] : [], requester.membership.managerId, true);
+    const ownerId = requiredOwner ?? await chooseApprover(tx, companyId, approverRoles, actorUserId, [managerId], form.serviceOwnerId);
     const [request] = await tx.insert(catalogRequests).values({ companyId, formId: form.id, requesterId: actorUserId, itemType, formVersion: form.version, formData: data }).returning();
     await tx.insert(catalogApprovals).values([{ requestId: request.id, companyId, stage: 'manager', approverId: managerId }, { requestId: request.id, companyId, stage: 'service_owner', approverId: ownerId }]);
     await queueApproval(tx, request, managerId, 'manager');
@@ -116,7 +131,7 @@ export async function getCatalogRequest(companyId: string, actorUserId: string, 
   const personIds = [...new Set([...approvals.flatMap(({ approverId, decisionBy }) => [approverId, decisionBy]), ...history.map(({ actorUserId }) => actorUserId)].filter((id): id is string => !!id))];
   const people = personIds.length ? await getDb().select({ id: users.id, name: users.name, active: users.active, membershipActive: memberships.active }).from(users).innerJoin(memberships, and(eq(memberships.userId, users.id), eq(memberships.companyId, companyId))).where(and(eq(memberships.companyId, companyId), inArray(users.id, personIds))) : [];
   const names = new Map(people.map((person) => [person.id, `${person.name}${person.active && person.membershipActive ? '' : ' (inactive)'}`]));
-  const namedApprovals = approvals.map((approval) => ({ ...approval, approverName: names.get(approval.approverId) ?? 'Unknown user', ...(approval.decisionBy && approval.decisionBy !== approval.approverId ? { decisionByName: names.get(approval.decisionBy) ?? 'Unknown user' } : {}) }));
+  const namedApprovals = approvals.map((approval) => ({ ...approval, approverName: approval.approverId ? names.get(approval.approverId) ?? 'Unknown user' : 'Unassigned', ...(approval.decisionBy && approval.decisionBy !== approval.approverId ? { decisionByName: names.get(approval.decisionBy) ?? 'Unknown user' } : {}) }));
   const namedHistory = history.map((entry) => ({ ...entry, actorName: names.get(entry.actorUserId) ?? 'Unknown user' }));
   return { request, approvals: namedApprovals, tasks: isStaff(actorRole) ? tasks : tasks.filter((task) => task.status === 'completed'), history: isStaff(actorRole) ? namedHistory : namedHistory.map(({ id, action, createdAt, actorName }) => ({ id, action, createdAt, actorName })) };
 }
@@ -133,6 +148,7 @@ export async function decideCatalogApproval(companyId: string, actorUserId: stri
     const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId));
     const approval = steps.find((step) => step.stage === stage); if (!approval) throw new NotFoundError('Approval step not found');
     if (approval.decision !== 'pending') throw new ConflictError('Approval has already been decided');
+    if (!approval.approverId) throw new ForbiddenError('Assign an approver before deciding this step');
     if (approval.approverId !== actorUserId && actor.membership.role !== 'admin') throw new Error('You are not assigned to this approval');
     if (steps.some((step) => step.stage !== stage && step.decisionBy === actorUserId)) throw new Error('The same person cannot decide both approval stages');
     if (stage === 'service_owner' && steps.find((step) => step.stage === 'manager')?.decision !== 'approved') throw new Error('Manager approval is required first');
@@ -142,7 +158,7 @@ export async function decideCatalogApproval(companyId: string, actorUserId: stri
     await tx.update(catalogRequests).set({ status: nextStatus, revision: request.revision + 1, updatedAt: new Date(), cancellationReason: decision === 'rejected' ? (comment?.trim() || 'Rejected') : null }).where(eq(catalogRequests.id, requestId));
     if (decision === 'approved' && stage === 'manager') {
       const owner = steps.find((s) => s.stage === 'service_owner');
-      if (owner) await queueApproval(tx, { ...request, revision: request.revision + 1 }, owner.approverId, 'service_owner');
+      if (owner?.approverId) await queueApproval(tx, { ...request, revision: request.revision + 1 }, owner.approverId, 'service_owner');
     }
     if (nextStatus === 'approved') for (const [index, title] of checklists[request.itemType].entries()) await tx.insert(catalogTasks).values({ companyId, requestId, title, idempotencyKey: `checklist:${index}` }).onConflictDoNothing();
     await audit(tx, companyId, requestId, actorUserId, `catalog.${stage}_${decision}`, { revision: request.revision, comment: comment ?? null });
@@ -179,7 +195,8 @@ export async function updateCatalogRequest(companyId: string, actorUserId: strin
     await tx.update(catalogTasks).set({ status: 'open', startedAt: null, completedAt: null }).where(eq(catalogTasks.requestId, requestId));
     await tx.update(catalogApprovals).set({ decision: 'pending', decisionBy: null, decisionAt: null, comment: null, idempotencyKey: null }).where(eq(catalogApprovals.requestId, requestId));
     const [updated] = await tx.update(catalogRequests).set({ formData: data, status: 'pending_approval', revision: request.revision + 1, updatedAt: new Date(), cancellationReason: null }).where(eq(catalogRequests.id, requestId)).returning();
-    const manager = previousApprovals.find((a) => a.stage === 'manager'); if (manager) await queueApproval(tx, updated, manager.approverId, 'manager');
+    const manager = previousApprovals.find((a) => a.stage === 'manager');
+    if (manager?.approverId) await queueApproval(tx, updated, manager.approverId, 'manager');
     await audit(tx, companyId, requestId, actorUserId, 'catalog.request_reapproval_required', {}); return updated;
   });
 }
@@ -229,27 +246,49 @@ export async function reassignInactiveApprovals(companyId: string, actorUserId: 
   return getDb().transaction(async (tx) => {
     const request = await companyRequest(tx, companyId, requestId, true);
     if (request.status !== 'pending_approval') throw new ConflictError('Request is not awaiting approval');
-    const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId)); let changed = 0;
+    const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, requestId)).orderBy(asc(catalogApprovals.stage));
+    let changed = 0;
     for (const step of steps.filter((s) => s.decision === 'pending')) {
-      const [active] = await tx.select().from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, step.approverId), eq(memberships.active, true), eq(users.active, true)));
-      if (active) continue;
+      if (step.approverId && await findActiveUser(tx, companyId, step.approverId)) continue;
       changed += await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, step.approverId, step.id);
     }
     return { changed };
   });
 }
 
-export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecutor, request: typeof catalogRequests.$inferSelect, actorUserId: string, excludeUserId: string, onlyStepId?: string) {
+export async function reassignInactiveApprovalsInTransaction(tx: DatabaseExecutor, request: typeof catalogRequests.$inferSelect, actorUserId: string, excludeUserId: string | null, onlyStepId?: string) {
   if (request.status !== 'pending_approval') return 0;
   const steps = await tx.select().from(catalogApprovals).where(eq(catalogApprovals.requestId, request.id));
   let changed = 0;
-  const reassigned: typeof steps = [];
+  const reassigned: { approverId: string; stage: ApprovalStage }[] = [];
   for (const step of steps.filter((item) => item.decision === 'pending' && item.approverId === excludeUserId && (!onlyStepId || item.id === onlyStepId))) {
     const used = steps.filter((item) => item.id !== step.id).flatMap((item) => [item.approverId, item.decisionBy].filter((id): id is string => !!id));
-    const approverId = await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, [...used, excludeUserId]);
+    let preferred: string | null | undefined;
+    let mustUseConfiguredOwner = false;
+    if (excludeUserId) {
+      used.push(excludeUserId);
+      if (onlyStepId && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role !== 'admin') {
+        used.push(actorUserId);
+      }
+    } else if (step.stage === 'manager') {
+      used.push(actorUserId);
+      preferred = (await findActiveUser(tx, request.companyId, request.requesterId))?.membership.managerId;
+    } else {
+      const [form] = await tx.select({ owner: catalogForms.serviceOwnerId, requiresOwner: catalogForms.requiresConfiguredOwner })
+        .from(catalogForms).where(and(eq(catalogForms.id, request.formId), eq(catalogForms.companyId, request.companyId))).for('share');
+      preferred = form?.owner;
+      // Explicit repair may restore an administrator's existing form-owner assignment.
+      const actorIsConfiguredAdmin = preferred === actorUserId
+        && (await findActiveUser(tx, request.companyId, actorUserId))?.membership.role === 'admin';
+      mustUseConfiguredOwner = actorIsConfiguredAdmin || form?.requiresOwner === true;
+      if (!actorIsConfiguredAdmin) used.push(actorUserId);
+    }
+    const approverId = mustUseConfiguredOwner
+      ? await requireConfiguredOwner(tx, request.companyId, preferred, [request.requesterId, ...used])
+      : await chooseApprover(tx, request.companyId, approverRoles, request.requesterId, used, preferred, step.stage === 'manager');
     await tx.update(catalogApprovals).set({ approverId }).where(eq(catalogApprovals.id, step.id));
     step.approverId = approverId;
-    reassigned.push(step);
+    reassigned.push({ approverId, stage: step.stage });
     await audit(tx, request.companyId, request.id, actorUserId, 'catalog.inactive_approver_reassigned', { stage: step.stage, from: excludeUserId, approverId });
     changed++;
   }
