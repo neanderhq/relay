@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { fixture } from './integration-support.mjs';
@@ -6,7 +7,7 @@ import { createSession, getSession } from '../lib/auth/service.ts';
 import { hashPassword } from '../lib/auth/crypto.ts';
 import { updatePerson } from '../lib/people/service.ts';
 import { sendInvitation } from '../lib/people/workflows.ts';
-import { unseal } from '../lib/jobs/queue.ts';
+import { seal, unseal } from '../lib/jobs/queue.ts';
 import { runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, managedMailSettings } from './managed-mail-fixture.mjs';
 import { addMessage, createTicket, getTicket, updateTicket } from '../lib/tickets/service.ts';
@@ -140,7 +141,7 @@ test('platform, people, mail jobs, reports and recovery requirements run against
     assert.equal(replay.status, 400);
   });
 
-  await t.test('outbound mail is queued by staff only and uncertain submissions back off and cannot be replayed manually', async () => {
+  await t.test('outbound mail is queued by staff only and uncertain submissions back off and cannot be replayed manually', async (t) => {
     const recipient = await addUser('requester', companyId, 'Mail recipient');
     await sql`update users set email=${`recipient-${recipient.id}@example.invalid`} where id=${recipient.id}`;
     const denied = await call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, requesterSession, { method: 'POST', body: { userId: recipient.id, subject: 'Hi', body: 'Body', idempotencyKey: 'denied' } });
@@ -194,6 +195,84 @@ test('platform, people, mail jobs, reports and recovery requirements run against
       return Response.json({ status: 'accepted', provider_message_id: 'provider-1' });
     }, companyId));
     assert.deepEqual({ ...(await sql`select status, provider_id from delivery_jobs where id=${definite.id}`)[0] }, { status: 'accepted', provider_id: 'provider-1' });
+
+    const legacyInput = { userId: recipient.id, subject: 'Original staff message', body: 'Original body', idempotencyKey: 'held-staff-mail' };
+    const [legacy] = await sql`insert into delivery_jobs (company_id, kind, event_key, payload, status)
+      values (${companyId}, 'ticket_reply', ${legacyInput.idempotencyKey}, ${seal({
+        toAddress: `recipient-${recipient.id}@example.invalid`, subject: legacyInput.subject, body: legacyInput.body,
+      })}, 'held') returning id`;
+    t.after(() => sql`delete from delivery_jobs where id=${legacy.id}`);
+    const confirm = (session) => call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, session, {
+      method: 'POST', body: { ...legacyInput, reauthorizeLegacy: true },
+    });
+    assert.equal((await confirm(requesterSession)).status, 403);
+    const confirmed = await confirm(managerSession);
+    assert.equal(confirmed.status, 201, await confirmed.clone().text());
+    const { email } = await confirmed.json();
+    assert.equal(email.id, legacy.id);
+    assert.equal(email.status, 'pending');
+    assert.equal(unseal(email.payload).recipientUserId, recipient.id);
+  });
+
+  await t.test('legacy staff mail can be reauthorized after a definite request rejection', async () => {
+    const recipient = await addUser('requester', companyId, 'Legacy mail recipient');
+    const toAddress = `${recipient.id}@example.invalid`;
+    await sql`update users set email=${toAddress} where id=${recipient.id}`;
+    const input = { userId: recipient.id, subject: 'Legacy staff update', body: 'Fictional message', reauthorizeLegacy: true };
+    const payload = seal({ toAddress, subject: input.subject, body: input.body });
+    const request = JSON.stringify({ to: [toAddress], subject: input.subject, text: 'Original rendering of the fictional message' });
+    const frozenRequest = seal(request);
+    // Seed the state left by the pre-upgrade worker after an HTTP 400.
+    const rejectedJob = async (key) => {
+      const [job] = await sql`insert into delivery_jobs (company_id, kind, event_key, payload, status, attempts, managed_request)
+        values (${companyId}, 'ticket_reply', ${key}, ${payload}, 'failed', 1, ${frozenRequest}) returning id`;
+      await sql`insert into delivery_attempts (job_id, status, detail)
+        values (${job.id}, 'failed', 'Managed email rejected the request format')`;
+      return job.id;
+    };
+    const definiteKey = 'legacy-format-rejection';
+    const ambiguousKey = 'legacy-ambiguous-before-rejection';
+    const interruptedKey = 'legacy-interrupted-after-rejection';
+    const definiteId = await rejectedJob(definiteKey);
+    const ambiguousId = await rejectedJob(ambiguousKey);
+    const interruptedId = await rejectedJob(interruptedKey);
+    await sql`insert into delivery_attempts (job_id, status, detail, created_at)
+      values (${ambiguousId}, 'retry', 'Managed queue acknowledgement unavailable', now() - interval '1 minute')`;
+    await sql`update delivery_jobs set status='processing', managed_claim=${randomUUID()}, attempts=0, next_at=now()
+      where id=${interruptedId}`;
+
+    const retry = (jobId) => call(retryJobRoute, `/api/jobs?companyId=${companyId}`, managerSession, { method: 'POST', body: { jobId } });
+    const confirm = (idempotencyKey) => call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, managerSession, {
+      method: 'POST', body: { ...input, idempotencyKey },
+    });
+    assert.equal((await retry(definiteId)).status, 200);
+    assert.equal((await retry(ambiguousId)).status, 200);
+
+    const submissions = [];
+    const lookups = [];
+    const tick = () => withEnv(managedMailSettings, () => runJobs(async (url, init) => {
+      if (init.method === 'POST') {
+        submissions.push({ key: new Headers(init.headers).get('idempotency-key'), request: init.body });
+        return Response.json({ status: 'accepted', provider_message_id: 'legacy-fixture-receipt' });
+      }
+      assert.equal(init.method, 'GET');
+      lookups.push(new URL(url).pathname.split('/').at(-1));
+      return new Response(null, { status: 404 });
+    }, companyId));
+    await tick();
+    assert.deepEqual(submissions, []);
+    assert.deepEqual(lookups.sort(), [ambiguousId, interruptedId].sort());
+    assert.equal((await sql`select status from delivery_jobs where id=${definiteId}`)[0].status, 'held');
+    assert.equal((await confirm(ambiguousKey)).status, 409);
+    assert.equal((await confirm(interruptedKey)).status, 409);
+
+    const confirmed = await confirm(definiteKey);
+    assert.equal(confirmed.status, 201, await confirmed.clone().text());
+    assert.equal((await confirmed.json()).email.id, definiteId);
+    await tick();
+    assert.deepEqual(submissions, [{ key: definiteId, request }]);
+    const [delivered] = await sql`select status, managed_request from delivery_jobs where id=${definiteId}`;
+    assert.deepEqual({ ...delivered }, { status: 'accepted', managed_request: frozenRequest });
   });
 
   await t.test('the scheduler tick endpoint requires its bearer secret', async () => {

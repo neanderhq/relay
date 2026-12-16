@@ -8,6 +8,8 @@ import { queueMail, seal, unseal } from '../lib/jobs/queue.ts';
 import { retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { pollManagedInbox } from '../lib/mail/inbox.ts';
 import { ticketReplyAddress } from '../lib/mail/managed.ts';
+import { queueStaffEmail } from '../lib/mail/service.ts';
+import { updatePerson } from '../lib/people/service.ts';
 import { addMessage, createTicket } from '../lib/tickets/service.ts';
 import { fixture } from './integration-support.mjs';
 import { assertSigned, incoming, inboxFixture, setManagedMailEnv } from './managed-mail-fixture.mjs';
@@ -87,6 +89,102 @@ test('managed mail retries one immutable request after lost acknowledgement and 
   const [accepted] = await sql`select status, provider_id from delivery_jobs where id=${delayed.id}`;
   assert.deepEqual({ ...accepted }, { status: 'accepted', provider_id: 'ses-accepted-fixture' });
   assert.equal((await states())[unknown.id], 'uncertain', 'missing receipt does not authorize a new send');
+});
+
+test('staff mail requires current company membership for submission and preserves receipt lookups', async (t) => {
+  const { sql, companyId, otherCompanyId, userId, requesterId, addUser } = await fixture(t);
+  setManagedMailEnv(t);
+  const shared = await addUser('requester');
+  const [{ email: sharedEmail }] = await sql`update users set email=${`${shared.id}@example.invalid`} where id=${shared.id} returning email`;
+  const [{ email: eligibleEmail }] = await sql`update users set email=${`${requesterId}@example.invalid`} where id=${requesterId} returning email`;
+  await sql`insert into memberships (company_id, user_id, role) values (${otherCompanyId}, ${shared.id}, 'requester')`;
+  const staffMail = (recipientId, idempotencyKey) => queueStaffEmail(companyId, userId, 'it_manager', {
+    userId: recipientId, idempotencyKey, subject: 'Staff update', body: 'Fictional message',
+  });
+  const acknowledged = await staffMail(shared.id, 'acknowledged-staff-mail');
+  const interrupted = await staffMail(shared.id, 'interrupted-staff-mail');
+  const initialSubmissions = new Set();
+  await runJobs(async (_url, init) => {
+    const key = assertSigned(init).get('idempotency-key');
+    assert.equal(init.method, 'POST');
+    assert.deepEqual(JSON.parse(init.body).to, [sharedEmail]);
+    initialSubmissions.add(key);
+    if (key === interrupted.id) throw new Error('Fixture lost the provider acknowledgement');
+    return Response.json({ status: 'queued' });
+  }, companyId);
+  assert.deepEqual(initialSubmissions, new Set([acknowledged.id, interrupted.id]));
+
+  const revoked = await staffMail(shared.id, 'unsent-staff-mail');
+  const eligible = await staffMail(requesterId, 'eligible-staff-mail');
+  const ticket = await createTicket(companyId, requesterId, 'requester', {
+    type: 'incident', subject: 'Legacy mail ticket', description: 'Fictional issue', impact: 3, urgency: 3,
+  });
+  const legacyInput = {
+    userId: requesterId, ticketId: ticket.id, subject: 'Legacy staff update', body: 'Fictional message',
+    idempotencyKey: 'legacy-staff-mail',
+  };
+  const legacyJob = async (key, toAddress) => (await getDb().transaction(tx => queueMail(tx, companyId, 'ticket_reply', key, {
+    toAddress, ticketId: legacyInput.ticketId, subject: legacyInput.subject, body: legacyInput.body,
+  })))[0];
+  const legacy = await legacyJob(legacyInput.idempotencyKey, eligibleEmail);
+  const revokedLegacy = await legacyJob('revoked-legacy-staff-mail', sharedEmail);
+  const submittedLegacy = await legacyJob('submitted-legacy-staff-mail', eligibleEmail);
+  const reauthorize = (overrides = {}) => queueStaffEmail(companyId, userId, 'it_manager', {
+    ...legacyInput, reauthorizeLegacy: true, ...overrides,
+  });
+  // The provider may have received the request before the worker recorded an attempt.
+  await sql`update delivery_jobs set managed_request=${seal('{}')} where id=${submittedLegacy.id}`;
+  await assert.rejects(reauthorize({ idempotencyKey: 'submitted-legacy-staff-mail' }), /matching unsent legacy staff message/);
+  assert.equal((await reauthorize({ userId: shared.id, idempotencyKey: 'revoked-legacy-staff-mail' })).id, revokedLegacy.id);
+  await updatePerson(companyId, userId, 'it_manager', shared.id, { active: false });
+  await assert.rejects(reauthorize({ userId: shared.id, idempotencyKey: 'revoked-legacy-staff-mail' }), /active company member/);
+  const [account] = await sql`select active from users where id=${shared.id}`;
+  assert.equal(account.active, true);
+  await sql`update delivery_jobs set next_at=now() where id in ${sql([acknowledged.id, interrupted.id])}`;
+
+  const submissions = [];
+  const receipts = [];
+  const provider = async (url, init) => {
+    const headers = assertSigned(init);
+    if (init.method === 'POST') {
+      const key = headers.get('idempotency-key');
+      const message = JSON.parse(init.body);
+      submissions.push(key);
+      assert.deepEqual(message.to, [eligibleEmail]);
+      if (key === legacy.id) {
+        assert.equal(message.subject, legacyInput.subject);
+        assert.ok(message.text.includes(legacyInput.body));
+      }
+    } else {
+      assert.equal(init.method, 'GET');
+      assert.equal(init.body, undefined);
+      const id = new URL(url).pathname.split('/').at(-1);
+      if (id === interrupted.id && !receipts.includes(id)) {
+        receipts.push(id);
+        return new Response(null, { status: 404 });
+      }
+      receipts.push(id);
+    }
+    return Response.json({ status: 'accepted', provider_message_id: 'fixture-staff-receipt' });
+  };
+  await runJobs(provider, companyId);
+  const statuses = async () => Object.fromEntries((await sql`select id, status from delivery_jobs where company_id=${companyId}`)
+    .map(({ id, status }) => [id, status]));
+  assert.deepEqual(await statuses(), {
+    [acknowledged.id]: 'accepted', [interrupted.id]: 'uncertain', [revoked.id]: 'held',
+    [eligible.id]: 'accepted', [legacy.id]: 'held', [revokedLegacy.id]: 'held', [submittedLegacy.id]: 'accepted',
+  });
+  await assert.rejects(reauthorize({ ticketId: null }), /matching unsent legacy staff message/);
+  await assert.rejects(reauthorize({ body: 'Different message' }), /matching unsent legacy staff message/);
+  assert.equal((await reauthorize({ reauthorizeLegacy: false })).status, 'held', 'ordinary idempotent replay leaves the job held');
+  const recovered = await Promise.allSettled([reauthorize(), reauthorize()]);
+  assert.deepEqual(recovered.filter(result => result.status === 'fulfilled').map(result => result.value.id), [legacy.id]);
+  await sql`update delivery_jobs set next_at=now() where id=${interrupted.id}`;
+  await runJobs(provider, companyId);
+  assert.equal((await statuses())[interrupted.id], 'accepted');
+  assert.equal((await statuses())[legacy.id], 'accepted');
+  assert.deepEqual(submissions, [eligible.id, legacy.id]);
+  assert.deepEqual(receipts.sort(), [acknowledged.id, interrupted.id, interrupted.id, submittedLegacy.id].sort());
 });
 
 test('managed inbox atomically links existing and new tickets and refuses unauthorized envelope and sender', async (t) => {

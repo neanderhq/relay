@@ -1,11 +1,23 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { eq } from 'drizzle-orm';
 import type { DatabaseExecutor } from '../../db/client.ts';
-import { deliveryJobs } from '../../db/schema.ts';
+import { deliveryAttempts, deliveryJobs } from '../../db/schema.ts';
 import { RELAY_EMAIL_V2 } from './email.ts';
 
 export const publicRecoveryJobPrefix = 'password-reset:';
 export const recoveryTokenHours = 2;
 export const deliveryJobDoneAt = new Date('9999-12-31T00:00:00Z');
+export const managedRequestRejectedDetail = 'Managed email rejected the request format';
+
+export async function hasOnlyRejectedSubmissions(db: DatabaseExecutor, jobId: string, attempts: number, hasFrozenRequest: boolean) {
+  const history = await db.select({ status: deliveryAttempts.status, detail: deliveryAttempts.detail })
+    .from(deliveryAttempts).where(eq(deliveryAttempts.jobId, jobId));
+  const submissions = history.filter(({ status }) => !['held', 'not_configured', 'qa_blocked'].includes(status));
+  if (!hasFrozenRequest) return attempts === 0 && submissions.length === 0;
+  // Each rejection rules out acceptance for that attempt alone.
+  return submissions.length >= Math.max(1, attempts) &&
+    submissions.every(({ status, detail }) => status === 'failed' && detail === managedRequestRejectedDetail);
+}
 
 function key() {
   const secret = process.env.RELAY_QUEUE_SECRET;
