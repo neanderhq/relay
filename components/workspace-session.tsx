@@ -70,7 +70,11 @@ export function useWorkspaceRequest({ checkForbidden = false } = {}) {
 
   const request = useCallback(async (path: string, init?: RequestInit) => {
     const sessionCheck = path === '/api/me';
-    const isBlocked = () => access.current !== 'active' && !(sessionCheck && access.current === 'accessLost');
+    const isBlocked = () => {
+      const current = access.current;
+      const canCheckSession = current === 'accessLost' || current === 'permissionDenied';
+      return current !== 'active' && !(sessionCheck && canCheckSession);
+    };
     if (isBlocked()) return null;
     const response = await fetch(path, init);
     if (isBlocked()) return null;
