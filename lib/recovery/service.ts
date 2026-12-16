@@ -38,7 +38,7 @@ const backupUserScope = `id IN (
   SELECT owner_id FROM knowledge_articles WHERE company_id=$1
   UNION ALL
   SELECT reviewer_id FROM knowledge_articles
-    WHERE company_id=$1 AND status='review' AND published_at IS NULL AND reviewer_id<>owner_id
+    WHERE company_id=$1 AND status='review' AND reviewer_id<>owner_id
   UNION ALL
   SELECT invited_by FROM invitations WHERE company_id=$1
   UNION ALL
@@ -166,7 +166,20 @@ async function foreignKeyColumns(tx: RawTransaction) {
     WHERE fk.contype='f' AND ns.nspname=current_schema()`) as Array<{table_name:string;column_name:string}>;
 }
 type BackupRow=Record<string,unknown>;
-type RecoveryManifest={version:number;sourceCompanyId:string;createdAt:string;tables:Record<string,BackupRow[]>;files:Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>};
+type OmittedOwnerAssignment = { type: 'problem' | 'change'; number: string };
+type BackupWarning = {
+  code: 'unverified_owner_assignments';
+  message: string;
+  records: OmittedOwnerAssignment[];
+};
+type RecoveryManifest = {
+  version: number;
+  sourceCompanyId: string;
+  createdAt: string;
+  warnings?: BackupWarning[];
+  tables: Record<string, BackupRow[]>;
+  files: Array<{id:string;filename:string;sha256:string;bytes:number;content:string}>;
+};
 export async function backupCompany(companyId:string, actorUserId:string, role:Role) {
   if(role!=='admin')throw new ForbiddenError('Only administrators may perform backup and restore');
   return withTransaction(async (tx) => {
@@ -187,8 +200,13 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
     }
     // Older problem ownership alone carries no proof. Verified historical tenant activity
     // still preserves the assignment when the membership and owner marker are absent.
-    for (const record of [...tables.problems, ...tables.changes]) {
-      if (!verifiedUserIds.has(record.owner_id)) record.owner_id = null;
+    const omittedOwners: OmittedOwnerAssignment[] = [];
+    for (const [table, type] of [['problems', 'problem'], ['changes', 'change']] as const) {
+      for (const record of tables[table]) {
+        if (record.owner_id == null || verifiedUserIds.has(record.owner_id)) continue;
+        record.owner_id = null;
+        if (typeof record.number === 'string') omittedOwners.push({ type, number: record.number });
+      }
     }
     for (const audit of tables.people_audit) {
       if (!verifiedUserIds.has(audit.target_user_id)) audit.target_user_id = null;
@@ -208,7 +226,21 @@ export async function backupCompany(companyId:string, actorUserId:string, role:R
     }
     const files=await tx.unsafe(`SELECT a.id,a.filename,b.content,b.sha256,octet_length(decode(b.content,'base64')) AS bytes FROM ticket_attachments a JOIN tickets t ON t.id=a.ticket_id JOIN attachment_blobs b ON b.attachment_id=a.id WHERE t.company_id=$1 ORDER BY a.id`,[companyId]) as Array<{id:string;filename:string;content:string;sha256:string;bytes:number}>;
     for(const file of files) if(createHash('sha256').update(Buffer.from(file.content,'base64')).digest('hex')!==file.sha256) throw new Error('Attachment integrity mismatch before backup');
-    const manifest:RecoveryManifest={version:1,sourceCompanyId:companyId,createdAt:new Date().toISOString(),tables,files:files.map((f)=>({id:f.id,filename:f.filename,sha256:f.sha256,bytes:Number(f.bytes),content:f.content}))};
+    const warnings: BackupWarning[] = omittedOwners.length ? [{
+      code: 'unverified_owner_assignments',
+      message: 'These records will restore without owners because their company association could not be verified. Review and reassign owners after restore.',
+      records: omittedOwners,
+    }] : [];
+    const manifest: RecoveryManifest = {
+      version: 1,
+      sourceCompanyId: companyId,
+      createdAt: new Date().toISOString(),
+      ...(warnings.length ? { warnings } : {}),
+      tables,
+      files: files.map((file) => ({
+        id: file.id, filename: file.filename, sha256: file.sha256, bytes: Number(file.bytes), content: file.content,
+      })),
+    };
     const checksumValue=signBackupManifest(manifest);
     await tx.unsafe('INSERT INTO people_audit(company_id,actor_user_id,action,details) VALUES($1,$2,$3,$4)',[companyId,actorUserId,'recovery.backup_created',JSON.stringify({checksum:checksumValue,tables:tableOrder.length})]);
     return {manifest,checksum:checksumValue};
