@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 
 export const SignedInWorkspaceContext = createContext(false);
+type WorkspaceAccess = 'active' | 'accessLost' | 'signedOut';
 
 export function useSessionResume(check: (() => void) | null) {
   useEffect(() => {
@@ -34,27 +35,42 @@ export function useSessionResume(check: (() => void) | null) {
 export function useWorkspaceRequest() {
   const router = useRouter();
   const hasSignedInShell = useContext(SignedInWorkspaceContext);
-  const invalidated = useRef(false);
-  const [signedOut, setSignedOut] = useState(false);
+  const access = useRef<WorkspaceAccess>('active');
+  const [status, setStatus] = useState<WorkspaceAccess>('active');
   const request = useCallback(async (path: string, init?: RequestInit) => {
-    if (invalidated.current) return null;
+    const sessionCheck = path === '/api/me';
+    const isBlocked = () => access.current === 'signedOut' || (!sessionCheck && access.current === 'accessLost');
+    if (isBlocked()) return null;
     const response = await fetch(path, init);
-    if (invalidated.current) return null;
+    if (isBlocked()) return null;
     if (response.status !== 401) return response;
-    invalidated.current = true;
-    setSignedOut(true);
-    if (hasSignedInShell) router.refresh();
+
+    if (!sessionCheck) {
+      // A scoped denial can leave the account signed in to another company.
+      access.current = 'accessLost';
+      setStatus('accessLost');
+    }
+    const session = sessionCheck ? response : await fetch('/api/me', { cache: 'no-store' }).catch(() => null);
+    if (session?.status === 401 && access.current !== 'signedOut') {
+      access.current = 'signedOut';
+      setStatus('signedOut');
+      if (hasSignedInShell) router.refresh();
+    }
     return null;
   }, [hasSignedInShell, router]);
 
   const checkSession = useCallback(() => {
-    if (!signedOut) void request('/api/me', { cache: 'no-store' }).catch(() => {});
-  }, [request, signedOut]);
+    void request('/api/me', { cache: 'no-store' }).catch(() => {});
+  }, [request]);
   useSessionResume(checkSession);
 
-  return { request, signedOut };
+  return { request, status };
 }
 
 export function WorkspaceSignIn() {
   return <p className="ticketPanel" role="status">Sign in to access your company workspace. <Link href="/login">Sign in</Link></p>;
+}
+
+export function WorkspaceAccessLost() {
+  return <p className="ticketPanel" role="status">You no longer have access to this company workspace.</p>;
 }

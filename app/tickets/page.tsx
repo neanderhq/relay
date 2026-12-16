@@ -2,13 +2,14 @@
 import { sentenceLabel } from '../../lib/labels.ts';
 import Link from 'next/link';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { WorkspaceSignIn, useWorkspaceRequest } from '../../components/workspace-session';
+import { WorkspaceAccessLost, WorkspaceSignIn, useWorkspaceRequest } from '../../components/workspace-session';
 import { clearDraft, draftStorageKey, getDraftStorage, readDraft, writeDraft } from '../../lib/drafts.ts';
 type Ticket = { id: string; subject: string; type: string; status: string; priority: string; version: number };
 type Filters = Record<string, string>;
 export default function TicketsPage() {
-  const { request, signedOut } = useWorkspaceRequest();
+  const { request, status } = useWorkspaceRequest();
   const [resolution, setResolution] = useState('');
+  const [recoveredResolution, setRecoveredResolution] = useState('');
 
   const [company, setCompany] = useState(''); const [userId, setUserId] = useState(''); const [draft, setDraft] = useState<Record<string, string>>({}); const [staff, setStaff] = useState(false); const [rows, setRows] = useState<Ticket[]>([]); const [total, setTotal] = useState(0); const [page, setPage] = useState(1); const [filters, setFilters] = useState<Filters>({});
   const [views, setViews] = useState<{ id: string; name: string; filters: Filters }[]>([]); const [selected, setSelected] = useState<string[]>([]); const [message, setMessage] = useState('');
@@ -38,7 +39,7 @@ export default function TicketsPage() {
       const { user } = await response.json();
       const id = user.companyId;
       setDraft(readDraft(getDraftStorage('localStorage'), draftStorageKey(user.id, 'new-ticket')));
-      setResolution(readDraft(getDraftStorage('sessionStorage'), draftStorageKey(user.id, `bulk-resolution:${id}`)).resolution ?? '');
+      setRecoveredResolution(readDraft(getDraftStorage('sessionStorage'), draftStorageKey(user.id, `bulk-resolution:${id}`)).resolution ?? '');
       setUserId(user.id);
       setCompany(id);
       setStaff(['admin', 'it_manager', 'technician'].includes(user.role));
@@ -56,10 +57,10 @@ export default function TicketsPage() {
   }, [list, request]);
 
   useEffect(() => {
-    if (company && !signedOut && window.location.hash === '#submit-request') {
+    if (company && status === 'active' && window.location.hash === '#submit-request') {
       document.getElementById('submit-request')?.scrollIntoView();
     }
-  }, [company, signedOut]);
+  }, [company, status]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -91,6 +92,12 @@ export default function TicketsPage() {
     setDraft(fields);
   }
 
+  function editResolution(value: string) {
+    setResolution(value);
+    setRecoveredResolution('');
+    writeDraft(getDraftStorage('sessionStorage'), bulkKey, { resolution: value });
+  }
+
   async function bulk(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -105,7 +112,7 @@ export default function TicketsPage() {
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       const results: { id: string; ok: boolean; error?: string }[] = data.results;
-      if (results.length && results.every((result) => result.ok) && new FormData(form).get('resolution') === fields.get('resolution')) {
+      if (changes.resolution && results.length && results.every((result) => result.ok) && new FormData(form).get('resolution') === changes.resolution) {
         clearDraft(getDraftStorage('sessionStorage'), bulkKey);
         setResolution('');
       }
@@ -146,9 +153,8 @@ export default function TicketsPage() {
     }
   }
 
-  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link><h1>Tickets</h1>{signedOut ? <WorkspaceSignIn /> : <p role="status" id={company ? undefined : 'submit-request'}>{message || (!company ? 'Loading Tickets…' : '')}</p>}
-    {!signedOut && company && <><section className="ticketPanel"><h2>Search help</h2><form onSubmit={searchHelp}><label>Search articles and visible tickets<input name="q" maxLength={200} required /></label><button>Search</button></form>{help.articles.map((a) => <details key={a.id}><summary>{a.title}</summary><p>{a.body}</p></details>)}{help.tickets.map((t) => <p key={t.id}><Link href={`/tickets/${t.id}`}>{t.subject}</Link></p>)}</section><div className="ticketLayout"><section className="ticketPanel" id="submit-request"><h2>Submit a request</h2><form onSubmit={submit}><label>Type<select name="type" value={draft.type ?? 'incident'} onChange={(e) => saveDraft('type', e.target.value)}><option value="incident">Incident</option><option value="service_request">Service request</option></select></label><label>Subject<input name="subject" required maxLength={200} value={draft.subject ?? ''} onChange={(e) => saveDraft('subject', e.target.value)} /></label><label>Details<textarea name="description" required maxLength={5000} rows={5} value={draft.description ?? ''} onChange={(e) => saveDraft('description', e.target.value)} /></label>{['impact','urgency'].map((name) => <label key={name}>{sentenceLabel(name)}<select name={name} value={draft[name] ?? '3'} onChange={(e) => saveDraft(name, e.target.value)}>{[1,2,3,4].map((n) => <option key={n} value={n}>{n} — {['critical / enterprise','high / department','normal / team','low / individual'][n-1]}</option>)}</select></label>)}<button disabled={!company}>Submit ticket</button></form></section><section className="ticketPanel"><h2>Work queue · {total} visible</h2><label>Saved view<select defaultValue="" onChange={(e) => { const v = views.find((v) => v.id === e.target.value); if (v) { setFilters(v.filters); void list(company, v.filters); } }}><option value="">Choose a view</option>{views.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><form key={JSON.stringify(filters)} onSubmit={(e) => { e.preventDefault(); const f = Object.fromEntries([...new FormData(e.currentTarget).entries()].filter(([,v]) => v !== '')) as Filters; setFilters(f); void list(company, f); }}><label>Search<input name="q" defaultValue={filters.q} maxLength={200} /></label><label>Status<select name="status" defaultValue={filters.status}><option value="">All</option>{['open','in_progress','pending','resolved','closed','reopened','cancelled'].map((s) => <option key={s}>{s}</option>)}</select></label><label>Priority<select name="priority" defaultValue={filters.priority}><option value="">All</option>{['p1','p2','p3','p4'].map((p) => <option key={p}>{p}</option>)}</select></label>{staff && <><label>Assignee<select name="assigneeId" defaultValue={filters.assigneeId}><option value="">All</option><option value="unassigned">Unassigned</option>{options.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Group<select name="groupId" defaultValue={filters.groupId}><option value="">All</option>{options.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label></>}<button>Apply filters</button></form><form onSubmit={saveView}><label>Save current filters as<input name="name" required maxLength={100} /></label><button>Save view</button></form><ul className="ticketList">{rows.map((t) => <li key={t.id}>{staff && <label className="rowSelect"><input aria-label={`Select ${t.subject}`} type="checkbox" checked={selected.includes(t.id)} onChange={(e) => setSelected((s) => e.target.checked ? [...s,t.id] : s.filter((id) => id !== t.id))} /></label>}<div><Link href={`/tickets/${t.id}`}>{t.subject}</Link><small>{t.type} · {t.priority} · {t.status}</small></div></li>)}</ul><button disabled={page <= 1} onClick={() => void list(company, filters, page-1)}>Previous</button><span> Page {page} </span><button disabled={page*25 >= total} onClick={() => void list(company, filters, page+1)}>Next</button>{staff && <form onSubmit={bulk}><h3>Update {selected.length} selected tickets</h3><label>Status<select name="status"><option value="">Keep status</option>{['in_progress','pending','resolved','closed'].map((s) => <option key={s}>{s}</option>)}</select></label><label>Resolution (required for resolved/closed)<textarea name="resolution" value={resolution} onChange={(e) => {
-      setResolution(e.target.value);
-      writeDraft(getDraftStorage('sessionStorage'), bulkKey, { resolution: e.target.value });
-    }} /></label><label>Assignee<select name="assigneeId"><option value="">Keep assignee</option>{options.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><button disabled={!selected.length}>Apply bulk update</button></form>}</section></div></>}</main>;
+  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link><h1>Tickets</h1>{status === 'signedOut' ? <WorkspaceSignIn /> : status === 'accessLost' ? <WorkspaceAccessLost /> : <p role="status" id={company ? undefined : 'submit-request'}>{message || (!company ? 'Loading Tickets…' : '')}</p>}
+    {status === 'active' && company && <><section className="ticketPanel"><h2>Search help</h2><form onSubmit={searchHelp}><label>Search articles and visible tickets<input name="q" maxLength={200} required /></label><button>Search</button></form>{help.articles.map((a) => <details key={a.id}><summary>{a.title}</summary><p>{a.body}</p></details>)}{help.tickets.map((t) => <p key={t.id}><Link href={`/tickets/${t.id}`}>{t.subject}</Link></p>)}</section><div className="ticketLayout"><section className="ticketPanel" id="submit-request"><h2>Submit a request</h2><form onSubmit={submit}><label>Type<select name="type" value={draft.type ?? 'incident'} onChange={(e) => saveDraft('type', e.target.value)}><option value="incident">Incident</option><option value="service_request">Service request</option></select></label><label>Subject<input name="subject" required maxLength={200} value={draft.subject ?? ''} onChange={(e) => saveDraft('subject', e.target.value)} /></label><label>Details<textarea name="description" required maxLength={5000} rows={5} value={draft.description ?? ''} onChange={(e) => saveDraft('description', e.target.value)} /></label>{['impact','urgency'].map((name) => <label key={name}>{sentenceLabel(name)}<select name={name} value={draft[name] ?? '3'} onChange={(e) => saveDraft(name, e.target.value)}>{[1,2,3,4].map((n) => <option key={n} value={n}>{n} — {['critical / enterprise','high / department','normal / team','low / individual'][n-1]}</option>)}</select></label>)}<button disabled={!company}>Submit ticket</button></form></section><section className="ticketPanel"><h2>Work queue · {total} visible</h2><label>Saved view<select defaultValue="" onChange={(e) => { const v = views.find((v) => v.id === e.target.value); if (v) { setFilters(v.filters); void list(company, v.filters); } }}><option value="">Choose a view</option>{views.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}</select></label><form key={JSON.stringify(filters)} onSubmit={(e) => { e.preventDefault(); const f = Object.fromEntries([...new FormData(e.currentTarget).entries()].filter(([,v]) => v !== '')) as Filters; setFilters(f); void list(company, f); }}><label>Search<input name="q" defaultValue={filters.q} maxLength={200} /></label><label>Status<select name="status" defaultValue={filters.status}><option value="">All</option>{['open','in_progress','pending','resolved','closed','reopened','cancelled'].map((s) => <option key={s}>{s}</option>)}</select></label><label>Priority<select name="priority" defaultValue={filters.priority}><option value="">All</option>{['p1','p2','p3','p4'].map((p) => <option key={p}>{p}</option>)}</select></label>{staff && <><label>Assignee<select name="assigneeId" defaultValue={filters.assigneeId}><option value="">All</option><option value="unassigned">Unassigned</option>{options.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Group<select name="groupId" defaultValue={filters.groupId}><option value="">All</option>{options.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label></>}<button>Apply filters</button></form><form onSubmit={saveView}><label>Save current filters as<input name="name" required maxLength={100} /></label><button>Save view</button></form><ul className="ticketList">{rows.map((t) => <li key={t.id}>{staff && <label className="rowSelect"><input aria-label={`Select ${t.subject}`} type="checkbox" checked={selected.includes(t.id)} onChange={(e) => setSelected((s) => e.target.checked ? [...s,t.id] : s.filter((id) => id !== t.id))} /></label>}<div><Link href={`/tickets/${t.id}`}>{t.subject}</Link><small>{t.type} · {t.priority} · {t.status}</small></div></li>)}</ul><button disabled={page <= 1} onClick={() => void list(company, filters, page-1)}>Previous</button><span> Page {page} </span><button disabled={page*25 >= total} onClick={() => void list(company, filters, page+1)}>Next</button>{staff && <form onSubmit={bulk}><h3>Update {selected.length} selected tickets</h3><label>Status<select name="status"><option value="">Keep status</option>{['in_progress','pending','resolved','closed'].map((s) => <option key={s}>{s}</option>)}</select></label><label>Resolution (required for resolved/closed)<textarea name="resolution" value={resolution} onChange={(e) => editResolution(e.target.value)} /></label>
+      {recoveredResolution && <button type="button" onClick={() => editResolution(recoveredResolution)}>Use recovered resolution</button>}
+      <label>Assignee<select name="assigneeId"><option value="">Keep assignee</option>{options.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><button disabled={!selected.length}>Apply bulk update</button></form>}</section></div></>}</main>;
 }

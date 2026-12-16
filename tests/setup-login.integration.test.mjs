@@ -322,7 +322,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     }
   });
 
-  const { createTicket } = await import('../lib/tickets/service.ts');
+  const { createTicket, updateTicket } = await import('../lib/tickets/service.ts');
   const queued = await createTicket(company.id, identity.id, 'admin', {
     type: 'incident', subject: 'Fictional printer issue', description: 'The printer stopped responding.', impact: 3, urgency: 3,
   });
@@ -332,6 +332,13 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const resolution = bulkForm.getByRole('textbox', { name: /^Resolution/ });
 
   await t.test('denied bulk update hides the queue and preserves unsent drafts', async () => {
+    const followup = await createTicket(company.id, identity.id, 'admin', {
+      type: 'incident', subject: 'Fictional keyboard issue', description: 'The keyboard stopped responding.', impact: 3, urgency: 3,
+    });
+    const retainedResolution = 'Replaced the faulty keyboard.';
+    await updateTicket(company.id, identity.id, 'admin', followup.id, {
+      version: followup.version, status: 'resolved', resolution: retainedResolution,
+    });
     await page.goto(`${serverOrigin}/login`);
     await signIn();
     await openTickets();
@@ -357,9 +364,25 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await openTickets();
     await expect(subject).toHaveValue('Unsent request for a monitor');
     await expect(details).toHaveValue('The spare monitor needs a stand.');
-    await expect(resolution).toHaveValue('The replacement printer is ready.');
+    await expect(resolution).toHaveValue('');
     await expect(checkbox).not.toBeChecked();
     await expect(applyBulk).toBeDisabled();
+
+    const reuseResolution = bulkForm.getByRole('button', { name: 'Use recovered resolution' });
+    await expect(reuseResolution).toBeVisible();
+    await page.getByRole('checkbox', { name: `Select ${followup.subject}` }).press('Space');
+    await bulkStatus.selectOption('closed');
+    const [unrelated] = await Promise.all([apiResponse('POST', '/api/tickets/bulk'), applyBulk.press('Enter')]);
+    assert.equal(unrelated.status(), 200);
+    assert.deepEqual(unrelated.request().postDataJSON().changes, { status: 'closed' });
+    assert.equal((await unrelated.json()).results[0].ok, true);
+    const [updated] = await sql`select status, resolution from tickets where id=${followup.id}`;
+    assert.deepEqual(updated, { status: 'closed', resolution: retainedResolution });
+
+    await openTickets();
+    await expect(resolution).toHaveValue('');
+    await reuseResolution.press('Enter');
+    await expect(resolution).toHaveValue('The replacement printer is ready.');
   });
 
   await t.test('denied directory creation prompts for sign-in and restores the draft for the same user', async () => {
@@ -412,6 +435,35 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   await page.goto(`${serverOrigin}/login`);
   await signIn();
+
+  await t.test('losing one company membership hides its queue while the account stays signed in', async () => {
+    await openTickets();
+    const ticket = page.getByRole('link', { name: queued.subject, exact: true });
+    await expect(ticket).toBeVisible();
+    const [otherCompany] = await sql`insert into companies (name, slug)
+      values ('Fictional second company', ${`first-run-relay-secondary-${randomUUID()}`}) returning id`;
+    try {
+      await sql`insert into memberships (company_id, user_id, role) values (${otherCompany.id}, ${identity.id}, 'requester')`;
+      await sql`update memberships set active=false where company_id=${company.id} and user_id=${identity.id}`;
+
+      const [denied, session] = await Promise.all([
+        apiResponse('GET', '/api/tickets'),
+        page.waitForResponse((response) => response.url() === `${serverOrigin}/api/me` && response.request().method() === 'GET'),
+        page.getByRole('button', { name: 'Apply filters', exact: true }).press('Enter'),
+      ]);
+      assert.equal(denied.status(), 401);
+      assert.equal(session.status(), 200);
+      assert.equal((await session.json()).user.companyId, otherCompany.id);
+      await expect(page.getByRole('status').filter({ hasText: 'You no longer have access to this company workspace.' })).toBeVisible();
+      await expect(ticket).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Apply filters|Search|Submit ticket)$/ })).toHaveCount(0);
+      await expect(accountMenu).toBeVisible();
+      await expect(signInLink).toHaveCount(0);
+    } finally {
+      await sql`update memberships set active=true where company_id=${company.id} and user_id=${identity.id}`;
+      await sql`delete from companies where id=${otherCompany.id}`;
+    }
+  });
 
   await t.test('signed-in administration works when draft storage getters throw', async () => {
     await page.addInitScript(() => {

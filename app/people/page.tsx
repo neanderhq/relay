@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { FormEvent, useCallback, useEffect, useState } from 'react';
-import { WorkspaceSignIn, useWorkspaceRequest } from '../../components/workspace-session';
+import { WorkspaceAccessLost, WorkspaceSignIn, useWorkspaceRequest } from '../../components/workspace-session';
 import { clearDraft, draftStorageKey, getDraftStorage, readDraft, writeDraft } from '../../lib/drafts.ts';
 const inviteRoles = [
   ['requester', 'Employee · submit and track requests'],
@@ -14,7 +14,7 @@ const inviteRoles = [
 type Person = { id: string; name: string; email: string; role: string; active: boolean; groupId: string | null; managerId: string | null };
 type Batch = { id: string; appliedAt: string | null; rows: { row: number; values: string[]; errors: string[] }[] };
 export default function PeoplePage() {
-  const { request, signedOut } = useWorkspaceRequest();
+  const { request, status } = useWorkspaceRequest();
   const [directoryKey, setDirectoryKey] = useState('');
   const [directory, setDirectory] = useState<Record<string, string>>({});
   const [company, setCompany] = useState(''); const [people, setPeople] = useState<Person[]>([]); const [groups, setGroups] = useState<{ id: string; name: string; sensitive: boolean }[]>([]);
@@ -100,8 +100,8 @@ export default function PeoplePage() {
     const form = e.currentTarget;
     if (await post('/invitations', Object.fromEntries(new FormData(form)))) form.reset();
   }
-  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link><h1>People</h1>{signedOut ? <WorkspaceSignIn /> : <p role="status">{message || (!company ? 'Loading People…' : '')}</p>}
-    {!signedOut && company && <div className="ticketLayout"><section className="ticketPanel"><h2>Invite a colleague</h2><p>Colleagues receive a personal invitation link that expires in 48 hours.</p><form onSubmit={invite}><label>Email<input name="email" type="email" autoComplete="email" required /></label><label htmlFor="invitation-role">Role</label><select id="invitation-role" name="role">{inviteRoles.map(([value, title]) => <option key={value} value={value}>{title}</option>)}</select><button disabled={!company}>Queue invitation</button></form><h2>Employee CSV</h2><p>Headers: email,name,role,department,site,group. Preview records row errors before any employee is created.</p><textarea aria-label="Employee CSV" rows={8} value={csv} onChange={(e) => { setCsv(e.target.value); setBatch(null); }} /><button onClick={async () => { const d = await post('', { type: 'import', csv, idempotencyKey: crypto.randomUUID() }); if (d) setBatch(d.batch); }}>Preview import</button>{batch && <><ul>{batch.rows.map((r) => <li key={r.row}>Row {r.row}: {r.values[0]} — {r.errors.join('; ') || 'Ready'}</li>)}</ul><button disabled={!!batch.appliedAt || !batch.rows.length || batch.rows.some((r) => r.errors.length)} onClick={async () => { const d = await post('', { type: 'apply_import', batchId: batch.id }); if (d) setBatch(d.batch); }}>{batch.appliedAt ? 'Imported' : 'Apply import'}</button></>}<h2>New directory record</h2><form onSubmit={createDirectoryRecord}>
+  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link><h1>People</h1>{status === 'signedOut' ? <WorkspaceSignIn /> : status === 'accessLost' ? <WorkspaceAccessLost /> : <p role="status">{message || (!company ? 'Loading People…' : '')}</p>}
+    {status === 'active' && company && <div className="ticketLayout"><section className="ticketPanel"><h2>Invite a colleague</h2><p>Colleagues receive a personal invitation link that expires in 48 hours.</p><form onSubmit={invite}><label>Email<input name="email" type="email" autoComplete="email" required /></label><label htmlFor="invitation-role">Role</label><select id="invitation-role" name="role">{inviteRoles.map(([value, title]) => <option key={value} value={value}>{title}</option>)}</select><button disabled={!company}>Queue invitation</button></form><h2>Employee CSV</h2><p>Headers: email,name,role,department,site,group. Preview records row errors before any employee is created.</p><textarea aria-label="Employee CSV" rows={8} value={csv} onChange={(e) => { setCsv(e.target.value); setBatch(null); }} /><button onClick={async () => { const d = await post('', { type: 'import', csv, idempotencyKey: crypto.randomUUID() }); if (d) setBatch(d.batch); }}>Preview import</button>{batch && <><ul>{batch.rows.map((r) => <li key={r.row}>Row {r.row}: {r.values[0]} — {r.errors.join('; ') || 'Ready'}</li>)}</ul><button disabled={!!batch.appliedAt || !batch.rows.length || batch.rows.some((r) => r.errors.length)} onClick={async () => { const d = await post('', { type: 'apply_import', batchId: batch.id }); if (d) setBatch(d.batch); }}>{batch.appliedAt ? 'Imported' : 'Apply import'}</button></>}<h2>New directory record</h2><form onSubmit={createDirectoryRecord}>
       <label>Type<select name="type" value={directory.type ?? 'department'} onChange={(e) => saveDirectory({ ...directory, type: e.target.value })}><option>department</option><option>site</option><option>group</option></select></label>
       <label>Name<input name="name" required value={directory.name ?? ''} onChange={(e) => saveDirectory({ ...directory, name: e.target.value })} /></label>
       <label><input name="sensitive" type="checkbox" checked={directory.sensitive === 'on'} onChange={(e) => saveDirectory({ ...directory, sensitive: e.target.checked ? 'on' : '' })} />Sensitive group (group technicians and managers only)</label>
