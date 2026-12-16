@@ -83,6 +83,39 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   children.push(child);
   await waitReady(serverOrigin, () => child.exitCode !== null);
   browser = await chromium.launch({ headless: true });
+  const nativeContext = await browser.newContext({ javaScriptEnabled: false });
+  try {
+    const nativePage = await nativeContext.newPage();
+    for (const [path, action, button, rejectionStatus] of [
+      ['/login', '/api/auth/sign-in', 'Sign in', 415],
+      // Setup's no-referrer policy makes Chromium send a null Origin on a native POST.
+      ['/setup', '/api/setup', 'Send sign-in link', 403],
+    ]) {
+      const pageUrl = `${serverOrigin}${path}`;
+      const actionUrl = `${serverOrigin}${action}`;
+      await nativePage.goto(pageUrl);
+      assert.equal(await nativePage.locator('form').getAttribute('method'), 'post', `${path} native form method`);
+      await nativePage.getByLabel('Email address').fill('native-form@example.test');
+      if (path === '/login') {
+        await nativePage.getByLabel('Password', { exact: true }).fill('fictional native password');
+      }
+      const [response] = await Promise.all([
+        nativePage.waitForEvent('response', (result) => {
+          const request = result.request();
+          return request.isNavigationRequest() && request.frame() === nativePage.mainFrame();
+        }),
+        nativePage.getByRole('button', { name: button, exact: true }).click(),
+      ]);
+      assert.equal(response.request().method(), 'POST', `${path} native request method`);
+      assert.equal(response.url(), actionUrl, `${path} native request URL`);
+      assert.equal(response.status(), rejectionStatus, `${path} rejects native submission`);
+      await nativePage.waitForURL(actionUrl);
+      await nativePage.goBack();
+      assert.equal(nativePage.url(), pageUrl, `${path} previous history URL`);
+    }
+  } finally {
+    await nativeContext.close();
+  }
   const context = await browser.newContext({ viewport: { width: 375, height: 844 } });
   const page = await context.newPage();
   await page.goto(serverOrigin);
@@ -98,6 +131,8 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   assert.equal(await page.getByRole('link', { name: 'Set up Relay', exact: true }).count(), 1);
   await page.goto(`${serverOrigin}/setup?oobCode=${code}`);
   await page.getByLabel('Confirm password').waitFor();
+  assert.equal(await page.locator('form').getAttribute('method'), 'post', 'setup password form method');
+  assert.equal(await page.locator('form').getAttribute('action'), '/api/setup', 'setup password form action');
 
   const payload = { code, companyName:'First Run Relay', timezone:'Europe/Rome', adminName:'Relay Admin', email:publisherEmail, password:'secure first run password 12' };
   assert.equal((await submit({...payload,code:'expired'})).status,401);
