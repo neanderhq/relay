@@ -98,6 +98,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     }
     const now = new Date();
     let deactivateAccount = false;
+    let revokeAccountAccess = false;
     if (input.active === false || input.reassignOnly) {
       const replacementId = input.reassignTo ?? actorUserId;
       const [replacement] = await tx.select({ member: memberships }).from(memberships).innerJoin(users, eq(users.id, memberships.userId)).where(and(eq(memberships.companyId, companyId), eq(memberships.userId, replacementId), eq(memberships.active, true), eq(users.active, true)));
@@ -119,8 +120,14 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
         await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, targetUserId);
       }
       if (input.active === false) {
-        const [otherActiveMembership] = await tx.select({ userId: memberships.userId }).from(memberships).where(and(eq(memberships.userId, targetUserId), ne(memberships.companyId, companyId), eq(memberships.active, true))).limit(1);
-        deactivateAccount = !otherActiveMembership;
+        const otherMemberships = await tx.select({
+          active: memberships.active,
+          awaitingInvitation: memberships.awaitingInvitation,
+          invitationEnrollmentBlocked: memberships.invitationEnrollmentBlocked,
+        }).from(memberships).where(and(eq(memberships.userId, targetUserId), ne(memberships.companyId, companyId)));
+        revokeAccountAccess = !otherMemberships.some((member) => member.active);
+        // An eligible pending membership still needs the existing account to accept its invitation.
+        deactivateAccount = revokeAccountAccess && !otherMemberships.some((member) => member.awaitingInvitation && !member.invitationEnrollmentBlocked);
       }
     }
     const userChanges = { ...(input.name === undefined ? {} : { name: input.name.trim() }), ...(input.active === true ? { active: true } : {}), ...(input.active === false && deactivateAccount ? { active: false } : {}) };
@@ -134,7 +141,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
     if (input.cancelInvitation || input.active === false || (input.role !== undefined && input.role !== membership.role)) {
       await tx.update(invitations).set({ usedAt: now }).where(and(eq(invitations.companyId, companyId), eq(invitations.email, user.email), isNull(invitations.usedAt)));
     }
-    if (input.active === false && deactivateAccount) {
+    if (revokeAccountAccess) {
       await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, targetUserId), isNull(sessions.revokedAt)));
       await tx.update(recoveryTokens).set({ usedAt: now }).where(and(eq(recoveryTokens.userId, targetUserId), isNull(recoveryTokens.usedAt)));
     }

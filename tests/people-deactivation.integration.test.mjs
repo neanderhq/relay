@@ -119,7 +119,7 @@ test('CSV imports require a current invitation before sign-in or recovery', asyn
   assert.equal(rejected.status, 400);
   assert.deepEqual(await rejected.json(), { error: 'Invalid or expired invitation' });
   assert.equal(rejected.headers.get('set-cookie'), null);
-  assert.deepEqual(await ownerMembership(), [{
+  assert.deepEqual([...(await ownerMembership())], [{
     role: 'requester', active: false, awaiting_invitation: true, invitation_enrollment_blocked: true,
   }]);
   assert.deepEqual(await ownerCredentials(), credentialsAfterDeactivation);
@@ -148,6 +148,57 @@ test('CSV imports require a current invitation before sign-in or recovery', asyn
   assert.ok(recovery);
   assert.equal((await reset(new URL(unseal(recovery.payload).actionUrl).searchParams.get('token'))).status, 200);
   assert.equal((await signInRoute(request('/api/auth/sign-in', { email, password: newPassword }))).status, 200);
+});
+
+test('deactivating the last active membership preserves enrollment in another company', async (t) => {
+  const { sql, companyId, otherCompanyId, addUser } = await fixture(t);
+  const admin = await addUser('admin');
+  const otherAdmin = await addUser('admin', otherCompanyId);
+  const shared = await addUser('technician');
+  const password = 'Fictional existing employee password';
+  const passwordHash = await hashPassword(password);
+  await sql`update users set password_hash=${passwordHash} where id=${shared.id}`;
+  await sql`insert into memberships (company_id, user_id, role, active, awaiting_invitation)
+    values (${otherCompanyId}, ${shared.id}, 'admin', false, true)`;
+  await sendInvitation(otherCompanyId, otherAdmin.id, 'admin', shared.email, 'admin');
+  const [invitation] = await sql`select payload from delivery_jobs where company_id=${otherCompanyId} and kind='invitation'`;
+  const invitationToken = new URL(unseal(invitation.payload).actionUrl).searchParams.get('token');
+
+  const request = (path, body, method = 'POST', sessionToken) => new Request('http://localhost' + path, {
+    method,
+    headers: { 'content-type': 'application/json', ...(sessionToken ? { cookie: 'relay_session=' + sessionToken } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const oldSession = await createSession(shared.id);
+  assert.ok(await getSession(oldSession, companyId));
+  const recoveryRequest = await requestRecoveryRoute(request('/api/auth/recovery/request', { email: shared.email }));
+  assert.equal(recoveryRequest.status, 200);
+  const [recovery] = await sql`select payload from delivery_jobs where company_id=${companyId} and kind='password_reset'`;
+  assert.ok(recovery);
+  const recoveryToken = new URL(unseal(recovery.payload).actionUrl).searchParams.get('token');
+
+  const deactivated = await updatePersonRoute(request(`/api/people/${shared.id}?companyId=${companyId}`,
+    { active: false }, 'PATCH', await createSession(admin.id)), { params: Promise.resolve({ userId: shared.id }) });
+  assert.equal(deactivated.status, 200);
+
+  const accepted = await acceptInvitationRoute(request('/api/auth/invitations/accept', { token: invitationToken, password }));
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { companyId: otherCompanyId });
+  const newSession = accepted.headers.get('set-cookie')?.match(/^relay_session=([^;]+)/)?.[1];
+  assert.ok(newSession);
+  const enrolled = await getSession(newSession, otherCompanyId);
+  assert.equal(enrolled?.user.id, shared.id);
+  assert.equal(enrolled?.membership.role, 'admin');
+  assert.equal(await getSession(oldSession, otherCompanyId), null);
+  const denied = await listPeopleRoute(request(`/api/people?companyId=${companyId}`, null, 'GET', newSession));
+  assert.equal(denied.status, 403);
+
+  const reset = await resetPasswordRoute(request('/api/auth/recovery/reset', {
+    token: recoveryToken, password: 'Fictional replacement employee password',
+  }));
+  assert.equal(reset.status, 400);
+  const [account] = await sql`select password_hash from users where id=${shared.id}`;
+  assert.equal(account.password_hash, passwordHash);
 });
 
 test('company deactivation preserves another company membership and its session', async (t) => {
