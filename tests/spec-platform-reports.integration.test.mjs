@@ -6,7 +6,7 @@ import { createSession, getSession } from '../lib/auth/service.ts';
 import { hashPassword } from '../lib/auth/crypto.ts';
 import { updatePerson } from '../lib/people/service.ts';
 import { sendInvitation } from '../lib/people/workflows.ts';
-import { unseal } from '../lib/jobs/queue.ts';
+import { seal, unseal } from '../lib/jobs/queue.ts';
 import { runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, managedMailSettings } from './managed-mail-fixture.mjs';
 import { addMessage, createTicket, getTicket, updateTicket } from '../lib/tickets/service.ts';
@@ -140,7 +140,7 @@ test('platform, people, mail jobs, reports and recovery requirements run against
     assert.equal(replay.status, 400);
   });
 
-  await t.test('outbound mail is queued by staff only and uncertain submissions back off and cannot be replayed manually', async () => {
+  await t.test('outbound mail is queued by staff only and uncertain submissions back off and cannot be replayed manually', async (t) => {
     const recipient = await addUser('requester', companyId, 'Mail recipient');
     await sql`update users set email=${`recipient-${recipient.id}@example.invalid`} where id=${recipient.id}`;
     const denied = await call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, requesterSession, { method: 'POST', body: { userId: recipient.id, subject: 'Hi', body: 'Body', idempotencyKey: 'denied' } });
@@ -194,6 +194,23 @@ test('platform, people, mail jobs, reports and recovery requirements run against
       return Response.json({ status: 'accepted', provider_message_id: 'provider-1' });
     }, companyId));
     assert.deepEqual({ ...(await sql`select status, provider_id from delivery_jobs where id=${definite.id}`)[0] }, { status: 'accepted', provider_id: 'provider-1' });
+
+    const legacyInput = { userId: recipient.id, subject: 'Original staff message', body: 'Original body', idempotencyKey: 'held-staff-mail' };
+    const [legacy] = await sql`insert into delivery_jobs (company_id, kind, event_key, payload, status)
+      values (${companyId}, 'ticket_reply', ${legacyInput.idempotencyKey}, ${seal({
+        toAddress: `recipient-${recipient.id}@example.invalid`, subject: legacyInput.subject, body: legacyInput.body,
+      })}, 'held') returning id`;
+    t.after(() => sql`delete from delivery_jobs where id=${legacy.id}`);
+    const confirm = (session) => call(outboundRoute, `/api/mail/outbound?companyId=${companyId}`, session, {
+      method: 'POST', body: { ...legacyInput, reauthorizeLegacy: true },
+    });
+    assert.equal((await confirm(requesterSession)).status, 403);
+    const confirmed = await confirm(managerSession);
+    assert.equal(confirmed.status, 201, await confirmed.clone().text());
+    const { email } = await confirmed.json();
+    assert.equal(email.id, legacy.id);
+    assert.equal(email.status, 'pending');
+    assert.equal(unseal(email.payload).recipientUserId, recipient.id);
   });
 
   await t.test('the scheduler tick endpoint requires its bearer secret', async () => {
