@@ -19,14 +19,22 @@ export async function saveAttachmentBytes(attachmentId:string, content:Buffer) {
 export async function createBackupManifest(companyId:string|null, kind:'database'|'attachments'|'configuration', records:unknown[]) { const manifest={version:1,kind,companyId,recordCount:records.length,records}; const [row]=await getDb().insert(backupManifests).values({companyId,kind,manifest,checksum:checksum(manifest)}).returning(); return row; }
 export function verifyBackupManifest(manifest:Record<string,unknown>, expected:string) { return manifest.version===1 && typeof manifest.recordCount==='number' && verifyChecksum(manifest,expected); }
 
-// Service-recorded audit actors establish company history after membership ends.
+// Service-recorded company associations preserve restore references after membership ends.
 const backupUserScope = `id IN (
   SELECT user_id FROM memberships WHERE company_id=$1
   UNION ALL
   SELECT target_user_id FROM people_audit
-    WHERE company_id=$1 AND action IN ('person.created', 'person.updated', 'person.invitation_activated')
+    WHERE company_id=$1 AND action IN (
+      'person.created', 'person.updated', 'person.awaiting_invitation', 'person.invitation_activated'
+    )
   UNION ALL
   SELECT actor_user_id FROM people_audit WHERE company_id=$1
+  UNION ALL
+  SELECT owner_id FROM knowledge_articles WHERE company_id=$1
+  UNION ALL
+  SELECT reviewer_id FROM knowledge_articles WHERE company_id=$1
+  UNION ALL
+  SELECT actor_user_id FROM report_exports WHERE company_id=$1
   UNION ALL
   SELECT audit.actor_user_id FROM ticket_audit audit
     JOIN tickets ticket ON ticket.id=audit.ticket_id AND ticket.company_id=audit.company_id

@@ -8,11 +8,14 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
+import { createArticle, submitArticleReview } from '../lib/knowledge/service.ts';
+import { applyImport, previewImport } from '../lib/people/workflows.ts';
 import { createProblem, linkProblemTicket, updateProblem } from '../lib/problems/service.ts';
 import { backupCompany, restoreCompany } from '../lib/recovery/service.ts';
+import { exportTickets } from '../lib/reports/service.ts';
 import { addAttachment, addMessage, createTicket } from '../lib/tickets/service.ts';
 
-test('routing migration and backups retain company targets and preserve audited history from former staff', async () => {
+test('routing migration and backups retain company targets and preserve history after membership removal', async () => {
   const database = new URL(process.env.DATABASE_URL);
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(database.hostname));
   assert.equal(database.search, '');
@@ -56,14 +59,17 @@ test('routing migration and backups retain company targets and preserve audited 
     });
     await addMessage(source.id, replier.id, 'technician', ticket.id, 'Public reply', 'public');
     await addMessage(source.id, noteAuthor.id, 'technician', ticket.id, 'Private note', 'private');
-    const { rows: [uploader, problemCreator, problemEditor, problemLinker, backupAdmin] } = await pool.query(`INSERT INTO users (name, email, password_hash)
+    const { rows: [uploader, problemCreator, problemEditor, problemLinker, backupAdmin, articleOwner, articleReviewer, exporter] } = await pool.query(`INSERT INTO users (name, email, password_hash)
       VALUES ('Former uploader','uploader@example.test','unused'), ('Former problem creator','creator@example.test','unused'),
         ('Former problem editor','editor@example.test','unused'), ('Former problem linker','linker@example.test','unused'),
-        ('Former backup administrator','backup@example.test','unused')
+        ('Former backup administrator','backup@example.test','unused'), ('Former article owner','owner@example.test','unused'),
+        ('Former article reviewer','reviewer@example.test','unused'), ('Former report exporter','exporter@example.test','unused')
       RETURNING id, email`);
     await pool.query(`INSERT INTO memberships (user_id, company_id, role) VALUES
-      ($2,$1,'technician'), ($3,$1,'technician'), ($4,$1,'technician'), ($5,$1,'technician'), ($6,$1,'admin')`,
-      [source.id, uploader.id, problemCreator.id, problemEditor.id, problemLinker.id, backupAdmin.id]);
+      ($2,$1,'technician'), ($3,$1,'technician'), ($4,$1,'technician'), ($5,$1,'technician'), ($6,$1,'admin'),
+      ($7,$1,'technician'), ($8,$1,'technician'), ($9,$1,'it_manager')`,
+      [source.id, uploader.id, problemCreator.id, problemEditor.id, problemLinker.id, backupAdmin.id,
+        articleOwner.id, articleReviewer.id, exporter.id]);
     const content = Buffer.from('Fictional attachment content');
     const attachment = await addAttachment(source.id, uploader.id, 'technician', ticket.id, {
       filename: 'fixture.txt', contentType: 'text/plain', bytes: content, visibility: 'public',
@@ -73,10 +79,23 @@ test('routing migration and backups retain company targets and preserve audited 
     });
     await updateProblem(source.id, problemEditor.id, 'technician', problem.id, { version: problem.version, status: 'open' });
     await linkProblemTicket(source.id, problemLinker.id, 'technician', problem.id, ticket.id);
+    const [article] = await createArticle(source.id, articleOwner.id, 'technician', {
+      title: 'Knowledge recovery fixture', body: 'Fictional article content', visibility: 'it_only',
+    });
+    await submitArticleReview(source.id, articleOwner.id, 'technician', article.id, articleReviewer.id);
+    await exportTickets(source.id, exporter.id, 'it_manager');
+    const importedEmail = 'imported@example.test';
+    const batch = await previewImport(source.id, manager.id, 'admin',
+      `email,name,role,department,site,group\n${importedEmail},Imported employee,requester,,,`, 'recovery-fixture');
+    await applyImport(source.id, manager.id, 'admin', batch.id);
+    const { rows: [importedEmployee] } = await pool.query('SELECT id, email FROM users WHERE email=$1', [importedEmail]);
     const earlierBackup = await backupCompany(source.id, backupAdmin.id, 'admin');
-    const formerUsers = [replier, noteAuthor, uploader, problemCreator, problemEditor, problemLinker, backupAdmin];
-    await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id=ANY($2::uuid[])',
-      [source.id, formerUsers.map(({ id }) => id)]);
+    const formerUsers = [replier, noteAuthor, uploader, problemCreator, problemEditor, problemLinker, backupAdmin,
+      articleOwner, articleReviewer, exporter, importedEmployee];
+    const formerUserIds = formerUsers.map(({ id }) => id);
+    const removed = await pool.query('DELETE FROM memberships WHERE company_id=$1 AND user_id=ANY($2::uuid[])',
+      [source.id, formerUserIds]);
+    assert.equal(removed.rowCount, formerUsers.length);
 
     await pool.query(`INSERT INTO routing_rules (company_id, name, target_assignee_id, target_group_id) VALUES
       ($1,'Foreign targets',$2,$3), ($1,'Inactive membership',$4,$7), ($1,'Inactive account',$5,NULL),
@@ -154,6 +173,22 @@ test('routing migration and backups retain company targets and preserve audited 
       WHERE company_id=$1 AND action='recovery.backup_created' AND details->>'checksum'=$2`,
       [restored.company, earlierBackup.checksum]);
     assert.deepEqual(restoredBackupAudit, [{ actor_user_id: backupAdmin.id }]);
+    const { rows: restoredArticles } = await pool.query(
+      'SELECT owner_id, reviewer_id FROM knowledge_articles WHERE company_id=$1 AND title=$2',
+      [restored.company, article.title]);
+    assert.deepEqual(restoredArticles, [{ owner_id: articleOwner.id, reviewer_id: articleReviewer.id }]);
+    const { rows: restoredExports } = await pool.query(
+      "SELECT actor_user_id FROM report_exports WHERE company_id=$1 AND report_type='tickets'", [restored.company]);
+    assert.deepEqual(restoredExports, [{ actor_user_id: exporter.id }]);
+    const { rows: restoredImportAudit } = await pool.query(`
+      SELECT audit.target_user_id FROM people_audit audit
+      JOIN employee_imports batch ON batch.company_id=audit.company_id AND batch.id::text=audit.details->>'batchId'
+      WHERE audit.company_id=$1 AND audit.action='person.awaiting_invitation' AND batch.idempotency_key=$2`,
+      [restored.company, batch.idempotencyKey]);
+    assert.deepEqual(restoredImportAudit, [{ target_user_id: importedEmployee.id }]);
+    const { rows: restoredFormerMemberships } = await pool.query(
+      'SELECT user_id FROM memberships WHERE company_id=$1 AND user_id=ANY($2::uuid[])', [restored.company, formerUserIds]);
+    assert.deepEqual(restoredFormerMemberships, []);
     assert.equal(restored.counts.routing_rules, rules.length);
     await pool.query('DELETE FROM memberships WHERE user_id=$1 AND company_id=$2', [manager.id, source.id]);
     await pool.query('DELETE FROM groups WHERE id=$1', [queue.id]);
