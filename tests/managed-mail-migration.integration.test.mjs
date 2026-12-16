@@ -7,10 +7,9 @@ import { test } from 'node:test';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
-import { getDb, getSql } from '../db/client.ts';
-import { queueMail } from '../lib/jobs/queue.ts';
+import { getSql } from '../db/client.ts';
 import { retryJob, runJobs } from '../lib/jobs/worker.ts';
-import { ingestInbound } from '../lib/mail/service.ts';
+import { ingestInbound, queueStaffEmail } from '../lib/mail/service.ts';
 import { createTicket } from '../lib/tickets/service.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 
@@ -95,9 +94,9 @@ test('migrating restored delivery history preserves provider references and fres
         values ($1,$2,'ticket_reply','history-accepted','fixture-payload','accepted','fixture-provider-ref',$3,null,true,now() - interval '2 days',null),
                ($1,$2,'ticket_reply','history-retry','fixture-payload','retry',null,$3,$4,false,now() - interval '2 days','Fixture worker error')`,
         [company.id, ticket.id, 'fixture-frozen-request', randomUUID()]);
-      const [fresh] = await getDb().transaction(tx => queueMail(tx, company.id, 'ticket_reply', 'fresh-mail', {
-        toAddress: 'recipient@example.invalid', subject: 'New delivery', body: 'Fictional message',
-      }));
+      const fresh = await queueStaffEmail(company.id, user.id, 'admin', {
+        userId: user.id, idempotencyKey: 'fresh-mail', subject: 'New delivery', body: 'Fictional message',
+      });
 
       await migrate(drizzle(pool), { migrationsFolder: './drizzle' });
 

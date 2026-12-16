@@ -110,7 +110,20 @@ export async function ingestInboundInTransaction(tx: DatabaseExecutor, companyId
   const [message] = await tx.update(mailboxMessages).set({ ticketId }).where(eq(mailboxMessages.id, mail.id)).returning();
   return { message, ticketId, ticketMessageId };
 }
-async function queueOutbound(tx: DatabaseExecutor, companyId:string,input:{toAddress:string;subject:string;body:string;ticketId?:string|null;idempotencyKey:string}) { if (!input.toAddress.includes('@') || !input.idempotencyKey) throw new Error('Valid recipient and idempotency key are required'); const [existing] = await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey))); if (existing) return { ...existing, ...input }; const [queued] = await queueMail(tx, companyId, 'ticket_reply', input.idempotencyKey, { toAddress: input.toAddress, subject: input.subject, body: input.body, preview: 'A message from your Relay service desk.', ticketId: input.ticketId ?? null }); const job = queued ? (await tx.select().from(deliveryJobs).where(eq(deliveryJobs.id, queued.id)))[0] : (await tx.select().from(deliveryJobs).where(and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey))))[0]; return { ...job, ...input }; }
+async function queueOutbound(tx: DatabaseExecutor, companyId: string, recipientUserId: string, input: {
+  toAddress: string; subject: string; body: string; ticketId?: string | null; idempotencyKey: string;
+}) {
+  if (!input.toAddress.includes('@') || !input.idempotencyKey) throw new Error('Valid recipient and idempotency key are required');
+  const jobKey = and(eq(deliveryJobs.companyId, companyId), eq(deliveryJobs.eventKey, input.idempotencyKey));
+  const [existing] = await tx.select().from(deliveryJobs).where(jobKey);
+  if (existing) return { ...existing, ...input };
+  const [queued] = await queueMail(tx, companyId, 'ticket_reply', input.idempotencyKey, {
+    toAddress: input.toAddress, recipientUserId, subject: input.subject, body: input.body,
+    preview: 'A message from your Relay service desk.', ticketId: input.ticketId ?? null,
+  });
+  const [job] = await tx.select().from(deliveryJobs).where(queued ? eq(deliveryJobs.id, queued.id) : jobKey);
+  return { ...job, ...input };
+}
 // Staff-only: the recipient always comes from Relay's own records, never from the client.
 export async function queueStaffEmail(companyId:string,actorUserId:string,actorRole:Role,input:{ticketId?:string|null;userId?:string|null;subject:string;body:string;idempotencyKey:string}) {
   if (!staffRoles.includes(actorRole)) throw new ForbiddenError('Only IT staff may send email'); if (!input.subject.trim() || !input.body.trim()) throw new Error('Subject and body are required'); if (!input.ticketId && !input.userId) throw new Error('A ticket or recipient is required');
@@ -118,8 +131,11 @@ export async function queueStaffEmail(companyId:string,actorUserId:string,actorR
     const ticket = input.ticketId ? (await tx.select().from(tickets).where(and(eq(tickets.id, input.ticketId), eq(tickets.companyId, companyId))))[0] : null; if (input.ticketId && !ticket) throw new NotFoundError('Ticket not found');
     if (ticket) await visibleTicket(tx, companyId, actorUserId, actorRole, ticket.id);
     const recipientId = input.userId ?? ticket!.requesterId;
-    const recipient = (await tx.select({ email: users.email }).from(users).innerJoin(memberships, eq(memberships.userId, users.id)).where(and(eq(users.id, recipientId), eq(memberships.companyId, companyId), eq(users.active, true), eq(memberships.active, true))))[0]; if (!recipient) throw new Error('Recipient is not an active company member');
-    const email = await queueOutbound(tx, companyId, { toAddress: recipient.email, subject: input.subject.trim(), body: input.body.trim(), ticketId: ticket?.id ?? null, idempotencyKey: input.idempotencyKey });
+    const [recipient] = await tx.select({ id: users.id, email: users.email }).from(users)
+      .innerJoin(memberships, eq(memberships.userId, users.id))
+      .where(and(eq(users.id, recipientId), eq(memberships.companyId, companyId), eq(users.active, true), eq(memberships.active, true)));
+    if (!recipient) throw new Error('Recipient is not an active company member');
+    const email = await queueOutbound(tx, companyId, recipient.id, { toAddress: recipient.email, subject: input.subject.trim(), body: input.body.trim(), ticketId: ticket?.id ?? null, idempotencyKey: input.idempotencyKey });
     if (ticket) await tx.insert(ticketAudit).values({ companyId, ticketId: ticket.id, actorUserId, action: 'ticket.email_queued', details: { outboundEmailId: email.id } });
     return email;
   });

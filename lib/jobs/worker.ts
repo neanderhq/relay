@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
-import { deliveryAttempts, deliveryJobs, recoveryTokens } from '../../db/schema.ts';
+import { deliveryAttempts, deliveryJobs, memberships, recoveryTokens, users } from '../../db/schema.ts';
 import { MailApiError, managedMailConfigured, readSendReceipt, ticketReplyAddress, type MailTransport } from '../mail/managed.ts';
 import { escapeEmailHtml as escapeHtml, RELAY_EMAIL_V2, renderFormattedEmail } from './email.ts';
 import { deliveryJobDoneAt, publicRecoveryJobPrefix, recoveryTokenHours, seal, unseal } from './queue.ts';
@@ -9,10 +9,10 @@ import { deliveryJobDoneAt, publicRecoveryJobPrefix, recoveryTokenHours, seal, u
 export type MailPayload = {
   toAddress?: string; email?: string; subject: string; body?: string; text?: string;
   messageId?: string; ticketId?: string; replyTo?: string; actionUrl?: string; actionLabel?: string;
-  preview?: string; emailFormat?: number;
+  preview?: string; emailFormat?: number; recipientUserId?: string;
 };
 type Job = {
-  id: string; kind: string; payload: string; attempts: number;
+  id: string; company_id: string; kind: string; payload: string; attempts: number;
   managed_request: string | null; managed_receipt_seen: boolean; ticket_id: string | null;
   event_key: string; created_at_ms: number;
 };
@@ -24,6 +24,10 @@ const after = (milliseconds: number) => new Date(Date.now() + milliseconds);
 const recoveryReceiptWindowMs = (recoveryTokenHours * 60 + 30) * 60_000;
 const recoveryIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 class RecoverySubmissionExpired extends Error {}
+class StaffMailRecipientInactive extends Error {}
+const staffMailHeld: JobResult = {
+  status: 'held', detail: 'Staff mail recipient membership could not be verified', noAttempt: true,
+};
 
 export function renderEmail(subject: string, text: string, actionUrl?: string, actionLabel?: string) {
   const safe = escapeHtml(text).replaceAll('\n', '<br>');
@@ -66,8 +70,36 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
     return { status: 'not_configured', detail: 'Asset reminder event has no notification recipient', noAttempt: true };
   }
   let request: string | undefined;
+  let send = transport;
   const receiptOnly = lookupOnly || job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5);
   if (!receiptOnly) {
+    let payload: MailPayload | undefined;
+    if (!job.managed_request || job.kind === 'ticket_reply') {
+      try {
+        const stored = unseal(job.payload);
+        if (!stored || typeof stored !== 'object') throw new Error('Invalid mail payload');
+        payload = stored as MailPayload;
+      } catch {
+        if (job.managed_request) return reconcile(job, claim, transport, true);
+        return { status: 'failed', detail: 'Unable to decrypt or validate mail payload', noAttempt: true };
+      }
+    }
+    // Staff-composed mail uses toAddress, including jobs queued before recipient IDs were stored.
+    if (job.kind === 'ticket_reply' && payload?.toAddress !== undefined) {
+      const { recipientUserId, toAddress } = payload;
+      if (typeof recipientUserId !== 'string' || typeof toAddress !== 'string') {
+        return job.managed_request ? reconcile(job, claim, transport, true) : staffMailHeld;
+      }
+      send = async (url, init) => {
+        // Check after signing, immediately before handing the request to the transport.
+        const [recipient] = await getDb().select({ id: users.id }).from(users)
+          .innerJoin(memberships, eq(memberships.userId, users.id))
+          .where(and(eq(users.id, recipientUserId), eq(users.email, toAddress), eq(users.active, true),
+            eq(memberships.companyId, job.company_id), eq(memberships.active, true)));
+        if (!recipient) throw new StaffMailRecipientInactive();
+        return transport(url, init);
+      };
+    }
     if (job.managed_request) {
       try {
         const stored = unseal(job.managed_request);
@@ -78,7 +110,7 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
       }
     } else {
       let formatted: ReturnType<typeof prepareMail>;
-      try { formatted = prepareMail(unseal(job.payload) as MailPayload, job.ticket_id); }
+      try { formatted = prepareMail(payload!, job.ticket_id); }
       catch { return { status: 'failed', detail: 'Unable to decrypt or validate mail payload', noAttempt: true }; }
       if (!('request' in formatted)) return { status: formatted.status, detail: formatted.detail, noAttempt: true };
       if (!managedMailConfigured()) {
@@ -92,7 +124,7 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
   }
 
   try {
-    const receipt = await readSendReceipt(job.id, request, transport);
+    const receipt = await readSendReceipt(job.id, request, send);
     switch (receipt.status) {
       case 'queued':
         return { status: 'queued', detail: 'Neander saved the send job', receiptSeen: true, nextAt: after(60_000) };
@@ -107,6 +139,9 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
           receiptSeen: true, nextAt: receipt.retry_at ? after(60_000) : after(15 * 60_000) };
     }
   } catch (error) {
+    if (error instanceof StaffMailRecipientInactive) {
+      return job.managed_request ? reconcile(job, claim, transport, true) : staffMailHeld;
+    }
     if (error instanceof RecoverySubmissionExpired) {
       return { status: 'uncertain', detail: 'Reset link is no longer usable; checking for an existing receipt',
         nextAt: after(60_000), noAttempt: true };
@@ -172,7 +207,7 @@ export async function runJobs(transport: MailTransport = fetch, companyId?: stri
         AND (status='pending' OR (managed_request IS NOT NULL AND status IN ('retry','queued','uncertain'))
              OR (status='processing' AND managed_claim IS NOT NULL))
         ORDER BY next_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
-      RETURNING id, kind, payload, attempts, managed_request, managed_receipt_seen, ticket_id, event_key,
+      RETURNING id, company_id, kind, payload, attempts, managed_request, managed_receipt_seen, ticket_id, event_key,
         floor(extract(epoch FROM created_at) * 1000)::double precision AS created_at_ms`);
     const [job] = claimed.rows as unknown as Job[];
     if (!job) break;
