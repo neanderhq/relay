@@ -11,11 +11,17 @@ import { listJobs, retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
 import { addAttachment, createTicket } from '../lib/tickets/service.ts';
 import { createAsset, transferAsset } from '../lib/assets/service.ts';
-import { createSession, resetPassword } from '../lib/auth/service.ts';
+import { createSession, getSession, resetPassword } from '../lib/auth/service.ts';
+import { createCatalogRequest, decideCatalogApproval, ensureDefaultCatalogForms, setCatalogOwner } from '../lib/catalog/service.ts';
 import { tokenDigest } from '../lib/auth/crypto.ts';
 import { backupCompany, restoreCompany, saveAttachmentBytes, signBackupManifest } from '../lib/recovery/service.ts';
 import { createProblem } from '../lib/problems/service.ts';
 import { POST as restoreRoute } from '../app/api/recovery/restore/route.ts';
+import { POST as createCatalogRoute } from '../app/api/catalog/route.ts';
+import { GET as catalogDetailRoute, PATCH as editCatalogRoute } from '../app/api/catalog/[requestId]/route.ts';
+import { POST as catalogApprovalRoute } from '../app/api/catalog/[requestId]/approvals/route.ts';
+import { PATCH as updatePersonRoute } from '../app/api/people/[userId]/route.ts';
+import { GET as ticketDetailRoute } from '../app/api/tickets/[ticketId]/route.ts';
 import { POST as breakGlassRoute } from '../app/api/auth/recovery/break-glass/route.ts';
 import { POST as requestRecoveryRoute } from '../app/api/auth/recovery/request/route.ts';
 import { POST as resetRoute } from '../app/api/auth/recovery/reset/route.ts';
@@ -163,6 +169,146 @@ test('items 7–9 emergency change, independent knowledge review, durable mail, 
   const [bytes]=await sql`select content from attachment_blobs where attachment_id=${restored.attachmentChecksums[0].attachmentId}`;
   assert.equal(Buffer.from(bytes.content,'base64').toString(),'bytes-ok');
   await sql`delete from companies where id=${restored.company}`;
+});
+
+function companyRequest(path, companyId, token, method = 'GET', body) {
+  return new Request(`http://localhost/api/${path}?companyId=${companyId}`, {
+    method,
+    headers: { cookie: `relay_session=${encodeURIComponent(token)}`, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+test('signed restore requires current membership grants and preserves recovery access', async (t) => {
+  const { sql, companyId, otherCompanyId, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const previousAdmin = await addUser('admin');
+  const removed = await addUser('technician');
+  const lostGroup = await addUser('technician');
+  const keptGroup = await addUser('technician');
+  await sql`insert into memberships (company_id, user_id, role) values (${otherCompanyId}, ${removed.id}, 'technician')`;
+  const [group] = await sql`insert into groups (company_id, name, sensitive) values (${companyId}, 'Restricted', true) returning id`;
+  await sql`update memberships set group_id=${group.id} where company_id=${companyId} and user_id in (${lostGroup.id}, ${keptGroup.id})`;
+  await sql`update companies set owner_email=${previousAdmin.email} where id=${companyId}`;
+  await createTicket(companyId, previousAdmin.id, 'admin', {
+    type: 'incident', subject: 'Restricted restore fixture', description: 'Fictional record',
+    impact: 2, urgency: 2, assigneeId: lostGroup.id, groupId: group.id,
+  });
+  const backup = await backupCompany(companyId, previousAdmin.id, 'admin');
+  const admin = await addUser('admin');
+  await sql`update memberships set role='requester' where company_id=${companyId} and user_id=${previousAdmin.id}`;
+  await sql`delete from memberships where company_id=${companyId} and user_id=${removed.id}`;
+  await sql`update memberships set group_id=null where company_id=${companyId} and user_id=${lostGroup.id}`;
+
+  const adminSession = await createSession(admin.id);
+  const restore = await restoreRoute(companyRequest('recovery/restore', companyId, adminSession, 'POST', backup));
+  assert.equal(restore.status, 201);
+  const { company: restored } = await restore.json();
+  trackCompany(restored);
+  assert.equal((await getSession(adminSession, restored))?.membership.role, 'admin');
+  const [company] = await sql`select owner_email from companies where id=${restored}`;
+  assert.equal(company.owner_email, null);
+
+  const demotedSession = await createSession(previousAdmin.id);
+  const removedSession = await createSession(removed.id);
+  const lostGroupSession = await createSession(lostGroup.id);
+  const keptGroupSession = await createSession(keptGroup.id);
+  const [ticket] = await sql`select id, assignee_id from tickets where company_id=${restored} and subject='Restricted restore fixture'`;
+  const readTicket = (token) => ticketDetailRoute(companyRequest(`tickets/${ticket.id}`, restored, token), {
+    params: Promise.resolve({ ticketId: ticket.id }),
+  });
+  const grant = (token) => updatePersonRoute(
+    companyRequest(`people/${previousAdmin.id}`, restored, token, 'PATCH', { active: true, role: 'requester' }),
+    { params: Promise.resolve({ userId: previousAdmin.id }) },
+  );
+  assert.equal(await getSession(demotedSession, restored), null);
+  assert.equal((await grant(demotedSession)).status, 403);
+  assert.ok(await getSession(removedSession, otherCompanyId));
+  assert.equal((await readTicket(removedSession)).status, 401);
+  assert.equal((await getSession(lostGroupSession, restored))?.membership.role, 'technician');
+  assert.equal((await readTicket(lostGroupSession)).status, 404);
+  assert.equal((await readTicket(keptGroupSession)).status, 200);
+  assert.equal(ticket.assignee_id, null);
+  const [history] = await sql`select details from people_audit where company_id=${restored} and action='recovery.restored'`;
+  assert.ok(history.details.snapshotMemberships.some((row) => row.user_id === previousAdmin.id && row.role === 'admin'));
+  assert.equal((await grant(adminSession)).status, 200);
+  assert.equal((await getSession(demotedSession, restored))?.membership.role, 'requester');
+});
+
+test('signed restore keeps current catalog assignments and requires explicit repair of stale approvals', async (t) => {
+  const { sql, companyId, requesterId, addUser, trackCompany } = await fixture(t);
+  process.env.RELAY_BACKUP_SIGNING_KEY = 'isolated-backup-signing-key-for-integration-tests';
+  const admin = await addUser('admin');
+  const repairer = await addUser('it_manager');
+  const manager = await addUser('requester');
+  const replacement = await addUser('approver');
+  const formerOwner = await addUser('approver');
+  await sql`update memberships set manager_id=${manager.id} where company_id=${companyId} and user_id=${requesterId}`;
+  const forms = await ensureDefaultCatalogForms(companyId);
+  await setCatalogOwner(companyId, 'admin', forms.find((form) => form.itemType === 'laptop').id, admin.id);
+  await setCatalogOwner(companyId, 'admin', forms.find((form) => form.itemType === 'software').id, formerOwner.id);
+  const laptopData = { model: 'Fixture laptop', startDate: '2027-01-01', reason: 'Fictional recovery request' };
+  const softwareData = { software: 'Fixture editor', licenseType: 'Team', reason: 'Fictional approval request' };
+  const approved = await createCatalogRequest(companyId, requesterId, 'requester', 'laptop', laptopData);
+  await decideCatalogApproval(companyId, manager.id, 'requester', approved.id, 'manager', 'approved', 1);
+  await decideCatalogApproval(companyId, admin.id, 'admin', approved.id, 'service_owner', 'approved', 2);
+  await createCatalogRequest(companyId, requesterId, 'requester', 'software', softwareData);
+  const backup = await backupCompany(companyId, admin.id, 'admin');
+  await sql`update catalog_forms set service_owner_id=${replacement.id} where company_id=${companyId} and item_type='software'`;
+  await sql`update catalog_approvals set approver_id=${replacement.id} where company_id=${companyId} and approver_id=${formerOwner.id}`;
+  const { company: restored } = await restoreCompany(backup, companyId, admin.id, 'admin');
+  trackCompany(restored);
+
+  const adminSession = await createSession(admin.id);
+  const managerSession = await createSession(manager.id);
+  const repairerSession = await createSession(repairer.id);
+  const requesterSession = await createSession(requesterId);
+  const formerOwnerSession = await createSession(formerOwner.id);
+  const [laptop] = await sql`select id, revision from catalog_requests where company_id=${restored} and item_type='laptop'`;
+  const [software] = await sql`select id, revision from catalog_requests where company_id=${restored} and item_type='software'`;
+  const params = (requestId) => ({ params: Promise.resolve({ requestId }) });
+  const detail = (token, id) => catalogDetailRoute(companyRequest(`catalog/${id}`, restored, token), params(id));
+  const approval = (token, id, body) => catalogApprovalRoute(companyRequest(`catalog/${id}/approvals`, restored, token, 'POST', body), params(id));
+  const decide = (token, id, stage, revision) => approval(token, id, { stage, decision: 'approved', revision });
+  assert.equal((await detail(managerSession, laptop.id)).status, 200);
+  assert.equal((await detail(formerOwnerSession, software.id)).status, 404);
+  const edit = await editCatalogRoute(companyRequest(`catalog/${laptop.id}`, restored, requesterSession, 'PATCH', {
+    formData: { ...laptopData, reason: 'Updated fictional request' }, revision: laptop.revision,
+  }), params(laptop.id));
+  assert.equal(edit.status, 200);
+  assert.equal((await decide(managerSession, laptop.id, 'manager', laptop.revision + 1)).status, 200);
+  assert.equal((await decide(adminSession, laptop.id, 'service_owner', laptop.revision + 2)).status, 200);
+
+  assert.equal((await decide(managerSession, software.id, 'manager', software.revision)).status, 200);
+  assert.equal((await decide(adminSession, software.id, 'service_owner', software.revision + 1)).status, 403);
+  const denied = await (await detail(adminSession, software.id)).json();
+  assert.equal(denied.request.revision, software.revision + 1);
+  const ownerStage = denied.approvals.find((step) => step.stage === 'service_owner');
+  assert.equal(ownerStage.approverId, null);
+  assert.equal(ownerStage.decision, 'pending');
+  const repair = await approval(repairerSession, software.id, { action: 'repair_inactive' });
+  assert.equal(repair.status, 200);
+  assert.deepEqual(await repair.json(), { changed: 1 });
+  const repaired = await (await detail(adminSession, software.id)).json();
+  const repairedOwner = repaired.approvals.find((step) => step.stage === 'service_owner');
+  assert.ok(repairedOwner.approverId);
+  assert.notEqual(repairedOwner.approverId, repairer.id);
+  const selfDecision = await decide(repairerSession, software.id, 'service_owner', repaired.request.revision);
+  assert.equal(selfDecision.status, 400);
+  assert.match((await selfDecision.json()).error, /not assigned/);
+  assert.equal((await (await detail(adminSession, software.id)).json()).request.revision, repaired.request.revision);
+  const repairedOwnerSession = await createSession(repairedOwner.approverId);
+  assert.equal((await decide(repairedOwnerSession, software.id, 'service_owner', repaired.request.revision)).status, 200);
+
+  const created = await createCatalogRoute(companyRequest('catalog', restored, requesterSession, 'POST', {
+    itemType: 'laptop', formData: laptopData,
+  }));
+  assert.equal(created.status, 201);
+  const { request } = await created.json();
+  const fresh = await (await detail(adminSession, request.id)).json();
+  assert.equal(fresh.approvals.find((step) => step.stage === 'service_owner').approverId, admin.id);
+  const [softwareForm] = await sql`select service_owner_id from catalog_forms where company_id=${restored} and item_type='software'`;
+  assert.equal(softwareForm.service_owner_id, null);
 });
 
 test('break-glass recovery rejects superseded and unbound grants', async (t) => {

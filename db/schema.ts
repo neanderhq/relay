@@ -105,7 +105,7 @@ export const catalogRequests = pgTable('catalog_requests', {
 
 export const catalogApprovals = pgTable('catalog_approvals', {
   id: id(), requestId: uuid('request_id').notNull().references(() => catalogRequests.id, { onDelete: 'cascade' }),
-  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), stage: approvalStage('stage').notNull(), approverId: uuid('approver_id').notNull().references(() => users.id),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), stage: approvalStage('stage').notNull(), approverId: uuid('approver_id').references(() => users.id),
   decision: approvalDecision('decision').default('pending').notNull(), decisionBy: uuid('decision_by').references(() => users.id), decisionAt: timestamp('decision_at', { withTimezone: true }), comment: text('comment'), idempotencyKey: text('idempotency_key'),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex('catalog_approvals_request_stage_idx').on(t.requestId, t.stage), uniqueIndex('catalog_approvals_request_idempotency_idx').on(t.requestId, t.idempotencyKey)]);
