@@ -46,8 +46,8 @@ importers:
         specifier: 14.5.1
         version: 14.5.1(supports-color@7.2.0)
       google-auth-library:
-        specifier: 11.3.4
-        version: 11.3.4(supports-color@7.2.0)
+        specifier: 11.4.0
+        version: 11.4.0(supports-color@7.2.0)
       next:
         specifier: 16.4.6
         version: 16.4.6(@babel/core@7.29.13(supports-color@7.2.0))(@opentelemetry/api@1.9.1)(@playwright/test@1.65.2)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -3323,12 +3323,16 @@ packages:
     resolution: {integrity: sha512-zqPbbtW5bAOZ8BRjS7bxj5VG7PBY5PwKRxpku9NplLqAPmYMoXExL1KOdaK5fHvwRETu3bPplLEsFGDdUUlrpw==}
     engines: {node: '>=22'}
 
+  gaxios@8.4.0:
+    resolution: {integrity: sha512-O9Ayh2q7xUkvanXvKfR8E1b1wb9wWTLygHCbzcowF8qtZhrB41GJ2CVr8gM95TJ2QAhjvZc3q6SfBisA8GKQdQ==}
+    engines: {node: '>=22'}
+
   gcp-metadata@6.1.1:
     resolution: {integrity: sha512-a4tiq7E0/5fTjxPAaH4jpjkSv/uCaU2p5KC6HVGrvl0cDjA8iBZv4vv1gyzlmK0ZUKqwpOyQMKzZQe3lTit77A==}
     engines: {node: '>=14'}
 
-  gcp-metadata@9.2.3:
-    resolution: {integrity: sha512-d2OI/dJJ3IIaeOz3c9jvr5j5G5beI5fQzbgilNiWhDKGwvJN9o10Qub70NkbF6PNJSUoNKZ77JKYGz0Fs4+9Lg==}
+  gcp-metadata@9.3.0:
+    resolution: {integrity: sha512-yhdCX17vSQOSwHPsKgTeY/4D/FnD1xgA2tUJ+tvyIlmQUd09xd/2Mt9uot2/QTWc8qlahH0Gjm79nrj1at25AQ==}
     engines: {node: '>=22'}
 
   generator-function@2.0.1:
@@ -3392,8 +3396,8 @@ packages:
     resolution: {integrity: sha512-DpLKbNU4WylpxJykQujfCcwYWiV/Jhm50Goo0wrVILAv5jOr9d+H+UR3PhSCD2rCCEIg0uc+G+muBTwD54JhDQ==}
     engines: {node: '>= 0.4'}
 
-  google-auth-library@11.3.4:
-    resolution: {integrity: sha512-RaYCDoeYIIFTRgH8hesSxqLrmtC2l+DB3cSCS/SN1TPGjI2VpPdJmF3bfRLUn8VvP/4I2Af9fsktw2f9SvVSVg==}
+  google-auth-library@11.4.0:
+    resolution: {integrity: sha512-srwp45k3yG3hyZhE/RphOhRyFO5bEW7uSKtDfJ8qBL76bgP7gRO16rFbXAF1yzltPPaPLzSG+irOCrtnMONiQg==}
     engines: {node: '>=22'}
 
   google-auth-library@9.15.1:
@@ -3410,6 +3414,10 @@ packages:
 
   google-logging-utils@2.2.0:
     resolution: {integrity: sha512-Q6HuSEyoaxi0AgqUrOYb2gc77fDl4QugRoHpreI8VpW/VzPsoKyxjL8tGKLmZpWlvC1uVBXM85tykoQpCGBF5g==}
+    engines: {node: '>=22'}
+
+  google-logging-utils@2.4.0:
+    resolution: {integrity: sha512-4HXp/fPuY9ikEz1oCZeYe8fPGvOo0jF9uB2SSSWsDCzHRUeZhTjmpHOHxxeH4V2LnKUFDeHmjYnmvQo+94XpMg==}
     engines: {node: '>=22'}
 
   googleapis-common@9.4.0:
@@ -5840,7 +5848,7 @@ snapshots:
       '@googleapis/sqladmin': 43.0.0(supports-color@7.2.0)
       '@grpc/grpc-js': 1.14.7
       gaxios: 8.3.3(supports-color@7.2.0)
-      google-auth-library: 11.3.4(supports-color@7.2.0)
+      google-auth-library: 11.4.0(supports-color@7.2.0)
       p-throttle: 8.1.1
     transitivePeerDependencies:
       - supports-color
@@ -5893,7 +5901,7 @@ snapshots:
       '@opentelemetry/semantic-conventions': 1.39.0
       arrify: 2.0.1
       extend: 3.0.2
-      google-auth-library: 11.3.4(supports-color@7.2.0)
+      google-auth-library: 11.4.0(supports-color@7.2.0)
       google-gax: 6.17.0(supports-color@7.2.0)
       google-logging-utils: 2.2.0
       heap-js: 2.7.3
@@ -5920,7 +5928,7 @@ snapshots:
       duplexify: 4.1.3
       fast-xml-parser: 5.12.1
       gaxios: 7.3.1(supports-color@7.2.0)
-      google-auth-library: 11.3.4(supports-color@7.2.0)
+      google-auth-library: 11.4.0(supports-color@7.2.0)
       html-entities: 2.6.0
       mime: 3.0.0
       p-limit: 3.1.0
@@ -8732,7 +8740,7 @@ snapshots:
       '@firebase/database-compat': 2.1.8
       '@firebase/database-types': 1.0.22
       fast-deep-equal: 3.1.3
-      google-auth-library: 11.3.4(supports-color@7.2.0)
+      google-auth-library: 11.4.0(supports-color@7.2.0)
       jsonwebtoken: 9.0.3
       jwks-rsa: 4.1.0(supports-color@7.2.0)
     optionalDependencies:
@@ -8913,6 +8921,14 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  gaxios@8.4.0(supports-color@7.2.0):
+    dependencies:
+      extend: 3.0.2
+      https-proxy-agent: 7.0.6(supports-color@7.2.0)
+      node-fetch: 3.3.2
+    transitivePeerDependencies:
+      - supports-color
+
   gcp-metadata@6.1.1(supports-color@7.2.0):
     dependencies:
       gaxios: 6.7.1(supports-color@7.2.0)
@@ -8922,10 +8938,10 @@ snapshots:
       - encoding
       - supports-color
 
-  gcp-metadata@9.2.3(supports-color@7.2.0):
+  gcp-metadata@9.3.0(supports-color@7.2.0):
     dependencies:
-      gaxios: 8.3.3(supports-color@7.2.0)
-      google-logging-utils: 2.2.0
+      gaxios: 8.4.0(supports-color@7.2.0)
+      google-logging-utils: 2.4.0
       json-bigint: 1.0.0
     transitivePeerDependencies:
       - supports-color
@@ -8999,13 +9015,13 @@ snapshots:
       define-properties: 1.2.1
       gopd: 1.2.0
 
-  google-auth-library@11.3.4(supports-color@7.2.0):
+  google-auth-library@11.4.0(supports-color@7.2.0):
     dependencies:
       base64-js: 1.5.1
       ecdsa-sig-formatter: 1.0.11
-      gaxios: 8.3.3(supports-color@7.2.0)
-      gcp-metadata: 9.2.3(supports-color@7.2.0)
-      google-logging-utils: 2.2.0
+      gaxios: 8.4.0(supports-color@7.2.0)
+      gcp-metadata: 9.3.0(supports-color@7.2.0)
+      google-logging-utils: 2.4.0
       jws: 4.0.1
     transitivePeerDependencies:
       - supports-color
@@ -9028,7 +9044,7 @@ snapshots:
       '@grpc/proto-loader': 0.8.1
       '@opentelemetry/api': 1.10.0
       duplexify: 4.1.3
-      google-auth-library: 11.3.4(supports-color@7.2.0)
+      google-auth-library: 11.4.0(supports-color@7.2.0)
       google-logging-utils: 2.2.0
       node-fetch: 3.3.2
       object-hash: 3.0.0
@@ -9042,11 +9058,13 @@ snapshots:
 
   google-logging-utils@2.2.0: {}
 
+  google-logging-utils@2.4.0: {}
+
   googleapis-common@9.4.0(supports-color@7.2.0):
     dependencies:
       extend: 3.0.2
       gaxios: 8.3.3(supports-color@7.2.0)
-      google-auth-library: 11.3.4(supports-color@7.2.0)
+      google-auth-library: 11.4.0(supports-color@7.2.0)
       google-logging-utils: 2.2.0
       qs: 6.17.2
       url-template: 2.0.8
