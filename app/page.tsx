@@ -3,7 +3,7 @@ import { sessionToken } from '../lib/auth/http.ts';
 import { getSession } from '../lib/auth/service.ts';
 import { setupIsOpen } from '../lib/auth/setup.ts';
 import { Button } from '../components/ui/button';
-import SignOutButton, { WorkspaceStartHeading } from './auth-actions';
+import { WorkspaceStartHeading } from './auth-actions';
 
 export const dynamic = 'force-dynamic';
 
@@ -31,7 +31,6 @@ export default async function Home() {
           {current ? <>
             <strong>{current.publicUser.name}</strong>
             <span>{current.publicUser.role.replace('_', ' ')} · signed in</span>
-            <SignOutButton />
           </> : <>
             <strong>{needsSetup ? 'First time here?' : 'Sign in to Relay'}</strong>
             <span>{needsSetup ? 'The project owner can set up the company workspace.' : 'Use your Relay account to access company data.'}</span>

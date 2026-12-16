@@ -1,14 +1,45 @@
 'use client';
+import SignOutButton from '../app/auth-actions';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 
-// Sign-in screens carry their own centered brand in AuthFrame.
-const authPaths = ['/login', '/setup', '/forgot-password', '/reset', '/invitations'];
+import type { ReactNode } from 'react';
+import { ProductMark } from './product-mark';
+import { Sidebar, Drawer, Glyph } from './family-sidebar';
 
-export default function AppHeader() {
-  const pathname = usePathname() ?? '/';
-  if (authPaths.some((path) => pathname === path || pathname.startsWith(path + '/'))) return null;
-  return <header className="appHeader">
-    <Link className="appBrand" href="/"><span className="appBrandMark" aria-hidden="true">R</span><span>Relay</span></Link>
-  </header>;
+const destinations = [
+  ['/', 'Overview', 'M3 10l9-7 9 7v11H3zM9 21v-8h6v8'],
+  ['/tickets', 'Tickets', 'M3 5h18v5a2 2 0 0 0 0 4v5H3v-5a2 2 0 0 0 0-4zM15 5v14'],
+  ['/catalog', 'Catalog', 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z'],
+  ['/assets', 'Assets', 'M3 4h18v13H3zM12 17v4M8 21h8'],
+  ['/problems', 'Problems', 'M12 3l10 18H2zM12 10v4m0 3v.2'],
+  ['/changes', 'Changes', 'M4 7h16l-4-4M20 17H4l4 4'],
+  ['/people', 'People', 'M4 21v-2a6 6 0 0 1 12 0v2M10 4a4 4 0 1 0 .1 0M17 5q6 3 0 6m1 4q3 1 3 6'],
+  ['/knowledge', 'Knowledge', 'M12 6Q6 3 2 5v15q5-2 10 0 5-2 10 0V5q-4-2-10 1v14'],
+  ['/reports', 'Reports', 'M3 3v18h18M8 16V9m5 7V4m5 12v-5'],
+  ['/settings/sla', 'SLAs', 'M12 3a9 9 0 1 0 .1 0M12 7v6l4 2'],
+] as const;
+
+export default function AppHeader({ name, role, children }: { name?: string; role?: string; children: ReactNode }) {
+  const pathname = usePathname();
+  if (['/login','/setup','/forgot-password','/reset','/invitations'].some(path => pathname === path || pathname.startsWith(path + '/'))) return children;
+  const brand = <span className="appBrand"><span data-ui="brand-mark" aria-hidden="true"><ProductMark /></span><span data-ui="brand-name">Relay</span></span>;
+  if (!name) return <><header className="appHeader"><Link href="/">{brand}</Link></header>{children}</>;
+  const active = destinations.find(([href]) => pathname === href || pathname.startsWith(href + '/'));
+  const links = <nav aria-label="Main navigation">{destinations.map(([href,label,path]) =>
+    <Link key={href} href={href} aria-label={label} title={label} aria-current={active?.[0] === href ? 'page' : undefined}>
+      <Glyph path={path}/>{label}
+    </Link>
+  )}</nav>;
+  return <div className="relay-shell">
+    <Sidebar brand={brand}>{links}</Sidebar>
+    <div className="relay-content">
+      <header className="appHeader" data-ui="shell-header">
+        <Drawer brand={brand}>{links}</Drawer>
+        <nav aria-label="Breadcrumb"><Link href="/">Relay</Link> / <span aria-current="page">{active?.[1] ?? 'Workspace'}</span></nav>
+        <SignOutButton name={name} role={role} />
+      </header>
+      {children}
+    </div>
+  </div>;
 }

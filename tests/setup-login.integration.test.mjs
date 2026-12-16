@@ -94,6 +94,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   assert.match(await page.locator('.authIntro').innerText(), /published with in Neander/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.goto(`${serverOrigin}/login`);
+  await page.getByRole("heading", { name: "Welcome back" }).waitFor();
   assert.equal(await page.getByRole('link', { name: 'Set up Relay', exact: true }).count(), 1);
   await page.goto(`${serverOrigin}/setup?oobCode=${code}`);
   await page.getByLabel('Confirm password').waitFor();
@@ -180,6 +181,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await page.goto(serverOrigin);
   assert.equal(await page.getByRole('link', { name: 'Set up Relay', exact: true }).count(), 0);
   await page.goto(`${serverOrigin}/login`);
+  await page.getByRole("heading", { name: "Welcome back" }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Welcome back' }).count(), 1);
   assert.equal(await page.getByLabel('Email address').count(), 1);
   assert.equal(await page.getByLabel('Password').count(), 1);
@@ -206,8 +208,9 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.waitForURL(serverOrigin);
   await page.goto(serverOrigin);
-  assert.equal(await page.getByRole('button', { name: 'Sign out' }).count(), 1);
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByRole('button', { name: /Account menu for/ }).click();
+  assert.equal(await page.getByRole('menuitem', { name: 'Sign out' }).count(), 1);
+  await page.getByRole('menuitem', { name: 'Sign out' }).click();
   await page.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
   await context.close();
 });
