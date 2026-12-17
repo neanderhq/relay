@@ -39,3 +39,18 @@ The downloaded company backup can include signed `manifest.warnings`. An
 owner references could not be verified against the company. Those records
 restore without an owner. Review the listed records and reassign owners after
 restoring.
+
+A signed company backup restores records into a separate company. The current
+source administrator performing the restore has administrator access there.
+Other accounts regain active membership only when the snapshot and source
+agree on the account's active membership and role. When a grant needs to
+change, an administrator can set the role and activate the membership through
+`PATCH /api/people/{userId}` for the restored company. The restore audit keeps
+the original membership records for review. Set a recovery owner separately
+for the restored company if break-glass recovery is needed.
+
+Catalog stages whose assignments cannot be verified against the source must be
+reassigned before a decision. Use the catalog request's reassignment controls.
+If restore cleared a stale form owner, configure an active service owner
+before submitting new requests for that form or repairing its unassigned
+service-owner stage.

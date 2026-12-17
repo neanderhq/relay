@@ -117,7 +117,7 @@ export async function updatePerson(companyId: string, actorUserId: string, actor
       }
       const requests = await tx.select().from(catalogRequests).where(and(eq(catalogRequests.companyId, companyId), eq(catalogRequests.status, 'pending_approval'))).orderBy(asc(catalogRequests.id)).for('update');
       for (const request of requests) {
-        await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, targetUserId);
+        await reassignInactiveApprovalsInTransaction(tx, request, actorUserId, targetUserId, { deactivating: input.active === false });
       }
       if (input.active === false) {
         const otherMemberships = await tx.select({

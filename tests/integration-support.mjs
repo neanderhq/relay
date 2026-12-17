@@ -38,5 +38,5 @@ export async function fixture(t) {
     await sql`insert into memberships (company_id, user_id, role) values (${companyId}, ${row.id}, ${role})`;
     return row;
   };
-  return { trackUser: (id) => userIds.push(id), requesterId: requester.id, sql, companyId: company.id, otherCompanyId: other.id, userId: user.id, addUser };
+  return { trackUser: (id) => userIds.push(id), trackCompany: (id) => companyIds.push(id), requesterId: requester.id, sql, companyId: company.id, otherCompanyId: other.id, userId: user.id, addUser };
 }
