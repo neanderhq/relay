@@ -1,7 +1,9 @@
+import { createRequire } from 'node:module';
 import { GoogleAuth } from 'google-auth-library';
 import { IdentityUnavailable, managedIdentity } from './managed-identity.ts';
 
 const google = new GoogleAuth();
+const requireRuntime = createRequire('/run/secrets/package.json');
 
 export class PublisherSetupError extends Error {
   readonly status: number;
@@ -21,9 +23,19 @@ export async function firstPublisherEmail() {
     || url.username || url.password || url.search || url.hash) throw new IdentityUnavailable();
   let response: Response;
   try {
-    const token = local ? undefined : await (await google.getIdTokenClient(url.href)).idTokenProvider.fetchIdToken(url.href);
-    response = await fetch(url, { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : undefined,
-      redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (process.env.NEANDER_AUTH_CREDENTIAL_MODE === 'app-pass') {
+      if (url.protocol !== 'https:' || url.origin !== process.env.NEANDER_PUBLISHED_RUNTIME_URL) {
+        throw new IdentityUnavailable();
+      }
+      const { requestFirstPublisher } = requireRuntime('./publisher.cjs') as {
+        requestFirstPublisher: () => Promise<Response>;
+      };
+      response = await requestFirstPublisher();
+    } else {
+      const token = local ? undefined : await (await google.getIdTokenClient(url.href)).idTokenProvider.fetchIdToken(url.href);
+      response = await fetch(url, { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : undefined,
+        redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    }
   } catch { throw new IdentityUnavailable(); }
   if (response.status === 409) throw new PublisherSetupError(409, 'The original publisher needs to verify their account in Neander.');
   if (!response.ok) throw new IdentityUnavailable();
