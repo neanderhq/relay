@@ -96,7 +96,9 @@ export const ticketAudit = pgTable('ticket_audit', {
 export const catalogForms = pgTable('catalog_forms', {
   id: id(), companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }),
   itemType: catalogItemType('item_type').notNull(), version: integer('version').notNull(), title: text('title').notNull(),
-  serviceOwnerId: uuid('service_owner_id').references(() => users.id), schema: jsonb('schema').$type<Record<string, unknown>>().notNull(), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
+  serviceOwnerId: uuid('service_owner_id').references(() => users.id),
+  requiresConfiguredOwner: boolean('requires_configured_owner').default(false).notNull(),
+  schema: jsonb('schema').$type<Record<string, unknown>>().notNull(), active: boolean('active').default(true).notNull(), createdAt: createdAt(),
 }, (t) => [uniqueIndex('catalog_forms_company_type_version_idx').on(t.companyId, t.itemType, t.version)]);
 
 export const catalogRequests = pgTable('catalog_requests', {
@@ -109,7 +111,7 @@ export const catalogRequests = pgTable('catalog_requests', {
 
 export const catalogApprovals = pgTable('catalog_approvals', {
   id: id(), requestId: uuid('request_id').notNull().references(() => catalogRequests.id, { onDelete: 'cascade' }),
-  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), stage: approvalStage('stage').notNull(), approverId: uuid('approver_id').notNull().references(() => users.id),
+  companyId: uuid('company_id').notNull().references(() => companies.id, { onDelete: 'cascade' }), stage: approvalStage('stage').notNull(), approverId: uuid('approver_id').references(() => users.id),
   decision: approvalDecision('decision').default('pending').notNull(), decisionBy: uuid('decision_by').references(() => users.id), decisionAt: timestamp('decision_at', { withTimezone: true }), comment: text('comment'), idempotencyKey: text('idempotency_key'),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex('catalog_approvals_request_stage_idx').on(t.requestId, t.stage), uniqueIndex('catalog_approvals_request_idempotency_idx').on(t.requestId, t.idempotencyKey)]);

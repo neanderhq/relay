@@ -9,7 +9,6 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
 import { createAsset, importAssets } from '../lib/assets/service.ts';
-import { ensureDefaultCatalogForms, setCatalogOwner } from '../lib/catalog/service.ts';
 import { createChange, updateChange } from '../lib/changes/service.ts';
 import { createArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { applyImport, previewImport } from '../lib/people/workflows.ts';
@@ -197,8 +196,10 @@ test('routing migration and backups retain company targets and preserve history 
     const archive = await archiveTicket(source.id, ticket.id, archiver.id, 'it_manager', 'Fictional archive history');
     await restoreTicket(source.id, ticket.id, unarchiver.id, 'it_manager');
     const view = await saveView(source.id, viewOwner.id, 'Open recovery tickets', { status: 'open' });
-    const [form] = await ensureDefaultCatalogForms(source.id);
-    await setCatalogOwner(source.id, 'admin', form.id, formOwner.id);
+    const { rows: [form] } = await pool.query(`
+      INSERT INTO catalog_forms (company_id, item_type, version, title, service_owner_id, schema)
+      VALUES ($1, 'laptop', 1, 'Legacy catalog form', $2, '{"fields":[]}')
+      RETURNING id, item_type AS "itemType", version`, [source.id, formOwner.id]);
     const assetImportKey = 'recovery-asset-preview';
     const assetPreview = await importAssets(source.id, assetImporter.id, 'it_manager', {
       csv: 'assetTag,type,name\nRECOVERY-001,equipment,Recovery fixture laptop', idempotencyKey: assetImportKey,
@@ -377,9 +378,13 @@ test('routing migration and backups retain company targets and preserve history 
       'SELECT user_id, filters FROM ticket_views WHERE company_id=$1 AND name=$2', [restored.company, view.name]);
     assert.deepEqual(restoredViews, [{ user_id: viewOwner.id, filters: view.filters }]);
     const { rows: restoredForms } = await pool.query(
-      'SELECT service_owner_id FROM catalog_forms WHERE company_id=$1 AND item_type=$2 AND version=$3',
+      'SELECT service_owner_id, requires_configured_owner FROM catalog_forms WHERE company_id=$1 AND item_type=$2 AND version=$3',
       [restored.company, form.itemType, form.version]);
-    assert.deepEqual(restoredForms, [{ service_owner_id: formOwner.id }]);
+    assert.deepEqual(restoredForms, [{ service_owner_id: null, requires_configured_owner: true }]);
+    const { rows: [recoveryAudit] } = await pool.query(
+      "SELECT details FROM people_audit WHERE company_id=$1 AND action='recovery.restored'", [restored.company]);
+    assert.ok(recoveryAudit.details.snapshotCatalogFormOwners.some((entry) =>
+      entry.id === form.id && entry.service_owner_id === formOwner.id));
     const { rows: restoredAssetPreviews } = await pool.query(
       'SELECT actor_user_id, applied_at FROM asset_imports WHERE company_id=$1 AND idempotency_key=$2',
       [restored.company, assetImportKey]);
