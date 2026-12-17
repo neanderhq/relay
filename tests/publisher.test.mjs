@@ -12,7 +12,7 @@ test('shared first-publisher lookup uses the runtime adapter and requires its HT
     ...originalEnv,
     NEANDER_AUTH_CREDENTIAL_MODE: 'app-pass',
     NEANDER_AUTH_FIRST_PUBLISHER_URL: origin + '/cloud/auth/first-publisher',
-    NEANDER_PUBLISHED_RUNTIME_URL: origin,
+    NEANDER_PUBLISHED_RUNTIME_URL: origin + ':443',
     NEANDER_AUTH_PROJECT_ID: 'demo-relay',
     NEANDER_AUTH_TENANT_ID: 'test-tenant',
     NEANDER_AUTH_API_KEY: 'relay-fixture-key',

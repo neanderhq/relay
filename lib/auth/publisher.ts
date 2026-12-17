@@ -24,7 +24,8 @@ export async function firstPublisherEmail() {
   let response: Response;
   try {
     if (process.env.NEANDER_AUTH_CREDENTIAL_MODE === 'app-pass') {
-      if (url.protocol !== 'https:' || url.origin !== process.env.NEANDER_PUBLISHED_RUNTIME_URL) {
+      const runtime = URL.parse(process.env.NEANDER_PUBLISHED_RUNTIME_URL ?? '');
+      if (url.protocol !== 'https:' || runtime?.href !== `${url.origin}/`) {
         throw new IdentityUnavailable();
       }
       const { requestFirstPublisher } = requireRuntime('./publisher.cjs') as {
