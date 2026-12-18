@@ -13,17 +13,23 @@ export class PublisherSetupError extends Error {
   }
 }
 
+const credentialModes = new Set(['google-id-token', 'app-pass']);
+
 export async function firstPublisherEmail() {
   const address = process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
   if (!address) throw new PublisherSetupError(503, 'Publish in Neander before setting up Relay.');
+  // Absent means the legacy binding. Reject anything else Neander did not define
+  // before any credential is requested, so an unknown mode never falls back.
+  const mode = process.env.NEANDER_AUTH_CREDENTIAL_MODE;
+  if (mode !== undefined && !credentialModes.has(mode)) throw new IdentityUnavailable();
   const url = URL.parse(address);
-  const local = url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
+  const local = mode === undefined && url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
     && Boolean(managedIdentity()?.emulator) && process.env.NEANDER_AUTH_PROJECT_ID?.startsWith('demo-');
   if (!url || (!local && url.protocol !== 'https:') || url.pathname !== '/cloud/auth/first-publisher'
     || url.username || url.password || url.search || url.hash) throw new IdentityUnavailable();
   let response: Response;
   try {
-    if (process.env.NEANDER_AUTH_CREDENTIAL_MODE === 'app-pass') {
+    if (mode === 'app-pass') {
       const runtime = URL.parse(process.env.NEANDER_PUBLISHED_RUNTIME_URL ?? '');
       if (url.protocol !== 'https:' || runtime?.href !== `${url.origin}/`) {
         throw new IdentityUnavailable();
@@ -40,9 +46,10 @@ export async function firstPublisherEmail() {
   } catch { throw new IdentityUnavailable(); }
   if (response.status === 409) throw new PublisherSetupError(409, 'The original publisher needs to verify their account in Neander.');
   if (!response.ok) throw new IdentityUnavailable();
-  const result = await response.json();
-  if (typeof result.email !== 'string') throw new IdentityUnavailable();
-  return result.email as string;
+  const result: unknown = await response.json().catch(() => { throw new IdentityUnavailable(); });
+  if (typeof result !== 'object' || result === null || !('email' in result)
+    || typeof result.email !== 'string' || !result.email.trim()) throw new IdentityUnavailable();
+  return result.email;
 }
 
 type Identity = NonNullable<ReturnType<typeof managedIdentity>>;
