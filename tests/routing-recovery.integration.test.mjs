@@ -405,7 +405,7 @@ test('routing migration and backups retain company targets and preserve history 
     assert.deepEqual(clearedRule, { company_id: source.id, target_assignee_id: null, target_group_id: null });
   } finally {
     await pool?.end();
-    try { await admin.query(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`); }
+    try { await admin.query(`DROP DATABASE IF EXISTS "${databaseName}"`); }
     finally {
       await admin.end();
       await rm(previous, { recursive: true, force: true });
