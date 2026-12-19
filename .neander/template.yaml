@@ -21,7 +21,7 @@ included:
   - PostgreSQL migrations, managed sign-in and company-scoped sessions
   - Fictional teammates, tickets, assets and knowledge
   - Local setup, security and managed email and scheduling guides
-thumbnail: .neander/thumbnail.png
+thumbnail: .neander/screenshots/cover.png
 screenshots:
   - .neander/screenshots/tickets.png
   - .neander/screenshots/assets.png

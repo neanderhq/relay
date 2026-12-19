@@ -92,6 +92,19 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm exec playwright install --with-deps chromium
+      - name: Verify ordered gallery replay
+        run: |
+          pnpm gallery
+          sha256sum .neander/screenshots/{cover,tickets,assets,knowledge}.png > "$RUNNER_TEMP/relay-gallery.sha256"
+          mv .next "$RUNNER_TEMP/relay-gallery-build"
+          pnpm gallery
+          sha256sum --check "$RUNNER_TEMP/relay-gallery.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: relay-gallery
+          path: .neander/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
       - run: docker build -f .neander/Dockerfile -t "$NEANDER_TEMPLATE_IMAGE" .
       - name: Install checksum-verified Trivy
         run: |

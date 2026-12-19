@@ -64,3 +64,13 @@ Neander supplies the recurring schedule. Relay registers a one-minute tick that 
 ## License
 
 [MIT](LICENSE). Third-party packages retain their licenses. Starter provenance is recorded in [docs/starter-provenance.json](docs/starter-provenance.json).
+
+### Gallery replay
+
+After the locked dependency install and Playwright Chromium setup, run
+`pnpm gallery` with Docker available. The command builds the app and starts
+a disposable PostgreSQL container bound to loopback. It signs in with a
+generated password for a fictional administrator and writes the overview,
+tickets, assets and knowledge views into `.neander/screenshots` in manifest
+order. The production check compares two builds and uploads the four PNGs
+as the `relay-gallery` artifact. Review those files before release.
