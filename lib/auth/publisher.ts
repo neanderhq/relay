@@ -1,8 +1,6 @@
 import { createRequire } from 'node:module';
-import { GoogleAuth } from 'google-auth-library';
 import { IdentityUnavailable, managedIdentity } from './managed-identity.ts';
 
-const google = new GoogleAuth();
 const requireRuntime = createRequire('/run/secrets/package.json');
 
 export class PublisherSetupError extends Error {
@@ -13,15 +11,20 @@ export class PublisherSetupError extends Error {
   }
 }
 
-const credentialModes = new Set(['google-id-token', 'app-pass']);
-
 export async function firstPublisherEmail() {
   const address = process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
-  if (!address) throw new PublisherSetupError(503, 'Publish in Neander before setting up Relay.');
-  // Absent means the legacy binding. Reject anything else Neander did not define
-  // before any credential is requested, so an unknown mode never falls back.
+  if (!address) {
+    const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
+    if (!helper) throw new PublisherSetupError(503, 'Publish or open a managed Preview in Neander before setting up Relay.');
+    let email: string | null;
+    try {
+      const { requestPreviewOwner } = requireRuntime(helper) as { requestPreviewOwner: () => Promise<string | null> };
+      email = await requestPreviewOwner();
+    } catch { throw new IdentityUnavailable(); }
+    if (!email) throw new PublisherSetupError(403, 'Only the project owner can set up Relay in Preview.');
+    return email;
+  }
   const mode = process.env.NEANDER_AUTH_CREDENTIAL_MODE;
-  if (mode !== undefined && !credentialModes.has(mode)) throw new IdentityUnavailable();
   const url = URL.parse(address);
   const local = mode === undefined && url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
     && Boolean(managedIdentity()?.emulator) && process.env.NEANDER_AUTH_PROJECT_ID?.startsWith('demo-');
@@ -38,10 +41,10 @@ export async function firstPublisherEmail() {
         requestFirstPublisher: () => Promise<Response>;
       };
       response = await requestFirstPublisher();
+    } else if (local) {
+      response = await fetch(url, { method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
     } else {
-      const token = local ? undefined : await (await google.getIdTokenClient(url.href)).idTokenProvider.fetchIdToken(url.href);
-      response = await fetch(url, { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : undefined,
-        redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      throw new IdentityUnavailable();
     }
   } catch { throw new IdentityUnavailable(); }
   if (response.status === 409) throw new PublisherSetupError(409, 'The original publisher needs to verify their account in Neander.');

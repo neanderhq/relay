@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import Module from 'node:module';
 import { test } from 'node:test';
-import { GoogleAuth } from 'google-auth-library';
 import { IdentityUnavailable } from '../lib/auth/managed-identity.ts';
 import { firstPublisherEmail } from '../lib/auth/publisher.ts';
 
@@ -30,9 +29,6 @@ test('shared first-publisher lookup uses the runtime adapter and requires its HT
     }
     return originalRequire.call(this, name);
   });
-  const nativeCredentials = t.mock.method(GoogleAuth.prototype, 'getIdTokenClient', () => {
-    assert.fail('Shared publisher lookup must not request a Google identity token');
-  });
   const directFetch = t.mock.method(globalThis, 'fetch', () => {
     assert.fail('Shared publisher lookup must use the mounted adapter');
   });
@@ -46,7 +42,6 @@ test('shared first-publisher lookup uses the runtime adapter and requires its HT
   await assert.rejects(firstPublisherEmail, IdentityUnavailable);
 
   assert.equal(requestFirstPublisher.mock.callCount(), 1);
-  assert.equal(nativeCredentials.mock.callCount(), 0);
   assert.equal(directFetch.mock.callCount(), 0);
 });
 
@@ -79,22 +74,15 @@ test('an unknown credential mode is refused before any credential or request', a
   publisherEnvironment(t, { NEANDER_AUTH_CREDENTIAL_MODE: 'service-account-key' });
   const requestFirstPublisher = t.mock.fn(async () => Response.json({ email: 'owner@example.test' }));
   mockAdapter(t, requestFirstPublisher);
-  const nativeCredentials = t.mock.method(GoogleAuth.prototype, 'getIdTokenClient', () => {
-    assert.fail('An unknown mode must not request a Google identity token');
-  });
   const directFetch = t.mock.method(globalThis, 'fetch', () => assert.fail('An unknown mode must not call the publisher'));
 
   await assert.rejects(firstPublisherEmail, IdentityUnavailable);
   assert.equal(requestFirstPublisher.mock.callCount(), 0);
-  assert.equal(nativeCredentials.mock.callCount(), 0);
   assert.equal(directFetch.mock.callCount(), 0);
 });
 
 test('an app-pass adapter failure does not fall back to native credentials', async (t) => {
   publisherEnvironment(t, { NEANDER_AUTH_CREDENTIAL_MODE: 'app-pass' });
-  const nativeCredentials = t.mock.method(GoogleAuth.prototype, 'getIdTokenClient', () => {
-    assert.fail('A failed app pass must not fall back to a Google identity token');
-  });
   const directFetch = t.mock.method(globalThis, 'fetch', () => assert.fail('A failed app pass must not call the publisher directly'));
 
   for (const failure of [
@@ -112,29 +100,33 @@ test('an app-pass adapter failure does not fall back to native credentials', asy
   const pending = t.mock.fn(async () => new Response(null, { status: 409 }));
   mockAdapter(t, pending);
   await assert.rejects(firstPublisherEmail, (error) => error.status === 409);
-  assert.equal(nativeCredentials.mock.callCount(), 0);
   assert.equal(directFetch.mock.callCount(), 0);
 });
 
 for (const [label, mode] of [['explicit google-id-token mode', 'google-id-token'], ['the absent legacy binding', undefined]]) {
-  test(`${label} keeps the native ID-token request`, async (t) => {
+  test(`${label} refuses a published lookup`, async (t) => {
     publisherEnvironment(t, { NEANDER_AUTH_CREDENTIAL_MODE: mode });
-    const requestFirstPublisher = t.mock.fn(async () => assert.fail('The native path must not use the runtime adapter'));
+    const requestFirstPublisher = t.mock.fn(async () => assert.fail('Unsupported mode must not use the runtime adapter'));
     mockAdapter(t, requestFirstPublisher);
-    const fetchIdToken = t.mock.fn(async () => 'native-id-token');
-    const tokenClient = t.mock.method(GoogleAuth.prototype, 'getIdTokenClient', async () => ({ idTokenProvider: { fetchIdToken } }));
-    const directFetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
-      assert.equal(String(url), 'https://runtime.example.test/cloud/auth/first-publisher');
-      assert.equal(init.method, 'POST');
-      assert.equal(init.headers.authorization, 'Bearer native-id-token');
-      assert.equal(init.redirect, 'error');
-      return Response.json({ email: 'owner@example.test' });
-    });
-
-    assert.equal(await firstPublisherEmail(), 'owner@example.test');
-    assert.equal(tokenClient.mock.callCount(), 1);
-    assert.equal(fetchIdToken.mock.callCount(), 1);
-    assert.equal(directFetch.mock.callCount(), 1);
+    const directFetch = t.mock.method(globalThis, 'fetch', () => assert.fail('Unsupported mode must not call the publisher'));
+    await assert.rejects(firstPublisherEmail, IdentityUnavailable);
+    assert.equal(directFetch.mock.callCount(), 0);
     assert.equal(requestFirstPublisher.mock.callCount(), 0);
   });
 }
+
+test('Preview first publisher uses the mounted owner helper and requires the owner', async (t) => {
+  publisherEnvironment(t, {
+    NEANDER_AUTH_FIRST_PUBLISHER_URL: undefined,
+    NEANDER_PREVIEW_ACCOUNT_LINK_HELPER: '/runtime/preview.cjs',
+  });
+  const requestPreviewOwner = t.mock.fn(async () => 'owner@example.test');
+  const originalRequire = Module.prototype.require;
+  t.mock.method(Module.prototype, 'require', function (name) {
+    if (this.filename === '/run/secrets/package.json' && name === '/runtime/preview.cjs') return { requestPreviewOwner };
+    return originalRequire.call(this, name);
+  });
+  assert.equal(await firstPublisherEmail(), 'owner@example.test');
+  requestPreviewOwner.mock.mockImplementation(async () => null);
+  await assert.rejects(firstPublisherEmail, { status: 403 });
+});
