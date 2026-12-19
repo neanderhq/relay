@@ -1,7 +1,7 @@
-import { GoogleAuth } from 'google-auth-library';
+import { createRequire } from 'node:module';
 import { IdentityUnavailable, managedIdentity } from './managed-identity.ts';
 
-const google = new GoogleAuth();
+const requireRuntime = createRequire('/run/secrets/package.json');
 
 export class PublisherSetupError extends Error {
   readonly status: number;
@@ -13,23 +13,46 @@ export class PublisherSetupError extends Error {
 
 export async function firstPublisherEmail() {
   const address = process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
-  if (!address) throw new PublisherSetupError(503, 'Publish in Neander before setting up Relay.');
+  if (!address) {
+    const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
+    if (!helper) throw new PublisherSetupError(503, 'Publish or open a managed Preview in Neander before setting up Relay.');
+    let email: string | null;
+    try {
+      const { requestPreviewOwner } = requireRuntime(helper) as { requestPreviewOwner: () => Promise<string | null> };
+      email = await requestPreviewOwner();
+    } catch { throw new IdentityUnavailable(); }
+    if (!email) throw new PublisherSetupError(403, 'Only the project owner can set up Relay in Preview.');
+    return email;
+  }
+  const mode = process.env.NEANDER_AUTH_CREDENTIAL_MODE;
   const url = URL.parse(address);
-  const local = url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
+  const local = mode === undefined && url?.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)
     && Boolean(managedIdentity()?.emulator) && process.env.NEANDER_AUTH_PROJECT_ID?.startsWith('demo-');
   if (!url || (!local && url.protocol !== 'https:') || url.pathname !== '/cloud/auth/first-publisher'
     || url.username || url.password || url.search || url.hash) throw new IdentityUnavailable();
   let response: Response;
   try {
-    const token = local ? undefined : await (await google.getIdTokenClient(url.href)).idTokenProvider.fetchIdToken(url.href);
-    response = await fetch(url, { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : undefined,
-      redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (mode === 'app-pass') {
+      const runtime = URL.parse(process.env.NEANDER_PUBLISHED_RUNTIME_URL ?? '');
+      if (url.protocol !== 'https:' || runtime?.href !== `${url.origin}/`) {
+        throw new IdentityUnavailable();
+      }
+      const { requestFirstPublisher } = requireRuntime('./publisher.cjs') as {
+        requestFirstPublisher: () => Promise<Response>;
+      };
+      response = await requestFirstPublisher();
+    } else if (local) {
+      response = await fetch(url, { method: 'POST', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    } else {
+      throw new IdentityUnavailable();
+    }
   } catch { throw new IdentityUnavailable(); }
   if (response.status === 409) throw new PublisherSetupError(409, 'The original publisher needs to verify their account in Neander.');
   if (!response.ok) throw new IdentityUnavailable();
-  const result = await response.json();
-  if (typeof result.email !== 'string') throw new IdentityUnavailable();
-  return result.email as string;
+  const result: unknown = await response.json().catch(() => { throw new IdentityUnavailable(); });
+  if (typeof result !== 'object' || result === null || !('email' in result)
+    || typeof result.email !== 'string' || !result.email.trim()) throw new IdentityUnavailable();
+  return result.email;
 }
 
 type Identity = NonNullable<ReturnType<typeof managedIdentity>>;

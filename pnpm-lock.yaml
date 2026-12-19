@@ -45,9 +45,6 @@ importers:
       firebase-admin:
         specifier: 14.5.1
         version: 14.5.1(supports-color@7.2.0)
-      google-auth-library:
-        specifier: 11.3.4
-        version: 11.3.4(supports-color@7.2.0)
       next:
         specifier: 16.4.6
         version: 16.4.6(@babel/core@7.29.13(supports-color@7.2.0))(@opentelemetry/api@1.9.1)(@playwright/test@1.65.2)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
