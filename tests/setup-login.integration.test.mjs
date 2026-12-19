@@ -549,6 +549,8 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await page.goto(`${serverOrigin}/people`);
     const directoryName = page.getByRole('textbox', { name: 'Name', exact: true });
     const create = page.getByRole('button', { name: 'Create', exact: true });
+    // The directory load restores drafts before accepting edits.
+    await expect(page.locator('ul.ticketList li strong').first()).toBeVisible();
     await directoryName.fill('Fictional support department');
     await expect(directoryName).toHaveValue('Fictional support department');
     const [directoryResponse] = await Promise.all([apiResponse('POST', '/api/people'), create.press('Enter')]);
