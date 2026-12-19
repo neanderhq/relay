@@ -40,7 +40,7 @@ async function withDatabaseBefore(tag, check) {
     await check(pool, database.href);
   } finally {
     await pool?.end();
-    await admin.query('DROP DATABASE IF EXISTS "' + dbName + '" WITH (FORCE)');
+    await admin.query('DROP DATABASE IF EXISTS "' + dbName + '"');
     await admin.end();
     await rm(previous, { force: true, recursive: true });
   }
