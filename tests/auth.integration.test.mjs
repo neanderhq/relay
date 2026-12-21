@@ -241,8 +241,7 @@ test('invitation and reset claims keep database capacity available and consume e
   const recovering = await addManagedUser();
   const invitationToken = await invitation(invited);
   const resetToken = await requestRecovery(recovering.email);
-  const overlappingReset = await requestRecovery(invited.email);
-  assert.ok(resetToken && overlappingReset);
+  assert.ok(resetToken);
   const authorizedToken = await createSession(userId);
   const providerGate = Promise.withResolvers();
   const verify = t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -255,7 +254,7 @@ test('invitation and reset claims keep database capacity available and consume e
   t.mock.method(identity.tenant, 'verifyIdToken', async (email) => ({
     uid: accounts.get(email).id, email, firebase: { tenant: identity.tenantId },
   }));
-  t.mock.method(identity.tenant, 'getUserByEmail', async (email) => ({ uid: accounts.get(email).id }));
+  const lookup = t.mock.method(identity.tenant, 'getUserByEmail', async (email) => ({ uid: accounts.get(email).id }));
   const update = t.mock.method(identity.tenant, 'updateUser', async (uid) => {
     const account = [...accounts.values()].find((user) => user.id === uid);
     account.started.resolve();
@@ -273,16 +272,30 @@ test('invitation and reset claims keep database capacity available and consume e
   }
 
   try {
+    // Hold only the identity advisory lock so a row-lock timeout cannot mask a missing identity lock.
+    await sql.begin(async (tx) => {
+      for (const { email } of [invited, recovering]) {
+        await tx`select pg_advisory_xact_lock(hashtext('relay-managed-identity'), hashtext(${email}))`;
+      }
+      const invitationBlocked = start(acceptGrant(invitationToken));
+      const resetBlocked = start(resetGrant(resetToken));
+      const [invitationResponse, resetResponse] = await within(
+        Promise.all([invitationBlocked, resetBlocked]), 'Both claims must return while the advisory locks are held',
+      );
+      assert.equal(invitationResponse.status, 429, 'Invitation acceptance respects the identity lock');
+      assert.equal(resetResponse.status, 429, 'Password reset respects the identity lock');
+      assert.equal(verify.mock.callCount(), 0, 'A blocked invitation must not verify credentials');
+      assert.equal(lookup.mock.callCount(), 0, 'A blocked reset must not look up the managed account');
+      assert.equal(update.mock.callCount(), 0, 'A blocked reset must not change credentials');
+    });
+
     const accepted = start(acceptGrant(invitationToken));
     const recovered = start(resetGrant(resetToken));
-    await within(Promise.all([invited.started.promise, recovering.started.promise]), 'Both claims must reach the provider');
+    await within(Promise.all([invited.started.promise, recovering.started.promise]), 'Both claims must reach the provider after the locks are released');
     let before = checkouts.mock.callCount();
     assert.equal((await within(start(acceptGrant(invitationToken)), 'Duplicate invitation must return promptly')).status, 429);
     assert.equal((await within(start(resetGrant(resetToken)), 'Duplicate reset must return promptly')).status, 429);
     assert.equal(checkouts.mock.callCount(), before, 'Duplicate grants must return before checking out a connection');
-
-    assert.equal((await within(start(resetGrant(overlappingReset)), 'The identity lock must fail fast for another grant')).status, 429);
-    assert.equal(pool.totalCount - pool.idleCount, 2, 'Only the original claims hold connections');
 
     const extraInvitee = await addManagedUser();
     const extraRecovering = await addManagedUser();
@@ -305,7 +318,6 @@ test('invitation and reset claims keep database capacity available and consume e
     assert.equal((await resetGrant(resetToken)).status, 400, 'The reset was consumed exactly once');
     assert.equal(verify.mock.callCount(), 2);
     assert.equal(update.mock.callCount(), 2);
-    assert.equal((await resetGrant(overlappingReset)).status, 200, 'Identity contention leaves a grant available for retry');
   } finally {
     providerGate.resolve();
     await Promise.allSettled(pending);
