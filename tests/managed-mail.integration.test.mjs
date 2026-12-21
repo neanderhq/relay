@@ -272,6 +272,55 @@ test('change approval mail checks current membership and role and reconciles pri
   assert.deepEqual(lookups, Array(2).fill(['GET', `/v1/send/${interrupted}`, undefined]));
 });
 
+test('nonmaterial change updates preserve one notice for the current approval cycle', async (t) => {
+  const { sql, companyId, userId, addUser } = await fixture(t);
+  setManagedMailEnv(t);
+  const approver = await addUser('it_manager');
+  const email = `${approver.id}@example.invalid`;
+  await sql`update users set email=${email} where id=${approver.id}`;
+  const session = await createSession(userId);
+  const patchChange = async (change, patch) => {
+    const response = await patchChangeRoute(mailWorkflowRequest(`/api/changes/${change.id}`, companyId, session, 'PATCH', {
+      version: change.version, ...patch,
+    }), { params: Promise.resolve({ changeId: change.id }) });
+    const body = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(body));
+    assert.equal(body.change.status, 'pending_approval');
+    assert.equal(body.change.version, change.version + 1);
+    return body.change;
+  };
+
+  for (const scenario of ['unchanged', 'legacy', 'reapproval']) {
+    await t.test(scenario, async () => {
+      const draft = await createChange(companyId, userId, 'it_manager', {
+        number: `FIXTURE-${scenario}`, title: 'Replace fixture router', description: 'Fictional change', risk: 1,
+        implementationPlan: 'Replace router', testPlan: 'Check fixture connectivity', rollbackPlan: 'Restore router',
+      });
+      let pending = await patchChange(draft, { status: 'pending_approval' });
+      const firstVersion = pending.version;
+      if (scenario === 'legacy') await sql`update changes set approval_version=null where id=${draft.id}`;
+      if (scenario === 'reapproval') pending = await patchChange(pending, { title: 'Replace fixture switch' });
+      const noticeVersion = pending.version;
+      await patchChange(pending, { outcome: 'Recorded during planning' });
+
+      const sends = [];
+      await runJobs(async (_url, init) => {
+        sends.push([init.method, assertSigned(init).get('idempotency-key'), JSON.parse(init.body).to]);
+        return Response.json({ status: 'accepted', provider_message_id: 'change-cycle-receipt' });
+      }, companyId);
+      const jobs = await sql`select id, event_key, status from delivery_jobs where company_id=${companyId}
+        and kind='change_approval' and event_key like ${`change-approval:${draft.id}:%`}`;
+      assert.equal(jobs.length, scenario === 'reapproval' ? 2 : 1);
+      const current = jobs.find(job => job.event_key === `change-approval:${draft.id}:${noticeVersion}:${approver.id}`);
+      assert.equal(current?.status, 'accepted');
+      assert.deepEqual(sends, [['POST', current.id, [email]]]);
+      if (scenario === 'reapproval') {
+        assert.equal(jobs.find(job => job.event_key === `change-approval:${draft.id}:${firstVersion}:${approver.id}`)?.status, 'held');
+      }
+    });
+  }
+});
+
 test('catalog approval mail is held after reassignment or loss of company membership', async (t) => {
   const { sql, companyId, userId, requesterId, addUser } = await fixture(t);
   setManagedMailEnv(t);

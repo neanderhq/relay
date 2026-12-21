@@ -78,7 +78,8 @@ async function approvalRecipientEligible(job: Job, claim: string, body: BodyInit
   if (changeNotice) {
     const [eligible] = await recipient
       .innerJoin(changes, and(eq(changes.companyId, deliveryJobs.companyId), eq(changes.id, recordId)))
-      .where(and(owned, eq(changes.status, 'pending_approval'), eq(changes.version, revision),
+      .where(and(owned, eq(changes.status, 'pending_approval'),
+        eq(sql`coalesce(${changes.approvalVersion}, ${changes.version})`, revision),
         ne(changes.requesterId, recipientId), or(isNull(changes.ownerId), ne(changes.ownerId, recipientId)),
         or(eq(memberships.role, 'admin'), and(eq(memberships.role, 'it_manager'), ne(changes.type, 'emergency')))));
     return Boolean(eligible);
