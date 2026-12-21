@@ -84,7 +84,7 @@ export async function updateChange(companyId: string, actorUserId: string, actor
       if (assetIds.length) await tx.insert(changeAssets).values(assetIds.map((assetId) => ({ changeId, assetId })));
     }
     if((reapprove||resubmit)&&updated.status==='pending_approval'){
-      const approvers=await tx.select({userId:memberships.userId,email:users.email}).from(memberships).innerJoin(users,eq(users.id,memberships.userId)).where(and(eq(memberships.companyId,companyId),eq(memberships.active,true),eq(users.active,true),inArray(memberships.role,current.type==='emergency'?['admin']:['admin','it_manager'])));
+      const approvers=await tx.select({userId:memberships.userId,email:users.email}).from(memberships).innerJoin(users,eq(users.id,memberships.userId)).where(and(eq(memberships.companyId,companyId),eq(memberships.active,true),eq(users.active,true),inArray(memberships.role,updated.type==='emergency'?['admin']:['admin','it_manager'])));
       for(const approver of approvers)if(approver.userId!==updated.requesterId&&approver.userId!==updated.ownerId)await queueMail(tx,companyId,'change_approval',`change-approval:${updated.id}:${updated.version}:${approver.userId}`,{
         email: approver.email, subject: `Approval required for ${updated.number}`,
         preview: 'A service change is ready for your review.',
