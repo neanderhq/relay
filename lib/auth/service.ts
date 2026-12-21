@@ -3,18 +3,43 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { getDb, type DatabaseTransaction } from '../../db/client.ts';
 import { companies, deliveryJobs, invitations, memberships, peopleAudit, recoveryTokens, sessions, users } from '../../db/schema.ts';
 import { assertPassword, newOpaqueToken, tokenDigest } from './crypto.ts';
-import { authenticatePassword, IdentityThrottled, initializePassword, linkedSessionIsCurrent, lockIdentity, managedIdentity, replacePassword, tryLockIdentity } from './managed-identity.ts';
+import { authenticatePassword, IdentityThrottled, initializePassword, linkedSessionIsCurrent, managedIdentity, replacePassword, tryLockIdentity } from './managed-identity.ts';
 import { safeUser, type Role } from './authorization.ts';
 import { deliveryJobDoneAt, publicOrigin, publicRecoveryJobPrefix, queueMail, recoveryTokenHours } from '../jobs/queue.ts';
 
 const SESSION_DAYS = 14;
 const RECOVERY_COOLDOWN_MINUTES = 5;
 const MAX_SCHEDULED_RECOVERY_JOBS = 50;
-// Leave capacity in the shared ten-connection pool even during legacy enrollment.
+// Together these limits leave room in the shared ten-connection pool.
 const MAX_PENDING_SIGN_INS = 4;
+const MAX_PENDING_GRANT_CLAIMS = 4;
 const pendingSignIns = new Set<string>();
+const pendingGrantClaims = new Set<string>();
 const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
+
+function isLockTimeout(error: unknown) {
+  const queryError = error as { code?: string; cause?: { code?: string } } | null;
+  return queryError?.code === '55P03' || queryError?.cause?.code === '55P03';
+}
+
+async function claimGrant<T>(kind: 'invitation' | 'reset', token: string, claim: (tx: DatabaseTransaction, tokenHash: string) => Promise<T>) {
+  const tokenHash = tokenDigest(token);
+  const key = `${kind}:${tokenHash}`;
+  if (pendingGrantClaims.size >= MAX_PENDING_GRANT_CLAIMS || pendingGrantClaims.has(key)) throw new IdentityThrottled();
+  pendingGrantClaims.add(key);
+  try {
+    return await getDb().transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
+      return claim(tx, tokenHash);
+    });
+  } catch (error) {
+    if (isLockTimeout(error)) throw new IdentityThrottled();
+    throw error;
+  } finally {
+    pendingGrantClaims.delete(key);
+  }
+}
 
 export async function createSession(userId: string) {
   const token = newOpaqueToken();
@@ -92,8 +117,7 @@ export async function signIn(email: string, password: string) {
       return { token, user: safeUser(user, row.membership as { companyId: string; role: Role }) };
     });
   } catch (error) {
-    const queryError = error as { code?: string; cause?: { code?: string } } | null;
-    if (queryError?.code === '55P03' || queryError?.cause?.code === '55P03') throw new IdentityThrottled();
+    if (isLockTimeout(error)) throw new IdentityThrottled();
     throw error;
   } finally {
     pendingSignIns.delete(address);
@@ -218,8 +242,7 @@ export async function requestBreakGlassRecovery(companyId: string) {
 
 export async function resetPassword(token: string, password: string) {
   assertPassword(password);
-  return getDb().transaction(async (tx) => {
-    const tokenHash = tokenDigest(token);
+  return claimGrant('reset', token, async (tx, tokenHash) => {
     const unclaimed = () => and(eq(recoveryTokens.tokenHash, tokenHash), isNull(recoveryTokens.usedAt), gt(recoveryTokens.expiresAt, new Date()));
     const [candidate] = await tx.select({ userId: users.id, email: users.email, companyId: recoveryTokens.breakGlassCompanyId }).from(recoveryTokens)
       .innerJoin(users, eq(users.id, recoveryTokens.userId)).where(unclaimed());
@@ -232,7 +255,7 @@ export async function resetPassword(token: string, password: string) {
     if (companyId && !company?.ownerEmail) return false;
 
     const identity = managedIdentity();
-    if (identity) await lockIdentity(tx, candidate.email);
+    if (identity && !await tryLockIdentity(tx, candidate.email)) throw new IdentityThrottled();
     const [user] = await tx.select().from(users).where(eq(users.id, candidate.userId)).for('no key update');
     if (!user) return false;
     // Re-read after locking the user.
@@ -271,13 +294,12 @@ export async function resetPassword(token: string, password: string) {
 
 export async function acceptInvitation(token: string, name: string, password: string) {
   if (!password) throw new Error('Password is required');
-  return getDb().transaction(async (tx) => {
-    const tokenHash = tokenDigest(token);
+  return claimGrant('invitation', token, async (tx, tokenHash) => {
     const unclaimed = () => and(eq(invitations.tokenHash, tokenHash), isNull(invitations.usedAt), gt(invitations.expiresAt, new Date()));
     const [candidate] = await tx.select({ email: invitations.email }).from(invitations).where(unclaimed());
     if (!candidate) return null;
     const email = normalizedEmail(candidate.email);
-    await lockIdentity(tx, email);
+    if (!await tryLockIdentity(tx, email)) throw new IdentityThrottled();
     // The People update also locks this user before changing membership or invalidating invitations.
     const [existing] = await tx.select().from(users).where(eq(users.email, email)).for('no key update');
     const [invitation] = await tx.select({ id: invitations.id, role: invitations.role, companyId: invitations.companyId })
