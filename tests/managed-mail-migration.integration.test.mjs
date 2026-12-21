@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
+import { seal } from '../lib/jobs/queue.ts';
 import { retryJob, runJobs } from '../lib/jobs/worker.ts';
 import { ingestInbound } from '../lib/mail/service.ts';
 import { assertSigned, setManagedMailEnv } from './managed-mail-fixture.mjs';
@@ -45,6 +48,70 @@ async function withDatabaseBefore(tag, check) {
     await rm(previous, { force: true, recursive: true });
   }
 }
+
+test('upgrading approval mail preserves the current notice after a saved nonmaterial edit', async (t) => {
+  setManagedMailEnv(t, { RELAY_QUEUE_SECRET: 'fictional-approval-mail-migration-key' });
+  await withDatabaseBefore('0029_change_approval_version', async (pool, databaseUrl) => {
+    const { rows: [company] } = await pool.query("INSERT INTO companies(name,slug) VALUES ('Approval fixture','approval-fixture') RETURNING id");
+    const { rows: [requester, approver] } = await pool.query(`INSERT INTO users(email,name,password_hash) VALUES
+      ('requester@example.invalid','Requester','fixture'), ('approver@example.invalid','Approver','fixture') RETURNING id,email`);
+    await pool.query("INSERT INTO memberships(company_id,user_id,role) VALUES ($1,$2,'it_manager'), ($1,$3,'it_manager')",
+      [company.id, requester.id, approver.id]);
+    const addChange = async (number, version) => (await pool.query(`INSERT INTO changes
+      (company_id,number,title,description,requester_id,owner_id,type,risk,implementation_plan,test_plan,rollback_plan,status,version,outcome)
+      VALUES ($1,$2,'Fixture change','Fictional change',$3,$3,'normal',1,'Install','Verify','Revert','pending_approval',$4,'Recorded during planning')
+      RETURNING id`, [company.id, number, requester.id, version])).rows[0].id;
+    const addAudit = (change, action, details, time) => pool.query(`INSERT INTO change_audit
+      (company_id,change_id,actor_user_id,action,details,created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+    [company.id, change, requester.id, action, details, time]);
+    const addNotice = async (change, version, time) => (await pool.query(`INSERT INTO delivery_jobs
+      (company_id,kind,event_key,payload,created_at) VALUES ($1,'change_approval',$2,$3,$4) RETURNING id`,
+    [company.id, `change-approval:${change}:${version}:${approver.id}`,
+      seal({ email: approver.email, subject: 'Approval required', text: 'Fictional change' }), time])).rows[0].id;
+
+    const submittedAt = '2026-01-01T00:00:02Z';
+    const reapprovedAt = '2026-01-01T00:00:01Z'; // Transaction began earlier while waiting for the change lock.
+    const editedAt = '2026-01-01T00:00:03Z';
+    const addLegacyHistory = async (number, reapproval) => {
+      const change = await addChange(number, reapproval ? 4 : 3);
+      await addAudit(change, 'change.updated', { status: 'pending_approval' }, submittedAt);
+      const first = await addNotice(change, 2, submittedAt);
+      let replacement;
+      if (reapproval) {
+        await addAudit(change, 'change.material_edit', { risk: 2 }, reapprovedAt);
+        if (reapproval === 'queued') replacement = await addNotice(change, 3, reapprovedAt);
+      }
+      await addAudit(change, 'change.updated', { outcome: 'Recorded during planning' }, editedAt);
+      return { first, replacement };
+    };
+    const original = await addLegacyHistory('FIXTURE-1');
+    const superseded = await addLegacyHistory('FIXTURE-2', 'queued');
+    const unmatched = await addLegacyHistory('FIXTURE-3', 'no-recipient');
+
+    await migrate(drizzle(pool), { migrationsFolder: './drizzle' });
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+      import { getSql } from './db/client.ts';
+      import { runJobs } from './lib/jobs/worker.ts';
+      import { assertSigned } from './tests/managed-mail-fixture.mjs';
+      const calls = [];
+      try {
+        await runJobs(async (_url, init) => {
+          calls.push([init.method, assertSigned(init).get('idempotency-key'), JSON.parse(init.body).to]);
+          return Response.json({ status: 'accepted', provider_message_id: 'fixture-approval-receipt' });
+        }, process.env.FIXTURE_COMPANY_ID);
+        console.log(JSON.stringify(calls));
+      } finally { await getSql().end(); }
+    `], { env: { ...process.env, DATABASE_URL: databaseUrl, FIXTURE_COMPANY_ID: company.id } });
+    const calls = JSON.parse(stdout);
+    assert.deepEqual(calls.sort(), [original.first, superseded.replacement]
+      .map(id => ['POST', id, [approver.email]]).sort());
+    const { rows } = await pool.query('SELECT id,status FROM delivery_jobs WHERE company_id=$1', [company.id]);
+    assert.deepEqual(Object.fromEntries(rows.map(({ id, status }) => [id, status])), {
+      [original.first]: 'accepted', [superseded.first]: 'held',
+      [superseded.replacement]: 'accepted', [unmatched.first]: 'held',
+    });
+  });
+});
 
 test('migrating imported placeholders preserves enrolled access and retires pending credentials', async () => {
   await withDatabaseBefore('0025_import_invitation_state', async (pool) => {
