@@ -27,7 +27,7 @@ export default function AppHeader({ name, email, role, children }: { name?: stri
   const refreshHome = useCallback(() => router.refresh(), [router]);
   useSessionResume(name && pathname === '/' ? refreshHome : null);
   if (['/login','/setup','/forgot-password','/reset','/invitations'].some(path => pathname === path || pathname.startsWith(path + '/'))) return children;
-  const brand = <span className="appBrand"><span data-ui="brand-mark" aria-hidden="true"><ProductMark /></span><span data-ui="brand-name">Relay</span></span>;
+  const brand = <span className="appBrand"><span data-ui="brand-mark" aria-hidden="true"><ProductMark /></span><span data-ui="brand-name">IT Service Desk</span></span>;
   if (!name) return <><header className="appHeader"><Link href="/">{brand}</Link></header>{children}</>;
   const active = destinations.find(([href]) => pathname === href || pathname.startsWith(href + '/'));
   const links = <nav aria-label="Main navigation">{destinations.map(([href,label,path]) =>
@@ -40,7 +40,7 @@ export default function AppHeader({ name, email, role, children }: { name?: stri
     <div className="relay-content">
       <header className="appHeader" data-ui="shell-header">
         <Drawer brand={brand}>{links}</Drawer>
-        <nav aria-label="Breadcrumb"><Link href="/">Relay</Link> / <span aria-current="page">{active?.[1] ?? 'Workspace'}</span></nav>
+        <nav aria-label="Breadcrumb"><Link href="/">IT Service Desk</Link> / <span aria-current="page">{active?.[1] ?? 'Workspace'}</span></nav>
         <SignOutButton name={name} email={email} role={role} />
       </header>
       <SignedInWorkspaceContext value={true}>{children}</SignedInWorkspaceContext>

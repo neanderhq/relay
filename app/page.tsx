@@ -24,7 +24,7 @@ export default async function Home() {
   const needsSetup = !current && Boolean(process.env.DATABASE_URL) && await setupIsOpen();
   return <main className="workspace">
     <header className="workspaceHeader">
-      <div><p className="eyebrow">Relay ITSM workspace</p><h1>Work clearly. Resolve reliably.</h1><p className="lede">A shared service desk for your people, requests, and operational work.</p></div>
+      <div><p className="eyebrow">IT Service Desk ITSM workspace</p><h1>Work clearly. Resolve reliably.</h1><p className="lede">A shared service desk for your people, requests, and operational work.</p></div>
       <div className="identity" aria-label="Current authentication state">
         <span className={`statusDot ${current ? 'signedIn' : ''}`} aria-hidden="true" />
         <div className="identityDetails">
@@ -32,9 +32,9 @@ export default async function Home() {
             <strong>{current.publicUser.name}</strong>
             <span>{current.publicUser.role.replace('_', ' ')} · signed in</span>
           </> : <>
-            <strong>{needsSetup ? 'First time here?' : 'Sign in to Relay'}</strong>
-            <span>{needsSetup ? 'The project owner can set up the company workspace.' : 'Use your Relay account to access company data.'}</span>
-            {needsSetup && <Button asChild><Link href="/setup">Set up Relay</Link></Button>}
+            <strong>{needsSetup ? 'First time here?' : 'Sign in to IT Service Desk'}</strong>
+            <span>{needsSetup ? 'The project owner can set up the company workspace.' : 'Use your IT Service Desk account to access company data.'}</span>
+            {needsSetup && <Button asChild><Link href="/setup">Set up IT Service Desk</Link></Button>}
             <Link href="/login">Sign in</Link>
             <Link href="/forgot-password">Forgot your password?</Link>
           </>}
@@ -49,8 +49,8 @@ export default async function Home() {
       <div><h2>Get IT help</h2><p>Send a request and follow replies from your IT team.</p></div>
       <Button asChild><Link href="/tickets#submit-request">Submit a request</Link></Button>
     </section>}
-    <section className="moduleGrid" aria-label="Relay modules">{modules.map(([name, description, ready]) => <article className={`moduleCard ${ready ? 'ready' : 'planned'}`} key={name}><div className="moduleTop"><h2>{name}</h2><span>{ready ? 'Available' : 'Planned'}</span></div><p>{description}</p>{name === 'Tickets' && <Link href="/tickets">Open ticket workspace →</Link>}{name === 'Catalog' && <Link href="/catalog">Open service catalog →</Link>}{name === 'SLAs' && <Link href="/settings/sla">Configure SLA policies →</Link>}{name === 'Assets' && <Link href="/assets">Open asset register →</Link>}{name === 'Problems' && <Link href="/problems">Open problem register →</Link>}{name === 'Changes' && <Link href="/changes">Open change register →</Link>}{name === 'People' && <Link href="/people">Manage people →</Link>}{name === 'Knowledge' && <Link href="/knowledge">Open knowledge →</Link>}{name === 'Reports' && <Link href="/reports">Open reports →</Link>}</article>)}</section>
-    {current?.membership.role === 'admin' && <><p><Link href="/settings/recovery">Manage administrator recovery email →</Link></p><p role="status" className="break-all">{process.env.NEANDER_EMAIL_INBOUND_ADDRESS?.trim() ? 'Email requests to ' + process.env.NEANDER_EMAIL_INBOUND_ADDRESS.trim() : 'Email replies are available in the published inbox. You can reply in Relay now.'}</p></>}
-    <footer><span>Relay</span><span>Private workspace · company-scoped access</span></footer>
+    <section className="moduleGrid" aria-label="IT Service Desk modules">{modules.map(([name, description, ready]) => <article className={`moduleCard ${ready ? 'ready' : 'planned'}`} key={name}><div className="moduleTop"><h2>{name}</h2><span>{ready ? 'Available' : 'Planned'}</span></div><p>{description}</p>{name === 'Tickets' && <Link href="/tickets">Open ticket workspace →</Link>}{name === 'Catalog' && <Link href="/catalog">Open service catalog →</Link>}{name === 'SLAs' && <Link href="/settings/sla">Configure SLA policies →</Link>}{name === 'Assets' && <Link href="/assets">Open asset register →</Link>}{name === 'Problems' && <Link href="/problems">Open problem register →</Link>}{name === 'Changes' && <Link href="/changes">Open change register →</Link>}{name === 'People' && <Link href="/people">Manage people →</Link>}{name === 'Knowledge' && <Link href="/knowledge">Open knowledge →</Link>}{name === 'Reports' && <Link href="/reports">Open reports →</Link>}</article>)}</section>
+    {current?.membership.role === 'admin' && <><p><Link href="/settings/recovery">Manage administrator recovery email →</Link></p><p role="status" className="break-all">{process.env.NEANDER_EMAIL_INBOUND_ADDRESS?.trim() ? 'Email requests to ' + process.env.NEANDER_EMAIL_INBOUND_ADDRESS.trim() : 'Email replies are available in the published inbox. You can reply in IT Service Desk now.'}</p></>}
+    <footer><span>IT Service Desk</span><span>Private workspace · company-scoped access</span></footer>
   </main>;
 }

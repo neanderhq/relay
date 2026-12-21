@@ -15,13 +15,13 @@ export async function firstPublisherEmail() {
   const address = process.env.NEANDER_AUTH_FIRST_PUBLISHER_URL;
   if (!address) {
     const helper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
-    if (!helper) throw new PublisherSetupError(503, 'Publish or open a managed Preview in Neander before setting up Relay.');
+    if (!helper) throw new PublisherSetupError(503, 'Publish or open a managed Preview in Neander before setting up IT Service Desk.');
     let email: string | null;
     try {
       const { requestPreviewOwner } = requireRuntime(helper) as { requestPreviewOwner: () => Promise<string | null> };
       email = await requestPreviewOwner();
     } catch { throw new IdentityUnavailable(); }
-    if (!email) throw new PublisherSetupError(403, 'Only the project owner can set up Relay in Preview.');
+    if (!email) throw new PublisherSetupError(403, 'Only the project owner can set up IT Service Desk in Preview.');
     return email;
   }
   const mode = process.env.NEANDER_AUTH_CREDENTIAL_MODE;
@@ -96,5 +96,5 @@ export async function verifyPublisherClaim(email: string, code: string) {
 
 export async function setPublisherPassword(publisher: Awaited<ReturnType<typeof verifyPublisherClaim>>, password: string) {
   const updated = await identityRequest(publisher.identity, 'update', { idToken: publisher.idToken, password, returnSecureToken: true });
-  if (!updated.ok) throw new PublisherSetupError(401, 'Request a new sign-in link to finish setting up Relay.');
+  if (!updated.ok) throw new PublisherSetupError(401, 'Request a new sign-in link to finish setting up IT Service Desk.');
 }

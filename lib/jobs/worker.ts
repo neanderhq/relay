@@ -50,8 +50,8 @@ export function renderEmail(subject: string, text: string, actionUrl?: string, a
   }
   const textAction = action ? `\n\n${actionLabel}: ${actionUrl}` : '';
   return {
-    text: `Relay\n\n${subject}\n\n${text}${textAction}`,
-    html: `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937"><p style="font-weight:bold">Relay</p><h1>${escapeHtml(subject)}</h1><p>${safe}</p>${action}<small>Sent by Relay.</small></body></html>`,
+    text: `IT Service Desk\n\n${subject}\n\n${text}${textAction}`,
+    html: `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f2937"><p style="font-weight:bold">Relay</p><h1>${escapeHtml(subject)}</h1><p>${safe}</p>${action}<small>Sent by IT Service Desk.</small></body></html>`,
   };
 }
 

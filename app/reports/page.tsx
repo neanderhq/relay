@@ -60,7 +60,7 @@ export default function Reports() {
 
   return (
     <main className="ticketWorkspace">
-      <Link href="/">← Relay workspace</Link>
+      <Link href="/">← IT Service Desk workspace</Link>
       <h1>Reports</h1>
       <p>Company operational reports and auditable exports.</p>
       {message && <p role="status">{message}</p>}
