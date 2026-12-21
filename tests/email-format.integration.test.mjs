@@ -36,7 +36,7 @@ test('uses branded HTML and text with authorized actions for managed mail', asyn
 
   const authoredBody = JSON.parse(submissions.get(authoredJob.id));
   assert.equal(authoredBody.subject, 'Original <subject> & detail');
-  assert.equal(authoredBody.text, 'Relay\n\n' + authoredBody.subject + '\n\n' + authored);
+  assert.equal(authoredBody.text, 'IT Service Desk\n\n' + authoredBody.subject + '\n\n' + authored);
   assert.match(authoredBody.html, /Original &lt;subject&gt; &amp; detail/);
   assert.match(authoredBody.html, /Hi Ren,<br><br>Use &lt;the spare&gt; in Düsseldorf\.  Thank you\./);
   assert.doesNotMatch(authoredBody.html, /<a href=/);
