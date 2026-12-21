@@ -236,11 +236,13 @@ test('change approval mail checks current membership and role and reconciles pri
   assert.deepEqual(initialSubmissions, [['POST', interrupted, [member.email]]]);
 
   const demoted = await addApprover();
+  const moved = await addApprover();
   const eligible = await addApprover();
   const queued = await submitChange('FIXTURE-2');
-  assert.equal(queued.size, 3);
+  assert.equal(queued.size, 4);
   await sql`update memberships set active=false where company_id=${companyId} and user_id=${member.id}`;
   await sql`update memberships set role='technician' where company_id=${companyId} and user_id=${demoted.id}`;
+  await sql`update users set email=${`new-${moved.email}`} where id=${moved.id}`;
   await sql`update delivery_jobs set next_at=now() where id=${interrupted}`;
 
   const submissions = [];
@@ -258,11 +260,12 @@ test('change approval mail checks current membership and role and reconciles pri
   await runJobs(provider, companyId);
   assert.equal(await status(queued.get(member.email)), 'held');
   assert.equal(await status(queued.get(demoted.email)), 'held');
+  assert.equal(await status(queued.get(moved.email)), 'held');
   assert.equal(await status(queued.get(eligible.email)), 'accepted');
   assert.equal(await status(interrupted), 'uncertain');
 
   await sql`update memberships set active=true where company_id=${companyId} and user_id=${member.id}`;
-  await sql`update delivery_jobs set next_at=now() where id=${interrupted}`;
+  await sql`update delivery_jobs set status='processing', managed_claim=${randomUUID()}, next_at=now() where id=${interrupted}`;
   await runJobs(provider, companyId);
   assert.equal(await status(interrupted), 'accepted');
   assert.deepEqual(submissions, [[queued.get(eligible.email), [eligible.email]]]);

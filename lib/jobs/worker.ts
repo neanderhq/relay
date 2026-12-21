@@ -37,6 +37,15 @@ async function canHoldUnsubmittedMail(job: Job) {
     await hasOnlyRejectedSubmissions(getDb(), job.id, job.attempts, true);
 }
 
+async function approvalReceiptOnly(job: Job) {
+  if (job.has_delivery_evidence || job.previous_status === 'uncertain') return true;
+  if (job.previous_status !== 'processing' || !job.managed_request) return false;
+  // A reclaimed lease may have interrupted an earlier receipt-only lookup.
+  const [attempt] = await getDb().select({ id: deliveryAttempts.id }).from(deliveryAttempts)
+    .where(and(eq(deliveryAttempts.jobId, job.id), eq(deliveryAttempts.status, 'uncertain'))).limit(1);
+  return Boolean(attempt);
+}
+
 async function approvalRecipientEligible(job: Job, claim: string, body: BodyInit | null | undefined) {
   // Both producers already bind the approval record and recipient in the event key.
   // Use that binding for jobs queued before this check was added as well.
@@ -133,7 +142,7 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
   let send = transport;
   const approvalNotice = job.kind === 'approval' || job.kind === 'change_approval';
   const receiptOnly = lookupOnly || job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5) ||
-    (approvalNotice && (job.has_delivery_evidence || job.previous_status === 'uncertain'));
+    (approvalNotice && await approvalReceiptOnly(job));
   if (!receiptOnly) {
     let payload: MailPayload | undefined;
     if (!job.managed_request || job.kind === 'ticket_reply') {
@@ -146,7 +155,6 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
         return { status: 'failed', detail: 'Unable to decrypt or validate mail payload', noAttempt: true };
       }
     }
-    // Staff-composed mail uses toAddress, including jobs queued before recipient IDs were stored.
     if (approvalNotice) {
       send = async (url, init) => {
         // The signer has finished. Check current eligibility immediately before a submission.
@@ -154,6 +162,7 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
         return transport(url, init);
       };
     } else if (job.kind === 'ticket_reply' && payload?.toAddress !== undefined) {
+      // Staff-composed mail uses toAddress, including jobs queued before recipient IDs were stored.
       const { recipientUserId, toAddress } = payload;
       if (typeof recipientUserId !== 'string' || typeof toAddress !== 'string') {
         return await canHoldUnsubmittedMail(job) ? staffMailHeld : reconcile(job, claim, transport, true);
