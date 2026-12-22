@@ -129,7 +129,7 @@ test('native identity retains Relay IDs, invitation claims and scoped recovery',
   assert.equal(await acceptInvitation(token, 'Jamie', nextPassword), null);
   const [second] = await sql`insert into companies(name,slug) values('Second company','second-company') returning id`;
   const secondInvite = await invite(second.id, employeeEmail, 'approver');
-  await assert.rejects(acceptInvitation(secondInvite, 'Jamie', nextPassword), /existing IT Service Desk password/);
+  await assert.rejects(acceptInvitation(secondInvite, 'Jamie', nextPassword), /existing Neander IT Service Desk password/);
   const otherMembership = await acceptInvitation(secondInvite, 'Jamie', password);
   assert.equal((await getSession(otherMembership.token, second.id)).publicUser.id, employeeId);
   assert.equal((await getSession(otherMembership.token, second.id)).membership.role, 'approver');

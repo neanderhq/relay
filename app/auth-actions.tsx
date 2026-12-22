@@ -11,7 +11,7 @@ export function WorkspaceStartHeading() {
     sessionStorage.removeItem('relay-focus-new-workspace');
     heading.current?.focus();
   }, []);
-  return <h2 ref={heading} tabIndex={-1}>Bring your team into IT Service Desk</h2>;
+  return <h2 ref={heading} tabIndex={-1}>Bring your team into Neander IT Service Desk</h2>;
 }
 
 export default function SignOutButton({ name, email, role }: { name: string; email?: string; role?: string }) {

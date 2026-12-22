@@ -60,7 +60,7 @@ export default function Reports() {
 
   return (
     <main className="ticketWorkspace">
-      <Link href="/">← IT Service Desk workspace</Link>
+      <Link href="/">← Neander IT Service Desk workspace</Link>
       <h1>Reports</h1>
       <p>Company operational reports and auditable exports.</p>
       {message && <p role="status">{message}</p>}

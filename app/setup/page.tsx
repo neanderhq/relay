@@ -8,5 +8,5 @@ export const metadata = { referrer: 'no-referrer' } as const;
 
 export default async function SetupPage() {
   if (await setupIsOpen()) return <SetupForm />;
-  return <AuthFrame><h1>IT Service Desk is ready</h1><p className="authIntro">A company workspace already exists.</p><Link className="authButtonLink" href="/login">Sign in</Link></AuthFrame>;
+  return <AuthFrame><h1>Neander IT Service Desk is ready</h1><p className="authIntro">A company workspace already exists.</p><Link className="authButtonLink" href="/login">Sign in</Link></AuthFrame>;
 }

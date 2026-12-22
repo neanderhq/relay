@@ -1,7 +1,7 @@
 contract_version: 1
 minimum_neander_release: "2026.12.1797358504"
 id: relay
-title: IT Service Desk
+title: Neander IT Service Desk
 description: |
   **Give every request a clear path to resolution.**
 

@@ -1,14 +1,14 @@
-# IT Service Desk
+# Neander IT Service Desk
 
-IT Service Desk is an open-source IT service-desk application for employee requests, incident queues, approvals, assets and shared knowledge. It has its own branding and implementation.
+Neander IT Service Desk is an open-source IT service-desk application for employee requests, incident queues, approvals, assets and shared knowledge. It has its own branding and implementation.
 
-![IT Service Desk workspace](.neander/thumbnail.png)
+![Neander IT Service Desk workspace](.neander/thumbnail.png)
 
 ## Use with Neander
 
-IT Service Desk is a reusable [Neander](https://neander.ai) template. Selecting it seeds an ordinary project from a pinned source revision with fresh Git history. Normal Publish uses a verified application image and runs PostgreSQL migrations. Open **Set up IT Service Desk** and request a sign-in link at the email address you published with in Neander. Use the link to create your company and administrator. The separately seeded fictional workspace remains available for evaluation. Continue by prompting Neander to edit your project, then republish normally.
+Neander IT Service Desk is a reusable [Neander](https://neander.ai) template. Selecting it seeds an ordinary project from a pinned source revision with fresh Git history. Normal Publish uses a verified application image and runs PostgreSQL migrations. Open **Set up Neander IT Service Desk** and request a sign-in link at the email address you published with in Neander. Use the link to create your company and administrator. The separately seeded fictional workspace remains available for evaluation. Continue by prompting Neander to edit your project, then republish normally.
 
-Neander provisions a Google Identity Platform tenant for IT Service Desk. It verifies passwords and binds sign-in to that tenant. IT Service Desk keeps each existing user ID, company membership, role and session. Seeded and earlier local accounts prove their existing password once to enroll. After enrollment, their local hash is cleared. The app still owns invitation and recovery links and permissions.
+Neander provisions a Google Identity Platform tenant for Neander IT Service Desk. It verifies passwords and binds sign-in to that tenant. Neander IT Service Desk keeps each existing user ID, company membership, role and session. Seeded and earlier local accounts prove their existing password once to enroll. After enrollment, their local hash is cleared. The app still owns invitation and recovery links and permissions.
 
 This public repository contains the app, publishing recipe, sample data and credential-free CI. Neander's private publisher verifies committed source, scans the built image and registers completed releases. Images are stored in Artifact Registry and release metadata/gallery assets in Cloud Storage; source remains on GitHub. No provider account or live company data is included.
 
@@ -53,13 +53,13 @@ NEANDER_TEMPLATE_TEST_DATABASE_URL=postgresql://relay:relay_local_only@127.0.0.1
 
 ## Email and background work
 
-Neander supplies the managed email API and a published inbox address. IT Service Desk’s administrator can see the address on the home page. Active company members can email plain-text requests to that address and reply to public ticket notifications. Attachments are handled in IT Service Desk. Preview supports outbound receipts and app replies.
+Neander supplies the managed email API and a published inbox address. Neander IT Service Desk’s administrator can see the address on the home page. Active company members can email plain-text requests to that address and reply to public ticket notifications. Attachments are handled in Neander IT Service Desk. Preview supports outbound receipts and app replies.
 
-IT Service Desk stores a stable send key and the request it submitted. A queued receipt records the platform job. An accepted receipt records SES acceptance. An uncertain result can resolve later. Neander may submit an uncertain email once more, so a recipient can see two copies. Historical attempts with an unknown outcome require reconciliation under their original provider evidence.
+Neander IT Service Desk stores a stable send key and the request it submitted. A queued receipt records the platform job. An accepted receipt records SES acceptance. An uncertain result can resolve later. Neander may submit an uncertain email once more, so a recipient can see two copies. Historical attempts with an unknown outcome require reconciliation under their original provider evidence.
 
-To confirm an unsent staff message queued before recipient IDs were recorded, submit its original `idempotencyKey`, `subject`, `body`, and `ticketId` if present to `POST /api/mail/outbound?companyId=…`. Include `reauthorizeLegacy: true` and the `userId` of the active company member you have verified should receive that message. Relay requires the saved address to match the selected account and applies the usual staff and ticket access checks. If the original details match, Relay requeues the original job when no submission was recorded or when the attempt history shows only definite request-format rejections. A retry keeps the original send key and any frozen request.
+To confirm an unsent staff message queued before recipient IDs were recorded, submit its original `idempotencyKey`, `subject`, `body`, and `ticketId` if present to `POST /api/mail/outbound?companyId=…`. Include `reauthorizeLegacy: true` and the `userId` of the active company member you have verified should receive that message. Neander IT Service Desk requires the saved address to match the selected account and applies the usual staff and ticket access checks. If the original details match, Neander IT Service Desk requeues the original job when no submission was recorded or when the attempt history shows only definite request-format rejections. A retry keeps the original send key and any frozen request.
 
-Neander supplies the recurring schedule. IT Service Desk registers a one-minute tick that checks delivery receipts, reads the published inbox, and runs its existing SLA and asset work. An inbox scan checkpoints progress across ticks and starts a new sweep at the end.
+Neander supplies the recurring schedule. Neander IT Service Desk registers a one-minute tick that checks delivery receipts, reads the published inbox, and runs its existing SLA and asset work. An inbox scan checkpoints progress across ticks and starts a new sweep at the end.
 
 ## License
 

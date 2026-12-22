@@ -47,7 +47,7 @@ async function ticketForMailThread(tx: DatabaseExecutor, companyId: string, inpu
         and(eq(deliveryJobs.status, 'accepted'), inArray(deliveryJobs.providerId, providerIds))))) : [];
   const subject = input.subject.match(/\[ticket:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i)?.[1]?.toLowerCase();
   const candidates = new Set([input.ticketAlias, subject, ...outbound.map(row => row.ticketId)].filter(Boolean));
-  if (candidates.size > 1) throw new InboundMessageError('Message references multiple IT Service Desk tickets');
+  if (candidates.size > 1) throw new InboundMessageError('Message references multiple Neander IT Service Desk tickets');
   return [...candidates][0];
 }
 
@@ -70,7 +70,7 @@ export async function ingestInboundInTransaction(tx: DatabaseExecutor, companyId
     throw new InboundMessageError('Sender may not reply to this ticket');
   }
   if (!ticket && (input.subject.length > 200 || input.body.length > 5000)) {
-    throw new InboundMessageError('Incoming request exceeds IT Service Desk’s ticket field limits');
+    throw new InboundMessageError('Incoming request exceeds Neander IT Service Desk’s ticket field limits');
   }
 
   const [mail] = await tx.insert(mailboxMessages).values({
@@ -102,9 +102,9 @@ export async function ingestInboundInTransaction(tx: DatabaseExecutor, companyId
   if (!ticket || sender.id === ticket.requesterId) {
     await queueMail(tx, companyId, 'auto_receipt', `auto-receipt:${input.messageId}`, {
       email, subject: `We received your message about ticket ${ticketId}`,
-      preview: ticket ? 'IT Service Desk added your reply to the ticket.' : 'The service desk opened a ticket for your request.',
-      text: ticket ? `Your message was added to ticket ${ticketId}. IT Service Desk support will follow up there.`
-        : `Your request was received as ticket ${ticketId}. IT Service Desk support will follow up there.`,
+      preview: ticket ? 'Neander IT Service Desk added your reply to the ticket.' : 'The service desk opened a ticket for your request.',
+      text: ticket ? `Your message was added to ticket ${ticketId}. Neander IT Service Desk support will follow up there.`
+        : `Your request was received as ticket ${ticketId}. Neander IT Service Desk support will follow up there.`,
     });
   }
   const [message] = await tx.update(mailboxMessages).set({ ticketId }).where(eq(mailboxMessages.id, mail.id)).returning();
@@ -155,7 +155,7 @@ async function queueOutbound(tx: DatabaseExecutor, companyId: string, recipientU
   if (existing) return { ...existing, ...input };
   const [queued] = await queueMail(tx, companyId, 'ticket_reply', input.idempotencyKey, {
     toAddress: input.toAddress, recipientUserId, subject: input.subject, body: input.body,
-    preview: 'A message from your IT Service Desk service desk.', ticketId: input.ticketId ?? null,
+    preview: 'A message from your Neander IT Service Desk service desk.', ticketId: input.ticketId ?? null,
   });
   const [job] = await tx.select().from(deliveryJobs).where(queued ? eq(deliveryJobs.id, queued.id) : jobKey);
   return { ...job, ...input };

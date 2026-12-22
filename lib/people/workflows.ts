@@ -14,8 +14,8 @@ export async function inviteInTransaction(tx: DatabaseExecutor, companyId: strin
   const invitationHours = 48;
   const [invitation] = await tx.insert(invitations).values({ companyId, email, role, invitedBy: actorUserId, tokenHash: tokenDigest(token), expiresAt: new Date(Date.now() + invitationHours * 3600000) }).returning();
   await queueMail(tx, companyId, 'invitation', key, {
-    email, subject: 'Invitation to IT Service Desk', preview: 'Accept your invitation to the service desk.',
-    text: `You’ve been invited to join IT Service Desk. This invitation expires in ${invitationHours} hours.`,
+    email, subject: 'Invitation to Neander IT Service Desk', preview: 'Accept your invitation to the service desk.',
+    text: `You’ve been invited to join Neander IT Service Desk. This invitation expires in ${invitationHours} hours.`,
     actionUrl: `${publicOrigin()}/invitations/accept?token=${encodeURIComponent(token)}`,
     actionLabel: 'Accept invitation', invitationId: invitation.id, tokenHash: invitation.tokenHash,
   });

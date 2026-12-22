@@ -61,7 +61,7 @@ export default function Knowledge() {
 
   const isStaff = !!me && staff.includes(me.role);
 
-  return <main className="ticketWorkspace"><Link href="/">← IT Service Desk workspace</Link>
+  return <main className="ticketWorkspace"><Link href="/">← Neander IT Service Desk workspace</Link>
     <h1>Knowledge</h1>
     <p>Browse articles and move drafts through review before publication.</p>
     {message && <p role="status" aria-live="polite">{message}</p>}

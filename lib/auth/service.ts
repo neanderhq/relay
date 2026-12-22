@@ -174,8 +174,8 @@ export async function requestRecovery(email: string) {
     const token = newOpaqueToken();
     const recovery = await issueRecoveryToken(tx, user.id, token);
     await queueMail(tx, member.companyId, 'password_reset', publicRecoveryJobPrefix + recovery.id, {
-      email: user.email, subject: 'Reset your IT Service Desk password', preview: 'Choose a new password for your account.',
-      text: `Use this link to reset your IT Service Desk password. It expires in ${recoveryTokenHours} hours.\n\nIf you didn’t request a reset, you can ignore this email.`,
+      email: user.email, subject: 'Reset your Neander IT Service Desk password', preview: 'Choose a new password for your account.',
+      text: `Use this link to reset your Neander IT Service Desk password. It expires in ${recoveryTokenHours} hours.\n\nIf you didn’t request a reset, you can ignore this email.`,
       actionUrl: `${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,
       actionLabel: 'Reset password', recoveryId: recovery.id,
     });
@@ -207,8 +207,8 @@ export async function requestBreakGlassRecovery(companyId: string) {
     await tx.update(sessions).set({ revokedAt: now }).where(and(eq(sessions.userId, owner.userId), isNull(sessions.revokedAt)));
     await tx.insert(peopleAudit).values({ companyId, actorUserId: owner.userId, targetUserId: owner.userId, action: 'recovery.break_glass_requested', details: { recoveryTokenId: recovery.id, expiresAt: recovery.expiresAt.toISOString() } });
     await queueMail(tx, companyId, 'password_reset', `break-glass:${recovery.id}`, {
-      email: owner.email, subject: 'IT Service Desk administrator recovery', preview: 'Recover access to your administrator account.',
-      text: `Use this link to reset your IT Service Desk administrator password. It expires in ${recoveryTokenHours} hours.`,
+      email: owner.email, subject: 'Neander IT Service Desk administrator recovery', preview: 'Recover access to your administrator account.',
+      text: `Use this link to reset your Neander IT Service Desk administrator password. It expires in ${recoveryTokenHours} hours.`,
       actionUrl: `${publicOrigin()}/reset?token=${encodeURIComponent(token)}`,
       actionLabel: 'Reset administrator password', recoveryId: recovery.id,
     });
@@ -292,14 +292,14 @@ export async function acceptInvitation(token: string, name: string, password: st
     const pendingOnly = accountMemberships.length > 0 && accountMemberships.every((member) => member.awaitingInvitation);
     if (pendingOnly && !pending) return null;
     // An invitation grants a membership. It cannot replace an existing account's credentials.
-    if (existing && !existing.active && !pendingOnly) throw new Error('Sign in with your existing IT Service Desk password to accept this invitation');
+    if (existing && !existing.active && !pendingOnly) throw new Error('Sign in with your existing Neander IT Service Desk password to accept this invitation');
     const enrolling = !existing || (pendingOnly && !existing.managedIdentity);
     if (enrolling && (!name.trim() || name.length > 200)) throw new Error('Name is required');
     const identity = managedIdentity();
     const credentials = enrolling
       ? await initializePassword(identity, existing ?? { email, name: name.trim(), managedIdentity: null }, password)
       : await authenticatePassword(identity, existing, password);
-    if (!credentials) throw new Error('Sign in with your existing IT Service Desk password to accept this invitation');
+    if (!credentials) throw new Error('Sign in with your existing Neander IT Service Desk password to accept this invitation');
     const now = new Date();
     if (existing && (pendingOnly || credentials.managedIdentity !== existing.managedIdentity)) {
       await tx.update(users).set(pendingOnly ? { ...credentials, active: true, passwordChangedAt: now } : credentials).where(eq(users.id, existing.id));

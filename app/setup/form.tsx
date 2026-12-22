@@ -35,16 +35,16 @@ export default function SetupForm() {
       const body = code ? { ...Object.fromEntries(data), code } : { action: 'send-link', email: data.get('email') };
       const response = await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const result = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(result?.error ?? 'Unable to set up IT Service Desk. Check the connection and try again.');
+      if (!response.ok) throw new Error(result?.error ?? 'Unable to set up Neander IT Service Desk. Check the connection and try again.');
       if (code) {
         sessionStorage.setItem('relay-focus-new-workspace', '1');
         router.replace('/');
       } else setNotice('If this is the publisher’s address, check your email for a sign-in link.');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to set up IT Service Desk.'); }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to set up Neander IT Service Desk.'); }
     finally { setSubmitting(false); }
   }
   return <AuthFrame wide>
-    <h1 ref={heading} tabIndex={-1}>Set up IT Service Desk</h1><p className="authIntro">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
+    <h1 ref={heading} tabIndex={-1}>Set up Neander IT Service Desk</h1><p className="authIntro">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
     <form className="authForm" method="post" action="/api/setup" onSubmit={submit}>
       {code && <>
         <label>Company name<Input name="companyName" autoComplete="organization" maxLength={200} required /></label>
