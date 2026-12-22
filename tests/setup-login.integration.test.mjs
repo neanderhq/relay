@@ -199,7 +199,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   }
   const stale = await pausedClaim;
   assert.equal(stale.status, 409);
-  assert.deepEqual(await stale.json(), { error: 'Relay has already been set up' });
+  assert.deepEqual(await stale.json(), { error: 'Neander IT Service Desk has already been set up' });
 
   const setupCookie = created.headers.get('set-cookie');
   assert.match(setupCookie, /^relay_session=[^;]+;.*HttpOnly/);
