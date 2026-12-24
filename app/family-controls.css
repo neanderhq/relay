@@ -248,3 +248,6 @@ body [data-ui="shell-header"] {
   background-color: var(--background, Canvas);
 }
 main small { font-size: max(12px, .875em); }
+
+/* Product identity */
+[data-ui="brand-mark"] { background: #065f46; color: #fff; }
