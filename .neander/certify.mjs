@@ -108,6 +108,22 @@ try {
   assert.ok(ticketId);
   const stored = await (await app(`/api/tickets/${ticketId}${scope}`)).json();
   assert.equal(stored.ticket.subject, subject);
+  if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
+    async function createActor(role) {
+      const credentials = { email: `relay-${role}-${randomUUID()}@example.test`, password: `Relay-${randomUUID()}` };
+      await app(`/api/people${scope}`, {
+        method: 'POST', status: 201, body: { ...credentials, name: `Fictional Relay ${role}`, role },
+      });
+      return credentials;
+    }
+    const technician = await createActor('technician');
+    const requester = await createActor('requester');
+    const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: requester, anonymous: true });
+    const { verifyBrowser } = await import('/certification-browser/probe.mjs');
+    const { verifyResolutionSummary } = await import('/clone-browser.mjs');
+    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-resolution-summary' },
+      (page, check) => verifyResolutionSummary(page, check, { origin: origin.origin, companyId: company, technician }));
+  }
   const queued = await (await app(`/api/people/invitations${scope}`, {
     status: 201, method: 'POST', body: { email: inbox, role: 'requester' },
   })).json();
