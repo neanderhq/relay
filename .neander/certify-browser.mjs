@@ -1,29 +1,98 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 
-export async function verifyTicketActions(page, check, { origin, companyId, technician }) {
-  await verifyResolutionSummary(page, check, { origin, companyId, technician });
+export async function verifyServiceRequestAssignment(page, check, {
+  origin, technician, technicianId, technicianName, groupId, groupName, enableRouting,
+}) {
+  const waitForResponse = (method, path) => page.waitForResponse(response =>
+    response.request().method() === method && new URL(response.url()).pathname === path);
+  const summary = (assignee, group) => page.getByText(`Assignee: ${assignee} · Group: ${group}`, { exact: true });
+  const assigneeHelp = page.locator('#ticket-assignee-help');
+  const groupHelp = page.locator('#ticket-group-help');
+  const saveHelp = page.getByText('Choose any missing assignments below, then select Save ticket.');
+  const group = page.getByRole('combobox', { name: 'Group', exact: true });
+  const assignee = page.getByRole('combobox', { name: 'Assignee', exact: true });
 
-  const requesterCookies = await page.context().cookies(origin);
-  const scope = '?companyId=' + companyId;
-  const subject = 'Fictional spare keyboard request';
-  const created = await page.request.post(origin + '/api/tickets' + scope, {
-    headers: { origin },
-    data: { type: 'service_request', subject, description: 'A spare is needed for the meeting room.', impact: 4, urgency: 4 },
+  async function submitServiceTicket(subject) {
+    await Promise.all([
+      waitForResponse('GET', '/api/tickets/views'),
+      page.goto(`${origin}/tickets#submit-request`),
+    ]);
+    await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('service_request');
+    await page.getByRole('textbox', { name: 'Subject', exact: true }).fill(subject);
+    await page.getByRole('textbox', { name: 'Details', exact: true }).fill('Spare equipment for a fictional team.');
+    const [response] = await Promise.all([
+      waitForResponse('POST', '/api/tickets'),
+      page.getByRole('button', { name: 'Submit ticket', exact: true }).click(),
+    ]);
+    assert.equal(response.status(), 201, 'Submit a service ticket');
+    const { ticket } = await response.json();
+    await page.getByRole('link', { name: subject, exact: true }).waitFor();
+    assert.equal(ticket.type, 'service_request');
+    return ticket;
+  }
+
+  const ticket = await submitServiceTicket(`Fictional spare monitor ${randomUUID()}`);
+  const ticketPath = `/tickets/${ticket.id}`;
+  await page.getByRole('link', { name: 'service catalog', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Preferred model', exact: true }).fill('Fictional laptop for a shared desk');
+  await page.getByLabel('Needed by', { exact: true }).fill(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  await page.getByRole('textbox', { name: 'Business reason', exact: true }).fill('Equipment for a fictional training session');
+  const [submitted] = await Promise.all([
+    waitForResponse('POST', '/api/catalog'),
+    page.getByRole('button', { name: 'Submit for approval', exact: true }).click(),
+  ]);
+  assert.equal(submitted.status(), 201, 'Submit a catalog approval');
+  const { request } = await submitted.json();
+  const catalogRow = page.locator('li').filter({ has: page.locator(`a[href="/catalog/${request.id}"]`) });
+  const catalogHeader = page.locator('main > header');
+  await catalogRow.waitFor();
+  check('catalog-approval-tracked-separately',
+    request.status === 'pending_approval' &&
+    (await catalogRow.textContent()).includes('pending approval') &&
+    await catalogHeader.getByRole('link', { name: 'My requests', exact: true }).getAttribute('href') === '#my-requests' &&
+    await catalogHeader.getByRole('link', { name: 'Tickets', exact: true }).getAttribute('href') === '/tickets');
+
+  await page.goto(origin + ticketPath);
+  await summary('Unassigned', 'No group').waitFor();
+  check('requester-sees-no-staff-assignment-guidance',
+    await group.count() === 0 && await assignee.count() === 0 && await saveHelp.count() === 0);
+
+  await enableRouting();
+  const routed = await submitServiceTicket(`Fictional routed service request ${randomUUID()}`);
+  const signIn = await page.request.post(`${origin}/api/auth/sign-in`, {
+    headers: { origin }, data: technician,
   });
-  assert.equal(created.status(), 201, 'Requester opens a fictional service request');
-  const { ticket } = await created.json();
+  assert.equal(signIn.status(), 200, 'Sign in as the fictional technician');
+  assert.equal((await signIn.json()).user.role, 'technician');
 
-  const signedIn = await page.request.post(origin + '/api/auth/sign-in', { headers: { origin }, data: technician });
-  assert.equal(signedIn.status(), 200, 'Technician signs in to cancel the service request');
-  assert.equal((await signedIn.json()).user.role, 'technician');
-  await verifyTicketCancellation(page, check, { ticketId: ticket.id, subject });
+  await page.goto(`${origin}/tickets/${routed.id}`);
+  await summary(technicianName, 'No group').waitFor();
+  check('matched-rule-leaves-only-group-guidance',
+    routed.assigneeId === technicianId &&
+    await groupHelp.isVisible() && await assigneeHelp.count() === 0);
 
-  await page.context().addCookies(requesterCookies);
-  const response = await page.request.get(origin + '/api/tickets/' + ticket.id + scope);
-  assert.equal(response.status(), 200, 'Requester opens the cancelled ticket');
-  const { ticket: cancelled, messages } = await response.json();
-  check('requester-sees-cancellation-without-private-note', cancelled.status === 'cancelled' &&
-    cancelled.cancellationReason === 'A spare keyboard is now available' && messages.length === 0);
+  await page.goto(origin + ticketPath);
+  await summary('Unassigned', 'No group').waitFor();
+  check('no-rule-shows-both-manual-assignment-steps',
+    ticket.assigneeId === null &&
+    await saveHelp.isVisible() && await groupHelp.isVisible() && await assigneeHelp.isVisible() &&
+    await group.getAttribute('aria-describedby') === 'ticket-group-help' &&
+    await assignee.getAttribute('aria-describedby') === 'ticket-assignee-help');
+
+  await group.selectOption(groupId);
+  await assignee.selectOption(technicianId);
+  const [save] = await Promise.all([
+    waitForResponse('PATCH', `/api${ticketPath}`),
+    page.getByRole('button', { name: 'Save ticket', exact: true }).click(),
+  ]);
+  assert.equal(save.status(), 200, 'Save the manual assignment');
+  await summary(technicianName, groupName).waitFor();
+  await page.reload();
+  await summary(technicianName, groupName).waitFor();
+  check('manual-assignment-persists-after-reload',
+    await group.inputValue() === groupId && await assignee.inputValue() === technicianId &&
+    await groupHelp.count() === 0 && await assigneeHelp.count() === 0 && await saveHelp.count() === 0);
 }
 
 async function verifyResolutionSummary(page, check, { origin, companyId, technician }) {
@@ -134,7 +203,126 @@ async function verifyResolutionSummary(page, check, { origin, companyId, technic
     await page.getByText(privateNote, { exact: true }).count() === 0 && await summary.count() === 0);
 }
 
-async function verifyTicketCancellation(page, check, { ticketId, subject }) {
+async function verifyTicketLifecycle(page, check, { origin, companyId, technician }) {
+  const headers = { origin };
+  const scope = '?companyId=' + companyId;
+  const requesterCookies = await page.context().cookies(origin);
+  const subject = 'Fictional meeting room display incident';
+  const resolution = 'Replaced the display cable and confirmed the picture is stable.';
+  const created = await page.request.post(origin + '/api/tickets' + scope, {
+    headers,
+    data: { type: 'incident', subject, description: 'The meeting room display flickers.', impact: 2, urgency: 2 },
+  });
+  assert.equal(created.status(), 201, 'Requester creates a fictional incident');
+  const { ticket } = await created.json();
+  const detailPath = '/tickets/' + ticket.id;
+  const apiPath = '/api' + detailPath;
+  const apiUrl = origin + apiPath + scope;
+  const heading = page.getByRole('heading', { name: subject, exact: true });
+  const displayedStatus = page.locator('.ticketWorkspace > h1 + p');
+  const status = page.getByRole('combobox', { name: 'Status', exact: true });
+  const save = page.getByRole('button', { name: 'Save ticket', exact: true });
+  const confirmation = page.getByRole('status');
+  const guidance = page.locator('#ticket-status-help');
+  const closeNext = page.locator('#ticket-close-next');
+
+  async function readTicket() {
+    const response = await page.request.get(apiUrl);
+    assert.equal(response.status(), 200, 'Read the persisted ticket');
+    return (await response.json()).ticket;
+  }
+
+  async function saveStatus(value, expectedStatus, message) {
+    await status.selectOption(value);
+    const [response] = await Promise.all([
+      page.waitForResponse((result) => result.request().method() === 'PATCH' && new URL(result.url()).pathname === apiPath),
+      save.click(),
+    ]);
+    assert.equal(response.status(), expectedStatus, 'Save ticket status');
+    await confirmation.filter({ hasText: message }).waitFor();
+    await save.and(page.locator(':enabled')).waitFor();
+  }
+
+  await page.goto(origin + detailPath);
+  await heading.waitFor();
+  const forbidden = await page.request.patch(apiUrl, {
+    headers,
+    data: { version: ticket.version, status: 'closed', resolution },
+  });
+  check('requester-cannot-close', await status.count() === 0 && await save.count() === 0 &&
+    forbidden.status() === 403 && (await readTicket()).status === 'open');
+
+  const signedIn = await page.request.post(origin + '/api/auth/sign-in', { headers, data: technician });
+  assert.equal(signedIn.status(), 200, 'Technician signs in');
+  assert.equal((await signedIn.json()).user.role, 'technician');
+  await page.reload();
+  await status.waitFor();
+  check('status-labels-and-associated-guidance',
+    await status.locator('option[value="resolved"]').textContent() === 'Resolved' &&
+    await status.locator('option[value="closed"]').textContent() === 'Closed' &&
+    (await status.getAttribute('aria-describedby'))?.split(/\s+/).includes('ticket-status-help') === true &&
+    await guidance.isVisible() &&
+    /Resolved records the fix.*awaiting closure.*Closed completes the ticket/.test(await guidance.innerText()));
+
+  await saveStatus('resolved', 400, 'Resolution details are required');
+  check('resolution-required', (await readTicket()).status === 'open');
+
+  await page.getByRole('textbox', { name: 'Current resolution summary', exact: true }).fill(resolution);
+  await saveStatus('resolved', 200, 'Saved as Resolved.');
+  check('resolved-save-shows-separate-closure-step', await closeNext.isVisible() &&
+    /select Closed and save/.test(await closeNext.innerText()));
+
+  await page.reload();
+  await status.waitFor();
+  const resolved = await readTicket();
+  check('resolved-persists-without-closure', resolved.status === 'resolved' &&
+    resolved.resolution === resolution && Boolean(resolved.resolvedAt) && resolved.closedAt === null &&
+    await status.inputValue() === 'resolved' && await closeNext.isVisible() &&
+    (await displayedStatus.innerText()).endsWith(' · Resolved'));
+
+  await saveStatus('closed', 200, 'Saved as Closed.');
+  await page.reload();
+  await status.waitFor();
+  const closed = await readTicket();
+  check('closed-persists-after-separate-save', closed.status === 'closed' && Boolean(closed.closedAt) &&
+    closed.resolvedAt === resolved.resolvedAt && await status.inputValue() === 'closed' && await closeNext.count() === 0 &&
+    (await displayedStatus.innerText()).endsWith(' · Closed'));
+
+  await saveStatus('reopened', 200, 'Saved as Reopened.');
+  await page.reload();
+  await status.waitFor();
+  const reopened = await readTicket();
+  check('reopened-persists-and-clears-closure', reopened.status === 'reopened' &&
+    reopened.resolvedAt === null && reopened.closedAt === null && await status.inputValue() === 'reopened' &&
+    (await displayedStatus.innerText()).endsWith(' · Reopened'));
+  await page.context().addCookies(requesterCookies);
+}
+
+async function verifyServiceRequestCancellation(page, check, { origin, companyId, technician }) {
+  const requesterCookies = await page.context().cookies(origin);
+  const scope = '?companyId=' + companyId;
+  const subject = 'Fictional spare keyboard request';
+  const created = await page.request.post(origin + '/api/tickets' + scope, {
+    headers: { origin },
+    data: { type: 'service_request', subject, description: 'A spare is needed for the meeting room.', impact: 4, urgency: 4 },
+  });
+  assert.equal(created.status(), 201, 'Requester opens a fictional service request');
+  const { ticket } = await created.json();
+
+  const signedIn = await page.request.post(origin + '/api/auth/sign-in', { headers: { origin }, data: technician });
+  assert.equal(signedIn.status(), 200, 'Technician signs in to cancel the service request');
+  assert.equal((await signedIn.json()).user.role, 'technician');
+  await verifyTicketCancellation(page, check, { origin, ticketId: ticket.id, subject });
+
+  await page.context().addCookies(requesterCookies);
+  const response = await page.request.get(origin + '/api/tickets/' + ticket.id + scope);
+  assert.equal(response.status(), 200, 'Requester opens the cancelled ticket');
+  const { ticket: cancelled, messages } = await response.json();
+  check('requester-sees-cancellation-without-private-note', cancelled.status === 'cancelled' &&
+    cancelled.cancellationReason === 'A spare keyboard is now available' && messages.length === 0);
+}
+
+async function verifyTicketCancellation(page, check, { origin, ticketId, subject }) {
   const ticketPath = `/tickets/${ticketId}`;
   const heading = page.getByRole('heading', { name: subject, exact: true });
   const status = page.getByRole('combobox', { name: 'Status', exact: true });
@@ -154,7 +342,7 @@ async function verifyTicketCancellation(page, check, { ticketId, subject }) {
     return response;
   }
 
-  await page.goto(ticketPath);
+  await page.goto(origin + ticketPath);
   await heading.waitFor();
   check('open-ticket-guidance', await reason.count() === 0 &&
     await page.getByText('Select Cancelled to enter a required cancellation reason.').isVisible() &&
@@ -212,4 +400,10 @@ async function verifyTicketCancellation(page, check, { ticketId, subject }) {
   await heading.waitFor();
   check('cancellation-and-reason-persist', cancelSave.ok() && reload.ok() && cancelledTicket?.status === 'cancelled' &&
     cancelledTicket.cancellationReason === explanation && await status.inputValue() === 'cancelled');
+}
+
+export async function verifyTicketDetail(page, check, fixtures) {
+  await verifyResolutionSummary(page, check, fixtures);
+  await verifyTicketLifecycle(page, check, fixtures);
+  await verifyServiceRequestCancellation(page, check, fixtures);
 }

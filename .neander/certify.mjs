@@ -109,20 +109,36 @@ try {
   const stored = await (await app(`/api/tickets/${ticketId}${scope}`)).json();
   assert.equal(stored.ticket.subject, subject);
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
-    async function createActor(role) {
+    async function createActor(role, name, groupId) {
       const credentials = { email: `relay-${role}-${randomUUID()}@example.test`, password: `Relay-${randomUUID()}` };
-      await app(`/api/people${scope}`, {
-        method: 'POST', status: 201, body: { ...credentials, name: `Fictional Relay ${role}`, role },
+      const response = await app(`/api/people${scope}`, {
+        method: 'POST', status: 201, body: { ...credentials, name, role, groupId },
       });
-      return credentials;
+      return { credentials, person: (await response.json()).person };
     }
-    const technician = await createActor('technician');
-    const requester = await createActor('requester');
-    const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: requester, anonymous: true });
+    const group = await (await app(`/api/people${scope}`, {
+      method: 'POST', status: 201, body: { type: 'group', name: 'Service Desk' },
+    })).json();
+    const technicianName = 'Fictional Relay technician';
+    const technician = await createActor('technician', technicianName, group.id);
+    const requester = await createActor('requester', 'Fictional Relay requester');
+    const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: requester.credentials, anonymous: true });
     const { verifyBrowser } = await import('/certification-browser/probe.mjs');
-    const { verifyTicketActions } = await import('/clone-browser.mjs');
-    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-actions' },
-      (page, check) => verifyTicketActions(page, check, { origin: origin.origin, companyId: company, technician }));
+    const { verifyTicketDetail, verifyServiceRequestAssignment } = await import('/clone-browser.mjs');
+    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-details' },
+      async (page, check) => {
+        await verifyTicketDetail(page, check, {
+          origin: origin.origin, companyId: company, technician: technician.credentials,
+        });
+        await verifyServiceRequestAssignment(page, check, {
+          origin: origin.origin, technician: technician.credentials,
+          technicianId: technician.person.id, technicianName, groupId: group.id, groupName: group.name,
+          enableRouting: () => app(`/api/sla/routing${scope}`, {
+            method: 'POST', status: 201,
+            body: { name: 'Fictional normal-priority routing', priority: 'p3', targetAssigneeId: technician.person.id },
+          }),
+        });
+      });
   }
   const queued = await (await app(`/api/people/invitations${scope}`, {
     status: 201, method: 'POST', body: { email: inbox, role: 'requester' },
