@@ -154,7 +154,9 @@ export default function TicketsPage() {
   }
 
   return <main className="ticketWorkspace"><Link href="/">← Neander IT Service Desk workspace</Link><h1>Tickets</h1>{status !== 'active' ? <WorkspaceAccessStatus status={status} retry={retrySessionCheck} /> : <p role="status" id={company ? undefined : 'submit-request'}>{message || (!company ? 'Loading Tickets…' : '')}</p>}
-    {status === 'active' && company && <><section className="ticketPanel"><h2>Search help</h2><form onSubmit={searchHelp}><label>Search articles and visible tickets<input name="q" maxLength={200} required /></label><button>Search</button></form>{help.articles.map((a) => <details key={a.id}><summary>{a.title}</summary><p>{a.body}</p></details>)}{help.tickets.map((t) => <p key={t.id}><Link href={`/tickets/${t.id}`}>{t.subject}</Link></p>)}</section><div className="ticketLayout"><section className="ticketPanel" id="submit-request"><h2>Submit a request</h2><form onSubmit={submit}><label>
+    {status === 'active' && company && <><section className="ticketPanel"><h2>Search help</h2><form onSubmit={searchHelp}><label>Search articles and visible tickets<input name="q" maxLength={200} required /></label><button>Search</button></form>{help.articles.map((a) => <details key={a.id}><summary>{a.title}</summary><p>{a.body}</p></details>)}{help.tickets.map((t) => <p key={t.id}><Link href={`/tickets/${t.id}`}>{t.subject}</Link></p>)}</section><div className="ticketLayout"><section className="ticketPanel" id="submit-request"><h2>Submit a request</h2>
+    <p>Track service tickets in the work queue. For catalog forms that require approval, use the <Link href="/catalog">service catalog</Link>.</p>
+    <form onSubmit={submit}><label>
       Type
       <select name="type" aria-describedby="request-type-help" value={draft.type ?? 'incident'} onChange={(e) => saveDraft('type', e.target.value)}>
         <option value="incident">Incident</option>

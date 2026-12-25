@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium,request } from '@playwright/test';
 import { Client } from 'pg';
 import { companyId,people,ticketData,seedId } from './template-fixtures.mjs';
-import { verifyRequesterIntake, verifyResolutionSummary } from '../.neander/certify-browser.mjs';
+import { verifyRequesterIntake, verifyResolutionSummary, verifyServiceRequestAssignment } from '../.neander/certify-browser.mjs';
 const exec=promisify(execFile);
 async function json(response,status=200){assert.equal(response.status(),status,await response.text());return status>=400?undefined:response.json();}
 async function main(){
@@ -121,7 +121,27 @@ async function main(){
   const secondTick=await tick();assert.deepEqual(secondTick.inbox,{processed:0,duplicate:1,rejected:0,suppressed:0});
   assert.equal(secondTick.mail.accepted,1);
   assert.equal((await db.query('select provider_id from delivery_jobs where id=$1',[sendId])).rows[0].provider_id,'fixture-'+sendId);
+  const technician = people.find(person => person.key === 'technician');
+  browser = await chromium.launch();
+  const assignmentContext = await browser.newContext({
+    ignoreHTTPSErrors: true, storageState: await requester.storageState(),
+  });
+  await verifyServiceRequestAssignment(await assignmentContext.newPage(), (name, passed) => {
+    assert.equal(passed, true, name);
+    console.info('PASS: ' + name);
+  }, {
+    origin, technician: { email: technician.email, password },
+    technicianId: technician.id, technicianName: technician.name, groupId: seedId('group'), groupName: 'Service Desk',
+    enableRouting: async () => {
+      await json(await admin.post('/api/sla/routing' + query, {
+        data: { name: 'Fictional normal-priority routing', priority: 'p3', targetAssigneeId: technician.id },
+      }), 201);
+    },
+  });
+  await assignmentContext.close();
+  // Run recovery after the browser journey because it revokes the owner's session.
   await json(await withoutOrigin.post('/api/auth/recovery/break-glass',{headers:{authorization:'Bearer '+process.env.RELAY_RECOVERY_SECRET},data:{companyId}}),202);
+  await json(await admin.get('/api/me'), 401);
   console.info('PASS: actual Relay image/PostgreSQL/TLS, five roles, tenant/private-note controls, session origin and JSON media-type checks, ordered approvals, signed inbox, receipt reconciliation, tick/recovery callbacks and edit/reseed/restart persistence.');
  }finally{await browser?.close();for(const c of contexts)await c.dispose();if(started)await exec('docker',['rm','--force',name],{timeout:30000});if(proxy)await new Promise(resolve=>proxy.close(resolve));if(mailApi)await new Promise(resolve=>mailApi.close(resolve));await db.end();await rm(directory,{recursive:true,force:true});}
 }
