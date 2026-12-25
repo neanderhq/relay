@@ -108,6 +108,18 @@ try {
   assert.ok(ticketId);
   const stored = await (await app(`/api/tickets/${ticketId}${scope}`)).json();
   assert.equal(stored.ticket.subject, subject);
+  if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
+    const requestSubject = 'Fictional spare keyboard request';
+    const { ticket } = await (await app(`/api/tickets${scope}`, {
+      status: 201, method: 'POST', body: {
+        type: 'service_request', subject: requestSubject, description: 'A spare is needed for the meeting room.', impact: 4, urgency: 4,
+      },
+    })).json();
+    const { verifyBrowser } = await import('/certification-browser/probe.mjs');
+    const { verifyTicketCancellation } = await import('/clone-browser.mjs');
+    await verifyBrowser({ origin: origin.origin, cookie, scenario: 'ticket-cancellation' }, (page, check) =>
+      verifyTicketCancellation(page, check, { ticketId: ticket.id, subject: requestSubject }));
+  }
   const queued = await (await app(`/api/people/invitations${scope}`, {
     status: 201, method: 'POST', body: { email: inbox, role: 'requester' },
   })).json();

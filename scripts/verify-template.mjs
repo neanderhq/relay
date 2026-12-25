@@ -11,6 +11,7 @@ import https from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium,request } from '@playwright/test';
 import { Client } from 'pg';
+import { verifyTicketCancellation } from '../.neander/certify-browser.mjs';
 import { companyId,people,ticketData,seedId } from './template-fixtures.mjs';
 const exec=promisify(execFile);
 async function json(response,status=200){assert.equal(response.status(),status,await response.text());return status>=400?undefined:response.json();}
@@ -87,7 +88,20 @@ async function main(){
   await page.goto(origin);await page.getByRole('heading',{name:'Work clearly. Resolve reliably.',exact:true}).waitFor();await page.getByText('Avery Chen',{exact:true}).waitFor();
   const capture=process.env.RELAY_CAPTURE_DIRECTORY;if(capture){await mkdir(join(capture,'screenshots'),{recursive:true});await page.screenshot({path:join(capture,'thumbnail.png'),animations:'disabled',fullPage:true});}
   for(const [route,heading,content,file]of[['/tickets','Tickets',ticketData[0].subject,'tickets'],['/assets','Assets and services','Studio laptop','assets'],['/knowledge','Knowledge','Connect to studio Wi-Fi','knowledge']]){await page.goto(origin+route);await page.getByRole('heading',{name:heading,exact:true}).waitFor();if(route==='/knowledge')await page.getByRole('button',{name:'published',exact:true}).click();await page.getByText(content,{exact:false}).first().waitFor();if(capture)await page.screenshot({path:join(capture,'screenshots',file+'.png'),animations:'disabled',fullPage:true});}
-  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Mobile workspace must fit');assert.deepEqual(errors,[]);await context.close();await browser.close();browser=undefined;
+  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Mobile workspace must fit');assert.deepEqual(errors,[]);await context.close();
+  const subject = 'Fictional spare keyboard request';
+  const { ticket } = await json(await requester.post('/api/tickets'+query, { data: {
+    type: 'service_request', subject, description: 'A spare is needed for the meeting room.', impact: 4, urgency: 4,
+  } }), 201);
+  const technicianContext = await browser.newContext({
+    baseURL: origin, ignoreHTTPSErrors: true, storageState: await clients.get('technician').storageState(),
+  });
+  await verifyTicketCancellation(await technicianContext.newPage(), (name, passed) => assert.ok(passed, name), {
+    ticketId: ticket.id, subject,
+  });
+  const { ticket: cancelledTicket } = await json(await requester.get('/api/tickets/'+ticket.id+query));
+  assert.equal(cancelledTicket.cancellationReason, 'A spare keyboard is now available');
+  await technicianContext.close();await browser.close();browser=undefined;
   const approvalPath='/api/catalog/'+seedId('catalog-request')+'/approvals'+query;
   await json(await manager.post(approvalPath,{data:{stage:'manager',decision:'approved',revision:1}}));await json(await approver.post(approvalPath,{data:{stage:'service_owner',decision:'approved',revision:2}}));
   assert.equal((await json(await admin.get('/api/catalog'+query))).requests[0].status,'approved');
