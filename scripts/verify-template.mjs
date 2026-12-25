@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium,request } from '@playwright/test';
 import { Client } from 'pg';
 import { companyId,people,ticketData,seedId } from './template-fixtures.mjs';
-import { verifyTicketDetail, verifyServiceRequestAssignment } from '../.neander/certify-browser.mjs';
+import { verifyRequesterIntake, verifyTicketDetail, verifyServiceRequestAssignment } from '../.neander/certify-browser.mjs';
 const exec=promisify(execFile);
 async function json(response,status=200){assert.equal(response.status(),status,await response.text());return status>=400?undefined:response.json();}
 async function main(){
@@ -91,10 +91,13 @@ async function main(){
   await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Mobile workspace must fit');assert.deepEqual(errors,[]);await context.close();
   const ticketContext = await browser.newContext({ ignoreHTTPSErrors: true, storageState: await requester.storageState() });
   const ticketPage = await ticketContext.newPage();
-  await verifyTicketDetail(ticketPage, (name, passed) => assert.equal(passed, true, name), {
+  const check = (name, passed) => assert.equal(passed, true, name);
+  await verifyRequesterIntake(ticketPage, check, { origin });
+  await verifyTicketDetail(ticketPage, check, {
     origin, companyId, technician: { email: people.find((person) => person.key === 'technician').email, password },
   });
-  await ticketContext.close();await browser.close();browser=undefined;
+  await ticketContext.close();
+  await browser.close();browser=undefined;
   const approvalPath='/api/catalog/'+seedId('catalog-request')+'/approvals'+query;
   await json(await manager.post(approvalPath,{data:{stage:'manager',decision:'approved',revision:1}}));await json(await approver.post(approvalPath,{data:{stage:'service_owner',decision:'approved',revision:2}}));
   assert.equal((await json(await admin.get('/api/catalog'+query))).requests[0].status,'approved');
