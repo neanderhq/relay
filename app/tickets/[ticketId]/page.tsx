@@ -26,6 +26,7 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
         setCompany(user.companyId);
         setStaff(canAssign);
         try {
+          // Load choices before mounting the selects so their saved IDs have matching options.
           if (canAssign) {
             const response = await fetch(`/api/tickets/options?companyId=${user.companyId}`);
             if (!response.ok) throw new Error('Unable to load assignment options.');

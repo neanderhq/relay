@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 export async function verifyServiceRequestAssignment(page, check, {
   origin, technician, technicianId, technicianName, groupId, groupName, enableRouting,
 }) {
-  const mutation = (method, path) => page.waitForResponse(response =>
+  const waitForResponse = (method, path) => page.waitForResponse(response =>
     response.request().method() === method && new URL(response.url()).pathname === path);
   const summary = (assignee, group) => page.getByText(`Assignee: ${assignee} · Group: ${group}`, { exact: true });
   const assigneeHelp = page.locator('#ticket-assignee-help');
@@ -14,12 +14,15 @@ export async function verifyServiceRequestAssignment(page, check, {
   const assignee = page.getByRole('combobox', { name: 'Assignee', exact: true });
 
   async function submitServiceTicket(subject) {
-    await page.goto(`${origin}/tickets#submit-request`);
+    await Promise.all([
+      waitForResponse('GET', '/api/tickets/views'),
+      page.goto(`${origin}/tickets#submit-request`),
+    ]);
     await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('service_request');
     await page.getByRole('textbox', { name: 'Subject', exact: true }).fill(subject);
     await page.getByRole('textbox', { name: 'Details', exact: true }).fill('Spare equipment for a fictional team.');
     const [response] = await Promise.all([
-      mutation('POST', '/api/tickets'),
+      waitForResponse('POST', '/api/tickets'),
       page.getByRole('button', { name: 'Submit ticket', exact: true }).click(),
     ]);
     assert.equal(response.status(), 201, 'Submit a service ticket');
@@ -36,18 +39,19 @@ export async function verifyServiceRequestAssignment(page, check, {
   await page.getByLabel('Needed by', { exact: true }).fill(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
   await page.getByRole('textbox', { name: 'Business reason', exact: true }).fill('Equipment for a fictional training session');
   const [submitted] = await Promise.all([
-    mutation('POST', '/api/catalog'),
+    waitForResponse('POST', '/api/catalog'),
     page.getByRole('button', { name: 'Submit for approval', exact: true }).click(),
   ]);
   assert.equal(submitted.status(), 201, 'Submit a catalog approval');
   const { request } = await submitted.json();
   const catalogRow = page.locator('li').filter({ has: page.locator(`a[href="/catalog/${request.id}"]`) });
+  const catalogHeader = page.locator('main > header');
   await catalogRow.waitFor();
   check('catalog-approval-tracked-separately',
     request.status === 'pending_approval' &&
     (await catalogRow.textContent()).includes('pending approval') &&
-    await page.getByRole('link', { name: 'My requests', exact: true }).getAttribute('href') === '#my-requests' &&
-    await page.locator('header').getByRole('link', { name: 'Tickets', exact: true }).getAttribute('href') === '/tickets');
+    await catalogHeader.getByRole('link', { name: 'My requests', exact: true }).getAttribute('href') === '#my-requests' &&
+    await catalogHeader.getByRole('link', { name: 'Tickets', exact: true }).getAttribute('href') === '/tickets');
 
   await page.goto(origin + ticketPath);
   await summary('Unassigned', 'No group').waitFor();
@@ -79,7 +83,7 @@ export async function verifyServiceRequestAssignment(page, check, {
   await group.selectOption(groupId);
   await assignee.selectOption(technicianId);
   const [save] = await Promise.all([
-    mutation('PATCH', `/api${ticketPath}`),
+    waitForResponse('PATCH', `/api${ticketPath}`),
     page.getByRole('button', { name: 'Save ticket', exact: true }).click(),
   ]);
   assert.equal(save.status(), 200, 'Save the manual assignment');
