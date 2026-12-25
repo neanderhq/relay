@@ -115,6 +115,7 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding-top: 
   font-size: 13px;
 }
 #submit-request { scroll-margin-top: 16px; }
+.requestTypeHelp { display: grid; gap: 4px; margin: 0; padding: 0; color: var(--muted-foreground); font-size: 14px; line-height: 20px; list-style: none; }
 .ticketList li { align-items: start; justify-content: flex-start; }
 .ticketList li > div { min-width: 0; overflow-wrap: anywhere; }
 .ticketList li > input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; accent-color: var(--primary); }
