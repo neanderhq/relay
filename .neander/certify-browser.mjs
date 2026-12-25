@@ -1,15 +1,17 @@
 export async function verifyTicketCancellation(page, check, { ticketId, subject }) {
   const ticketPath = `/tickets/${ticketId}`;
   const heading = page.getByRole('heading', { name: subject, exact: true });
-  const status = page.getByLabel('Status', { exact: true });
-  const urgency = page.getByLabel('Urgency', { exact: true });
+  const status = page.getByRole('combobox', { name: 'Status', exact: true });
+  const urgency = page.getByRole('combobox', { name: 'Urgency', exact: true });
   const reason = page.getByLabel('Cancellation reason', { exact: true });
   const save = page.getByRole('button', { name: 'Save ticket', exact: true });
   const explanation = 'A spare keyboard is now available';
+  const ticketResponse = (method) => (response) =>
+    response.request().method() === method && new URL(response.url()).pathname === `/api${ticketPath}`;
 
   async function saveTicket() {
     const [response] = await Promise.all([
-      page.waitForResponse((result) => result.request().method() === 'PATCH' && new URL(result.url()).pathname === `/api${ticketPath}`),
+      page.waitForResponse(ticketResponse('PATCH')),
       save.click(),
     ]);
     await save.and(page.locator(':enabled')).waitFor();
@@ -48,9 +50,9 @@ export async function verifyTicketCancellation(page, check, { ticketId, subject 
 
   await reason.fill(explanation);
   const cancelSave = await saveTicket();
-  const { ticket: cancelledTicket } = await cancelSave.json();
-  await page.reload();
+  const [reload] = await Promise.all([page.waitForResponse(ticketResponse('GET')), page.reload()]);
+  const { ticket: cancelledTicket } = await reload.json();
   await heading.waitFor();
-  check('cancellation-and-reason-persist', cancelSave.ok() && cancelledTicket?.status === 'cancelled' &&
+  check('cancellation-and-reason-persist', cancelSave.ok() && reload.ok() && cancelledTicket?.status === 'cancelled' &&
     cancelledTicket.cancellationReason === explanation && await status.inputValue() === 'cancelled');
 }
