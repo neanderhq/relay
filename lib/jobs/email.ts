@@ -32,7 +32,7 @@ export function renderFormattedEmail({ subject, body, preview, actionUrl, action
   const message = escape(body).replace(/\r\n|[\r\n]/g, '<br>');
 
   return {
-    text: `Relay\n\n${subject}\n\n${body}${textAction}`,
+    text: `Neander IT Service Desk\n\n${subject}\n\n${body}${textAction}`,
     html: `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(subject)}</title>
@@ -43,14 +43,14 @@ export function renderFormattedEmail({ subject, body, preview, actionUrl, action
   <tr><td align="center" style="padding:24px 14px">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:584px;table-layout:fixed;background:#ffffff;border:1px solid #d9dfd9;border-radius:12px">
       <tr><td style="padding:20px 22px;border-bottom:1px solid #d9dfd9;background:#eef5ef;color:#226d52">
-        <span style="font-size:22px;line-height:28px;font-weight:700">Relay</span>
+        <span style="font-size:22px;line-height:28px;font-weight:700">Neander IT Service Desk</span>
         <span style="display:block;color:#485b53;font-size:13px;line-height:20px">Service desk</span>
       </td></tr>
       <tr><td style="padding:26px 22px 30px;${wrapping}">
         <h1 style="margin:0 0 16px;color:#182225;font-size:26px;line-height:1.25;${wrapping}">${escape(subject)}</h1>
         <div style="color:#283630;font-size:16px;line-height:1.6;white-space:pre-wrap;${wrapping}">${message}</div>${action}
       </td></tr>
-      <tr><td style="padding:15px 22px;border-top:1px solid #d9dfd9;color:#485b53;font-size:13px;line-height:20px">Sent by Relay.</td></tr>
+      <tr><td style="padding:15px 22px;border-top:1px solid #d9dfd9;color:#485b53;font-size:13px;line-height:20px">Sent by Neander IT Service Desk.</td></tr>
     </table>
   </td></tr>
 </table>

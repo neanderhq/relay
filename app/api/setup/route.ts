@@ -15,12 +15,12 @@ export async function POST(request: Request) {
     const email = text(body.email).trim().toLowerCase();
     if (body.action === 'send-link') {
       if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new SetupInputError('Enter a valid email address');
-      if (!(await setupIsOpen())) return Response.json({ error: 'Relay has already been set up' }, { status: 409 });
+      if (!(await setupIsOpen())) return Response.json({ error: 'Neander IT Service Desk has already been set up' }, { status: 409 });
       await requestPublisherLink(email, origin);
       return Response.json({ sent: true }, { headers: { 'Cache-Control': 'no-store' } });
     }
     const result = await createFirstCompany({ companyName: text(body.companyName), timezone: text(body.timezone), adminName: text(body.adminName), email, password: text(body.password), code: text(body.code) });
-    if (!result) return Response.json({ error: 'Relay has already been set up' }, { status: 409 });
+    if (!result) return Response.json({ error: 'Neander IT Service Desk has already been set up' }, { status: 409 });
     const response = Response.json({ company: { id: result.company.id, name: result.company.name }, user: { id: result.user.id, email: result.user.email, name: result.user.name } });
     setSessionCookie(response, result.token);
     return response;

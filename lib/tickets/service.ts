@@ -166,7 +166,7 @@ export async function addMessage(companyId: string, actorUserId: string, actorRo
           let replyTo: string | undefined;
           try { replyTo = ticketReplyAddress(ticketId); }
           catch { throw new ConfigurationError('The Neander inbox address is invalid'); }
-          const text = replyTo ? clean : `${clean}\n\nPlease reply in Relay to continue this conversation.`;
+          const text = replyTo ? clean : `${clean}\n\nPlease reply in Neander IT Service Desk to continue this conversation.`;
           const [queued] = await queueMail(tx, companyId, 'ticket_reply', `reply:${message.id}`, {
             email: requester.email, subject: `[ticket:${ticketId}] ${ticket.subject}`,
             preview: 'The service desk replied to your ticket.', text, ticketId,

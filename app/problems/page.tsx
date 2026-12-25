@@ -83,7 +83,7 @@ export default function ProblemsPage() {
   const isStaff = !!me && staff.includes(me.role);
   const linkedIds = new Set(detail?.tickets.map((ticket) => ticket.id) ?? []);
 
-  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link>
+  return <main className="ticketWorkspace"><Link href="/">← Neander IT Service Desk workspace</Link>
     <h1>Problems</h1>
     <p>Track recurring issues, linked tickets, workarounds, and resolution history.</p>
     {message && <p role="status" aria-live="polite">{message}</p>}

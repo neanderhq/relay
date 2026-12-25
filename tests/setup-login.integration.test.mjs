@@ -122,16 +122,16 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const page = await context.newPage();
   await page.bringToFront();
   await page.goto(serverOrigin);
-  const setupLink = page.getByRole('link', { name: 'Set up Relay', exact: true });
+  const setupLink = page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true });
   assert.equal(await setupLink.getAttribute('data-slot'), 'button');
   await setupLink.press('Enter');
-  await page.getByRole('heading', { name: 'Set up Relay' }).waitFor();
+  await page.getByRole('heading', { name: 'Set up Neander IT Service Desk' }).waitFor();
   assert.equal(await page.getByLabel('Email address').getAttribute('data-slot'), 'input');
   assert.match(await page.locator('.authIntro').innerText(), /published with in Neander/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.goto(`${serverOrigin}/login`);
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
-  assert.equal(await page.getByRole('link', { name: 'Set up Relay', exact: true }).count(), 1);
+  assert.equal(await page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true }).count(), 1);
   await page.goto(`${serverOrigin}/setup?oobCode=${code}`);
   await page.getByLabel('Confirm password').waitFor();
   assert.equal(await page.locator('form').getAttribute('method'), 'post', 'setup password form method');
@@ -199,7 +199,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   }
   const stale = await pausedClaim;
   assert.equal(stale.status, 409);
-  assert.deepEqual(await stale.json(), { error: 'Relay has already been set up' });
+  assert.deepEqual(await stale.json(), { error: 'Neander IT Service Desk has already been set up' });
 
   const setupCookie = created.headers.get('set-cookie');
   assert.match(setupCookie, /^relay_session=[^;]+;.*HttpOnly/);
@@ -217,13 +217,13 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   assert.equal((await sql`select count(*)::int as count from companies`).at(0).count, 1);
 
   await page.goto(serverOrigin);
-  assert.equal(await page.getByRole('link', { name: 'Set up Relay', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true }).count(), 0);
   await page.goto(`${serverOrigin}/login`);
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Welcome back' }).count(), 1);
   assert.equal(await page.getByLabel('Email address').count(), 1);
   assert.equal(await page.getByLabel('Password').count(), 1);
-  assert.equal(await page.getByRole('link', { name: 'Set up Relay', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'login page should fit a 390px viewport');
   let mockedStatus = 401;
   await page.route('**/api/auth/sign-in', (route) => route.fulfill({ status: mockedStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Invalid credentials' }) }));

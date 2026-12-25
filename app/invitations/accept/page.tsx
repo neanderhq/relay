@@ -37,13 +37,13 @@ function InvitationAcceptanceForm() {
   }
 
   return <AuthFrame>
-    <h1>Accept your Relay invitation</h1>
+    <h1>Accept your Neander IT Service Desk invitation</h1>
     {token ? <>
       <p className="authIntro">Join your company’s service desk using the account from your invitation.</p>
       <form className="authForm" onSubmit={submit}>
         <label>Name<Input name="name" autoComplete="name" required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
         <label>Password<Input name="password" type="password" autoComplete="new-password" required value={password} aria-describedby="invite-password-hint" onChange={(event) => setPassword(event.target.value)} /></label>
-        <p id="invite-password-hint" className="fieldHint">Use your current Relay password if you have an account. Otherwise choose at least 12 characters.</p>
+        <p id="invite-password-hint" className="fieldHint">Use your current Neander IT Service Desk password if you have an account. Otherwise choose at least 12 characters.</p>
         <Button type="submit" disabled={submitting}>{submitting ? 'Accepting…' : 'Accept invitation'}</Button>
         {error && <p role="alert" className="authError">{error}</p>}
       </form>
@@ -53,5 +53,5 @@ function InvitationAcceptanceForm() {
 }
 
 export default function AcceptInvitationPage() {
-  return <Suspense fallback={<main><h1>Accept your Relay invitation</h1><p>Loading invitation…</p></main>}><InvitationAcceptanceForm /></Suspense>;
+  return <Suspense fallback={<main><h1>Accept your Neander IT Service Desk invitation</h1><p>Loading invitation…</p></main>}><InvitationAcceptanceForm /></Suspense>;
 }

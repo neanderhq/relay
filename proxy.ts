@@ -7,7 +7,7 @@ export function proxy(request: NextRequest) {
   if (['GET', 'HEAD', 'OPTIONS'].includes(request.method) || tokenCallbacks.has(request.nextUrl.pathname)) return NextResponse.next();
   const expected = new URL(process.env.RELAY_PUBLIC_URL ?? 'http://localhost:3000').origin;
   if (request.headers.get('origin') !== expected || request.headers.get('sec-fetch-site') === 'cross-site') {
-    return Response.json({ error: 'Open Relay from its configured address and try again.' }, { status: 403 });
+    return Response.json({ error: 'Open Neander IT Service Desk from its configured address and try again.' }, { status: 403 });
   }
   return NextResponse.next();
 }
