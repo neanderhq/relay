@@ -172,13 +172,15 @@ async function verifyTicketCancellation(page, check, { ticketId, subject }) {
   const note = 'Priority adjusted after checking spare keyboard stock.';
   const reply = page.getByRole('textbox', { name: 'Reply', exact: true });
   const replyForm = page.locator('form').filter({ has: reply });
+  const sendReply = replyForm.getByRole('button', { name: 'Send reply', exact: true });
   await reply.fill(note);
   await replyForm.getByRole('combobox', { name: 'Visibility', exact: true }).selectOption('private');
   const [noteResponse] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === `/api${ticketPath}/messages`),
-    replyForm.getByRole('button', { name: 'Send reply', exact: true }).click(),
+    sendReply.click(),
   ]);
   const { message } = await noteResponse.json();
+  await sendReply.and(page.locator(':enabled')).waitFor();
   await page.reload();
   await heading.waitFor();
   const savedNote = page.locator('article').filter({ hasText: note });
