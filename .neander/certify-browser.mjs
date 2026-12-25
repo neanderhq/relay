@@ -34,11 +34,13 @@ export async function verifyTicketCancellation(page, check, { ticketId, subject 
     await status.inputValue() === 'open' && await urgency.inputValue() === '3');
 
   const note = 'Priority adjusted after checking spare keyboard stock.';
-  await page.getByLabel('Reply', { exact: true }).fill(note);
-  await page.getByRole('combobox', { name: 'Visibility', exact: true }).selectOption('private');
+  const reply = page.getByRole('textbox', { name: 'Reply', exact: true });
+  const replyForm = page.locator('form').filter({ has: reply });
+  await reply.fill(note);
+  await replyForm.getByRole('combobox', { name: 'Visibility', exact: true }).selectOption('private');
   const [noteResponse] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === `/api${ticketPath}/messages`),
-    page.getByRole('button', { name: 'Send reply', exact: true }).click(),
+    replyForm.getByRole('button', { name: 'Send reply', exact: true }).click(),
   ]);
   const { message } = await noteResponse.json();
   await page.reload();
