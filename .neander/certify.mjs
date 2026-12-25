@@ -124,9 +124,10 @@ try {
     const requester = await createActor('requester', 'Fictional Relay requester');
     const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: requester.credentials, anonymous: true });
     const { verifyBrowser } = await import('/certification-browser/probe.mjs');
-    const { verifyTicketDetail, verifyServiceRequestAssignment } = await import('/clone-browser.mjs');
-    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-details' },
+    const { verifyRequesterIntake, verifyTicketDetail, verifyServiceRequestAssignment } = await import('/clone-browser.mjs');
+    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-intake-and-details' },
       async (page, check) => {
+        await verifyRequesterIntake(page, check, { origin: origin.origin });
         await verifyTicketDetail(page, check, {
           origin: origin.origin, companyId: company, technician: technician.credentials,
         });
