@@ -124,16 +124,21 @@ try {
     const requester = await createActor('requester', 'Fictional Relay requester');
     const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: requester.credentials, anonymous: true });
     const { verifyBrowser } = await import('/certification-browser/probe.mjs');
-    const { verifyServiceRequestAssignment } = await import('/clone-browser.mjs');
-    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'service-request-assignment' },
-      (page, check) => verifyServiceRequestAssignment(page, check, {
-        origin: origin.origin, technician: technician.credentials,
-        technicianId: technician.person.id, technicianName, groupId: group.id, groupName: group.name,
-        enableRouting: () => app(`/api/sla/routing${scope}`, {
-          method: 'POST', status: 201,
-          body: { name: 'Fictional normal-priority routing', priority: 'p3', targetAssigneeId: technician.person.id },
-        }),
-      }));
+    const { verifyResolutionSummary, verifyServiceRequestAssignment } = await import('/clone-browser.mjs');
+    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-details' },
+      async (page, check) => {
+        await verifyResolutionSummary(page, check, {
+          origin: origin.origin, companyId: company, technician: technician.credentials,
+        });
+        await verifyServiceRequestAssignment(page, check, {
+          origin: origin.origin, technician: technician.credentials,
+          technicianId: technician.person.id, technicianName, groupId: group.id, groupName: group.name,
+          enableRouting: () => app(`/api/sla/routing${scope}`, {
+            method: 'POST', status: 201,
+            body: { name: 'Fictional normal-priority routing', priority: 'p3', targetAssigneeId: technician.person.id },
+          }),
+        });
+      });
   }
   const queued = await (await app(`/api/people/invitations${scope}`, {
     status: 201, method: 'POST', body: { email: inbox, role: 'requester' },
