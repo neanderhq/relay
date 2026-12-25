@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, eq, gt, gte, isNull, ne, notExists, or, sql } from 'drizzle-orm';
 import { getDb } from '../../db/client.ts';
-import { deliveryAttempts, deliveryJobs, memberships, recoveryTokens, users } from '../../db/schema.ts';
+import { catalogApprovals, catalogRequests, changes, companies, deliveryAttempts, deliveryJobs, memberships, recoveryTokens, users } from '../../db/schema.ts';
 import { MailApiError, managedMailConfigured, readSendReceipt, ticketReplyAddress, type MailTransport } from '../mail/managed.ts';
 import { escapeEmailHtml as escapeHtml, RELAY_EMAIL_V2, renderFormattedEmail } from './email.ts';
 import { deliveryJobDoneAt, hasOnlyRejectedSubmissions, managedRequestRejectedDetail, publicRecoveryJobPrefix, recoveryTokenHours, seal, unseal } from './queue.ts';
@@ -22,19 +22,81 @@ type JobResult = {
 
 const after = (milliseconds: number) => new Date(Date.now() + milliseconds);
 const recoveryReceiptWindowMs = (recoveryTokenHours * 60 + 30) * 60_000;
-const recoveryIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 class RecoverySubmissionExpired extends Error {}
-class StaffMailRecipientInactive extends Error {}
+class MailRecipientIneligible extends Error {}
 const staffMailHeld: JobResult = {
   status: 'held', detail: 'Staff mail recipient membership could not be verified', noAttempt: true,
 };
 
-async function canHoldStaffMail(job: Job) {
+async function canHoldUnsubmittedMail(job: Job) {
   if (!job.managed_request) return true;
   // A manually retried job is pending. A reclaimed processing job may have
   // sent its frozen request after the last recorded rejection.
   return job.previous_status === 'pending' && !job.has_delivery_evidence &&
     await hasOnlyRejectedSubmissions(getDb(), job.id, job.attempts, true);
+}
+
+async function approvalReceiptOnly(job: Job) {
+  if (job.has_delivery_evidence || job.previous_status === 'uncertain') return true;
+  if (job.previous_status !== 'processing' || !job.managed_request) return false;
+  // A reclaimed lease may have interrupted an earlier receipt-only lookup.
+  const [attempt] = await getDb().select({ id: deliveryAttempts.id }).from(deliveryAttempts)
+    .where(and(eq(deliveryAttempts.jobId, job.id), eq(deliveryAttempts.status, 'uncertain'))).limit(1);
+  return Boolean(attempt);
+}
+
+async function approvalRecipientEligible(job: Job, claim: string, body: BodyInit | null | undefined) {
+  // Both producers already bind the approval record and recipient in the event key.
+  // Use that binding for jobs queued before this check was added as well.
+  const changeNotice = job.kind === 'change_approval';
+  const parts = job.event_key.split(':');
+  if (parts.length !== (changeNotice ? 4 : 5) || parts[0] !== (changeNotice ? 'change-approval' : 'approval')) return false;
+  const recordId = parts[1];
+  const stage = changeNotice ? undefined : parts[2];
+  const revisionPart = parts.at(-2)!;
+  const revision = Number(revisionPart);
+  const recipientId = parts.at(-1)!;
+  if (!uuidPattern.test(recordId) || !uuidPattern.test(recipientId) ||
+      !/^[1-9]\d*$/.test(revisionPart) || revision > 2_147_483_647 ||
+      typeof body !== 'string') return false;
+
+  // Authorize the actual address in the signed request, including frozen retries.
+  let address: string;
+  try {
+    const to = JSON.parse(body)?.to;
+    if (!Array.isArray(to) || to.length !== 1 || typeof to[0] !== 'string') return false;
+    address = to[0];
+  } catch { return false; }
+
+  const db = getDb();
+  const recipient = db.select({ id: users.id }).from(deliveryJobs)
+    .innerJoin(companies, and(eq(companies.id, deliveryJobs.companyId), eq(companies.active, true)))
+    .innerJoin(memberships, and(eq(memberships.companyId, deliveryJobs.companyId), eq(memberships.userId, recipientId), eq(memberships.active, true)))
+    .innerJoin(users, and(eq(users.id, memberships.userId), eq(users.email, address), eq(users.active, true)));
+  const owned = and(eq(deliveryJobs.id, job.id), eq(deliveryJobs.managedClaim, claim));
+  if (changeNotice) {
+    const [eligible] = await recipient
+      .innerJoin(changes, and(eq(changes.companyId, deliveryJobs.companyId), eq(changes.id, recordId)))
+      .where(and(owned, eq(changes.status, 'pending_approval'),
+        eq(sql`coalesce(${changes.approvalVersion}, ${changes.version})`, revision),
+        ne(changes.requesterId, recipientId), or(isNull(changes.ownerId), ne(changes.ownerId, recipientId)),
+        or(eq(memberships.role, 'admin'), and(eq(memberships.role, 'it_manager'), ne(changes.type, 'emergency')))));
+    return Boolean(eligible);
+  }
+
+  if (stage !== 'manager' && stage !== 'service_owner') return false;
+  // Reassigning the other stage advances the request revision without changing this assignment.
+  const [eligible] = await recipient
+    .innerJoin(catalogRequests, and(eq(catalogRequests.companyId, deliveryJobs.companyId), eq(catalogRequests.id, recordId)))
+    .innerJoin(catalogApprovals, and(eq(catalogApprovals.companyId, deliveryJobs.companyId), eq(catalogApprovals.requestId, catalogRequests.id)))
+    .where(and(owned, eq(catalogRequests.status, 'pending_approval'), gte(catalogRequests.revision, revision),
+      ne(catalogRequests.requesterId, recipientId), eq(catalogApprovals.stage, stage),
+      eq(catalogApprovals.decision, 'pending'), eq(catalogApprovals.approverId, recipientId),
+      notExists(db.select({ id: catalogApprovals.id }).from(catalogApprovals)
+        .where(and(eq(catalogApprovals.companyId, deliveryJobs.companyId), eq(catalogApprovals.requestId, catalogRequests.id),
+          ne(catalogApprovals.stage, stage), eq(catalogApprovals.decisionBy, recipientId))))));
+  return Boolean(eligible);
 }
 
 export function renderEmail(subject: string, text: string, actionUrl?: string, actionLabel?: string) {
@@ -79,7 +141,9 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
   }
   let request: string | undefined;
   let send = transport;
-  const receiptOnly = lookupOnly || job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5);
+  const approvalNotice = job.kind === 'approval' || job.kind === 'change_approval';
+  const receiptOnly = lookupOnly || job.managed_receipt_seen || Boolean(job.managed_request && job.attempts >= 5) ||
+    (approvalNotice && await approvalReceiptOnly(job));
   if (!receiptOnly) {
     let payload: MailPayload | undefined;
     if (!job.managed_request || job.kind === 'ticket_reply') {
@@ -92,11 +156,17 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
         return { status: 'failed', detail: 'Unable to decrypt or validate mail payload', noAttempt: true };
       }
     }
-    // Staff-composed mail uses toAddress, including jobs queued before recipient IDs were stored.
-    if (job.kind === 'ticket_reply' && payload?.toAddress !== undefined) {
+    if (approvalNotice) {
+      send = async (url, init) => {
+        // The signer has finished. Check current eligibility immediately before a submission.
+        if (!await approvalRecipientEligible(job, claim, init?.body)) throw new MailRecipientIneligible();
+        return transport(url, init);
+      };
+    } else if (job.kind === 'ticket_reply' && payload?.toAddress !== undefined) {
+      // Staff-composed mail uses toAddress, including jobs queued before recipient IDs were stored.
       const { recipientUserId, toAddress } = payload;
       if (typeof recipientUserId !== 'string' || typeof toAddress !== 'string') {
-        return await canHoldStaffMail(job) ? staffMailHeld : reconcile(job, claim, transport, true);
+        return await canHoldUnsubmittedMail(job) ? staffMailHeld : reconcile(job, claim, transport, true);
       }
       send = async (url, init) => {
         // Check after signing, immediately before handing the request to the transport.
@@ -105,7 +175,7 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
           .innerJoin(deliveryJobs, eq(deliveryJobs.companyId, memberships.companyId))
           .where(and(eq(users.id, recipientUserId), eq(users.email, toAddress), eq(users.active, true),
             eq(memberships.active, true), eq(deliveryJobs.id, job.id), eq(deliveryJobs.managedClaim, claim)));
-        if (!recipient) throw new StaffMailRecipientInactive();
+        if (!recipient) throw new MailRecipientIneligible();
         return transport(url, init);
       };
     }
@@ -148,8 +218,11 @@ async function reconcile(job: Job, claim: string, transport: MailTransport, look
           receiptSeen: true, nextAt: receipt.retry_at ? after(60_000) : after(15 * 60_000) };
     }
   } catch (error) {
-    if (error instanceof StaffMailRecipientInactive) {
-      return await canHoldStaffMail(job) ? staffMailHeld : reconcile(job, claim, transport, true);
+    if (error instanceof MailRecipientIneligible) {
+      if (!await canHoldUnsubmittedMail(job)) return reconcile(job, claim, transport, true);
+      return approvalNotice
+        ? { status: 'held', detail: 'Approval mail recipient eligibility could not be verified', noAttempt: true }
+        : staffMailHeld;
     }
     if (error instanceof RecoverySubmissionExpired) {
       return { status: 'uncertain', detail: 'Reset link is no longer usable; checking for an existing receipt',
@@ -181,7 +254,7 @@ async function reconcileRecovery(job: Job, claim: string, transport: MailTranspo
 
   const recoveryId = job.event_key.slice(publicRecoveryJobPrefix.length);
   const canSubmit = async () => {
-    if (Date.now() >= deadline || !recoveryIdPattern.test(recoveryId)) return false;
+    if (Date.now() >= deadline || !uuidPattern.test(recoveryId)) return false;
     const [grant] = await getDb().select({ id: recoveryTokens.id }).from(recoveryTokens).where(and(
       eq(recoveryTokens.id, recoveryId), isNull(recoveryTokens.usedAt),
       gt(recoveryTokens.expiresAt, sql`statement_timestamp()`),
