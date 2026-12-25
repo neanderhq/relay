@@ -99,8 +99,9 @@ async function main(){
   await verifyTicketCancellation(await technicianContext.newPage(), (name, passed) => assert.ok(passed, name), {
     ticketId: ticket.id, subject,
   });
-  const { ticket: cancelledTicket } = await json(await requester.get('/api/tickets/'+ticket.id+query));
+  const { ticket: cancelledTicket, messages } = await json(await requester.get('/api/tickets/'+ticket.id+query));
   assert.equal(cancelledTicket.cancellationReason, 'A spare keyboard is now available');
+  assert.deepEqual(messages, [], 'The technician’s private note is hidden from the requester');
   await technicianContext.close();await browser.close();browser=undefined;
   const approvalPath='/api/catalog/'+seedId('catalog-request')+'/approvals'+query;
   await json(await manager.post(approvalPath,{data:{stage:'manager',decision:'approved',revision:1}}));await json(await approver.post(approvalPath,{data:{stage:'service_owner',decision:'approved',revision:2}}));

@@ -33,6 +33,23 @@ export async function verifyTicketCancellation(page, check, { ticketId, subject 
     openTicket.cancellationReason === null && !('cancellationReason' in openSave.request().postDataJSON()) &&
     await status.inputValue() === 'open' && await urgency.inputValue() === '3');
 
+  const note = 'Priority adjusted after checking spare keyboard stock.';
+  await page.getByLabel('Reply', { exact: true }).fill(note);
+  await page.getByRole('combobox', { name: 'Visibility', exact: true }).selectOption('private');
+  const [noteResponse] = await Promise.all([
+    page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === `/api${ticketPath}/messages`),
+    page.getByRole('button', { name: 'Send reply', exact: true }).click(),
+  ]);
+  const { message } = await noteResponse.json();
+  await page.reload();
+  await heading.waitFor();
+  const savedNote = page.locator('article').filter({ hasText: note });
+  const timestamp = savedNote.locator('time');
+  const expectedDate = await page.evaluate((createdAt) => new Date(createdAt).toLocaleString(), message?.createdAt);
+  check('private-note-shows-saved-date', noteResponse.status() === 201 && message?.visibility === 'private' &&
+    await savedNote.getByText('Private IT note', { exact: false }).isVisible() && await timestamp.isVisible() &&
+    await timestamp.getAttribute('datetime') === message.createdAt && await timestamp.innerText() === expectedDate);
+
   await status.selectOption('cancelled');
   await reason.fill(explanation);
   page.once('dialog', (dialog) => dialog.dismiss());
