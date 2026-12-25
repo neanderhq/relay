@@ -4,6 +4,32 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { fixture, requireDatabaseUrl } from './integration-support.mjs';
 process.env.RELAY_QUEUE_SECRET = 'isolated-integration-test-queue-secret-32-characters';
+
+function configureIdentityFixture(t, projectId) {
+  const config = {
+    RELAY_PUBLIC_URL: 'http://localhost:3000',
+    FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:1',
+    NEANDER_AUTH_PROJECT_ID: projectId,
+    NEANDER_AUTH_TENANT_ID: 'admission-tenant',
+    NEANDER_AUTH_API_KEY: 'fixture-key',
+    NEANDER_AUTH_PROVIDERS: 'password',
+  };
+  const previousEnv = Object.entries(config).map(([key]) => [key, process.env[key]]);
+  Object.assign(process.env, config);
+  t.after(() => {
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+function within(result, description) {
+  return Promise.race([
+    result, delay(4000, undefined, { ref: false }).then(() => assert.fail(description)),
+  ]);
+}
+
 test('PostgreSQL identity schema is reachable for two-company fixtures', async () => {
   const databaseUrl = requireDatabaseUrl();
   const { default: postgres } = await import('postgres');
@@ -16,6 +42,7 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     const [user] = await sql`insert into users (email, name, password_hash) values (${`person-${suffix}@example.test`}, 'Test Person', ${await hashPassword('correct horse battery staple')}) returning id`;
     await sql`insert into memberships (user_id, company_id, role) values (${user.id}, ${companyA.id}, 'admin'), (${user.id}, ${companyB.id}, 'requester')`;
     const { createSession, getSession, requestRecovery, resetPassword } = await import('../lib/auth/service.ts');
+    const { IdentityThrottled } = await import('../lib/auth/managed-identity.ts');
     const { createPerson, listPeople, updatePerson } = await import('../lib/people/service.ts');
     const token = await createSession(user.id);
     assert.equal((await getSession(token, companyA.id)).membership.role, 'admin');
@@ -35,11 +62,11 @@ test('PostgreSQL identity schema is reachable for two-company fixtures', async (
     await sql`update recovery_tokens set created_at=now()-interval '6 minutes' where user_id=${user.id}`;
     const concurrentRecovery = await requestRecovery(email);
     assert.ok(concurrentRecovery);
-    const results = await Promise.all([
-      resetPassword(concurrentRecovery, 'first fictional recovery password'),
-      resetPassword(concurrentRecovery, 'second fictional recovery password'),
+    const firstReset = resetPassword(concurrentRecovery, 'first fictional recovery password');
+    await Promise.all([
+      assert.rejects(resetPassword(concurrentRecovery, 'second fictional recovery password'), IdentityThrottled),
+      firstReset.then((result) => assert.equal(result, true)),
     ]);
-    assert.equal(results.filter(Boolean).length, 1);
     const [remaining] = await sql`select count(*)::int as total from recovery_tokens where user_id = ${user.id} and used_at is null`;
     assert.equal(remaining.total, 0);
     const [session] = await sql`select revoked_at from sessions where token_hash = ${tokenDigest(nextSession)}`;
@@ -90,23 +117,7 @@ test('sign-in admission leaves the pool free during managed verification and rec
   const { createSession, getSession } = await import('../lib/auth/service.ts');
   const { sessionToken } = await import('../lib/auth/http.ts');
   const { POST } = await import('../app/api/auth/sign-in/route.ts');
-  const config = {
-    RELAY_PUBLIC_URL: 'http://localhost:3000',
-    FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:1',
-    NEANDER_AUTH_PROJECT_ID: 'relay-admission-test',
-    NEANDER_AUTH_TENANT_ID: 'admission-tenant',
-    NEANDER_AUTH_API_KEY: 'fixture-key',
-    NEANDER_AUTH_PROVIDERS: 'password',
-  };
-  const previousEnv = Object.entries(config).map(([key]) => [key, process.env[key]]);
-  Object.assign(process.env, config);
-  t.after(() => {
-    for (const [key, value] of previousEnv) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-
+  configureIdentityFixture(t, 'relay-admission-test');
   const identity = managedIdentity();
   const accounts = new Map();
   for (let i = 0; i < 4; i++) {
@@ -140,9 +151,6 @@ test('sign-in admission leaves the pool free during managed verification and rec
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:3000' },
     body: JSON.stringify({ email, password: 'Fictional sign-in password' }),
   }));
-  const within = (result, description) => Promise.race([
-    result, delay(4000, undefined, { ref: false }).then(() => assert.fail(description)),
-  ]);
   const [current, withoutMembership, changedCredential, inactive] = accounts.values();
   const pending = [];
   const start = (email) => {
@@ -187,6 +195,129 @@ test('sign-in admission leaves the pool free during managed verification and rec
     const token = await sessionToken(new Request('http://localhost:3000', { headers: { cookie } }));
     assert.equal((await getSession(token, companyId)).publicUser.id, current.id);
     assert.equal((await post(current.email)).status, 200, 'A completed attempt releases its admission slot');
+  } finally {
+    providerGate.resolve();
+    await Promise.allSettled(pending);
+  }
+});
+
+test('invitation and reset claims keep database capacity available and consume each grant once', async (t) => {
+  const { addUser, companyId, otherCompanyId, sql, userId } = await fixture(t);
+  const { getSql } = await import('../db/client.ts');
+  const { newOpaqueToken, tokenDigest } = await import('../lib/auth/crypto.ts');
+  const { managedIdentity } = await import('../lib/auth/managed-identity.ts');
+  const { createSession, getSession, requestRecovery } = await import('../lib/auth/service.ts');
+  const { POST: accept } = await import('../app/api/auth/invitations/accept/route.ts');
+  const { POST: reset } = await import('../app/api/auth/recovery/reset/route.ts');
+  configureIdentityFixture(t, 'relay-grant-admission-test');
+  const identity = managedIdentity();
+  const accounts = new Map();
+
+  async function addManagedUser() {
+    const user = await addUser('requester');
+    await sql`update users set password_hash = 'managed', managed_identity = ${identity.realm + user.id} where id = ${user.id}`;
+    const account = { ...user, started: Promise.withResolvers() };
+    accounts.set(user.email, account);
+    return account;
+  }
+
+  async function invitation(user) {
+    const token = newOpaqueToken();
+    await sql`insert into invitations (company_id, email, role, token_hash, expires_at, invited_by)
+      values (${otherCompanyId}, ${user.email}, 'requester', ${tokenDigest(token)}, now() + interval '1 hour', ${userId})`;
+    return token;
+  }
+
+  function post(handler, path, token) {
+    return handler(new Request(`http://localhost:3000${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:3000' },
+      body: JSON.stringify({ token, name: 'Fictional claimant', password: 'Fictional grant password' }),
+    }));
+  }
+  const acceptGrant = (token) => post(accept, '/api/auth/invitations/accept', token);
+  const resetGrant = (token) => post(reset, '/api/auth/recovery/reset', token);
+
+  const invited = await addManagedUser();
+  const recovering = await addManagedUser();
+  const invitationToken = await invitation(invited);
+  const resetToken = await requestRecovery(recovering.email);
+  assert.ok(resetToken);
+  const authorizedToken = await createSession(userId);
+  const providerGate = Promise.withResolvers();
+  const verify = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).origin, 'http://127.0.0.1:1');
+    const { email } = JSON.parse(options.body);
+    accounts.get(email).started.resolve();
+    await providerGate.promise;
+    return Response.json({ idToken: email });
+  });
+  t.mock.method(identity.tenant, 'verifyIdToken', async (email) => ({
+    uid: accounts.get(email).id, email, firebase: { tenant: identity.tenantId },
+  }));
+  const lookup = t.mock.method(identity.tenant, 'getUserByEmail', async (email) => ({ uid: accounts.get(email).id }));
+  const update = t.mock.method(identity.tenant, 'updateUser', async (uid) => {
+    const account = [...accounts.values()].find((user) => user.id === uid);
+    account.started.resolve();
+    await providerGate.promise;
+  });
+  t.mock.method(identity.tenant, 'revokeRefreshTokens', async () => {});
+
+  const pool = getSql();
+  const checkouts = t.mock.method(pool, 'connect');
+  const pending = [];
+  function start(result) {
+    pending.push(result);
+    result.catch(() => {});
+    return result;
+  }
+
+  try {
+    // Hold only the identity advisory lock so a row-lock timeout cannot mask a missing identity lock.
+    await sql.begin(async (tx) => {
+      for (const { email } of [invited, recovering]) {
+        await tx`select pg_advisory_xact_lock(hashtext('relay-managed-identity'), hashtext(${email}))`;
+      }
+      const invitationBlocked = start(acceptGrant(invitationToken));
+      const resetBlocked = start(resetGrant(resetToken));
+      const [invitationResponse, resetResponse] = await within(
+        Promise.all([invitationBlocked, resetBlocked]), 'Both claims must return while the advisory locks are held',
+      );
+      assert.equal(invitationResponse.status, 429, 'Invitation acceptance respects the identity lock');
+      assert.equal(resetResponse.status, 429, 'Password reset respects the identity lock');
+      assert.equal(verify.mock.callCount(), 0, 'A blocked invitation must not verify credentials');
+      assert.equal(lookup.mock.callCount(), 0, 'A blocked reset must not look up the managed account');
+      assert.equal(update.mock.callCount(), 0, 'A blocked reset must not change credentials');
+    });
+
+    const accepted = start(acceptGrant(invitationToken));
+    const recovered = start(resetGrant(resetToken));
+    await within(Promise.all([invited.started.promise, recovering.started.promise]), 'Both claims must reach the provider after the locks are released');
+    let before = checkouts.mock.callCount();
+    assert.equal((await within(start(acceptGrant(invitationToken)), 'Duplicate invitation must return promptly')).status, 429);
+    assert.equal((await within(start(resetGrant(resetToken)), 'Duplicate reset must return promptly')).status, 429);
+    assert.equal(checkouts.mock.callCount(), before, 'Duplicate grants must return before checking out a connection');
+
+    const extraInvitee = await addManagedUser();
+    const extraRecovering = await addManagedUser();
+    const extraInvitation = start(acceptGrant(await invitation(extraInvitee)));
+    const extraResetToken = await requestRecovery(extraRecovering.email);
+    assert.ok(extraResetToken);
+    const extraReset = start(resetGrant(extraResetToken));
+    await within(Promise.all([extraInvitee.started.promise, extraRecovering.started.promise]), 'The remaining slots must reach the provider');
+    before = checkouts.mock.callCount();
+    assert.equal((await within(start(acceptGrant(newOpaqueToken())), 'The shared grant cap must return promptly')).status, 429);
+    assert.equal(checkouts.mock.callCount(), before, 'Admission must enforce the shared cap before a checkout');
+    assert.equal(pool.totalCount - pool.idleCount, 4);
+    assert.equal(pool.waitingCount, 0);
+    assert.equal((await within(getSession(authorizedToken, companyId), 'An unrelated authorized read must complete')).publicUser.id, userId);
+
+    providerGate.resolve();
+    const responses = await within(Promise.all([accepted, recovered, extraInvitation, extraReset]), 'Admitted grants must complete');
+    assert.deepEqual(responses.map((response) => response.status), [200, 200, 200, 200]);
+    assert.equal((await acceptGrant(invitationToken)).status, 400, 'The invitation was consumed exactly once');
+    assert.equal((await resetGrant(resetToken)).status, 400, 'The reset was consumed exactly once');
+    assert.equal(verify.mock.callCount(), 2);
+    assert.equal(update.mock.callCount(), 2);
   } finally {
     providerGate.resolve();
     await Promise.allSettled(pending);
