@@ -206,6 +206,7 @@ async function verifyResolutionSummary(page, check, { origin, companyId, technic
 async function verifyTicketLifecycle(page, check, { origin, companyId, technician }) {
   const headers = { origin };
   const scope = '?companyId=' + companyId;
+  const requesterCookies = await page.context().cookies(origin);
   const subject = 'Fictional meeting room display incident';
   const resolution = 'Replaced the display cable and confirmed the picture is stable.';
   const created = await page.request.post(origin + '/api/tickets' + scope, {
@@ -294,6 +295,7 @@ async function verifyTicketLifecycle(page, check, { origin, companyId, technicia
   check('reopened-persists-and-clears-closure', reopened.status === 'reopened' &&
     reopened.resolvedAt === null && reopened.closedAt === null && await status.inputValue() === 'reopened' &&
     (await displayedStatus.innerText()).endsWith(' · Reopened'));
+  await page.context().addCookies(requesterCookies);
 }
 
 export async function verifyTicketDetail(page, check, fixtures) {
