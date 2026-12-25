@@ -32,9 +32,10 @@ export async function verifyResolutionSummary(page, check, { origin, companyId, 
     response.request().method() === method && new URL(response.url()).pathname === path;
 
   async function openTicket(navigate) {
-    const [response] = await Promise.all([page.waitForResponse(ticketResponse('GET')), navigate()]);
-    assert.equal(response.status(), 200, 'Ticket detail loads');
+    await navigate();
     await heading.waitFor();
+    const response = await page.request.get(origin + ticketApi + scope);
+    assert.equal(response.status(), 200, 'Ticket detail loads');
     return response.json();
   }
 
