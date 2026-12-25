@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium,request } from '@playwright/test';
 import { Client } from 'pg';
 import { companyId,people,ticketData,seedId } from './template-fixtures.mjs';
-import { verifyRequesterIntake, verifyResolutionSummary, verifyServiceRequestAssignment } from '../.neander/certify-browser.mjs';
+import { verifyRequesterIntake, verifyTicketDetail, verifyServiceRequestAssignment } from '../.neander/certify-browser.mjs';
 const exec=promisify(execFile);
 async function json(response,status=200){assert.equal(response.status(),status,await response.text());return status>=400?undefined:response.json();}
 async function main(){
@@ -93,7 +93,7 @@ async function main(){
   const ticketPage = await ticketContext.newPage();
   const check = (name, passed) => assert.equal(passed, true, name);
   await verifyRequesterIntake(ticketPage, check, { origin });
-  await verifyResolutionSummary(ticketPage, check, {
+  await verifyTicketDetail(ticketPage, check, {
     origin, companyId, technician: { email: people.find((person) => person.key === 'technician').email, password },
   });
   await ticketContext.close();

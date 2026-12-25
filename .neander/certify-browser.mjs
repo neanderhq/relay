@@ -22,7 +22,7 @@ export async function verifyRequesterIntake(page, check, { origin }) {
   const serviceRequestHelp = help.locator('li').last();
   await type.waitFor();
   check('request-type-guidance-before-entry',
-    await subject.inputValue() === '' &&
+    await type.inputValue() === 'incident' && await subject.inputValue() === '' &&
     await incidentHelp.isVisible() && /Incident.*broken headset/i.test(await incidentHelp.textContent()) &&
     await serviceRequestHelp.isVisible() && /Service request.*new headset/i.test(await serviceRequestHelp.textContent()) &&
     (await type.getAttribute('aria-describedby'))?.split(/\s+/).includes('request-type-help') === true);
@@ -51,10 +51,12 @@ export async function verifyRequesterIntake(page, check, { origin }) {
   await type.selectOption('service_request');
   const newHeadset = `Fictional new headset ${randomUUID()}`;
   await subject.fill(newHeadset);
-  await details.fill('Please provide a headset for a new starter.');
+  const description = 'Please provide a headset for a new starter.';
+  await details.fill(description);
   await Promise.all([ticketResponse('GET', '/api/tickets/views'), page.reload()]);
   check('service-request-selection-restored',
-    await type.inputValue() === 'service_request' && await subject.inputValue() === newHeadset);
+    await type.inputValue() === 'service_request' && await subject.inputValue() === newHeadset &&
+    await details.inputValue() === description);
   await submit('service_request', 'Service request', 'new-headset-is-listed-as-service-request');
 }
 
@@ -152,7 +154,7 @@ export async function verifyServiceRequestAssignment(page, check, {
     await groupHelp.count() === 0 && await assigneeHelp.count() === 0 && await saveHelp.count() === 0);
 }
 
-export async function verifyResolutionSummary(page, check, { origin, companyId, technician }) {
+async function verifyResolutionSummary(page, check, { origin, companyId, technician }) {
   const scope = '?companyId=' + companyId;
   const subject = 'Fictional spare monitor request';
   const initialSummary = 'Spare monitor available for testing';
@@ -258,4 +260,104 @@ export async function verifyResolutionSummary(page, check, { origin, companyId, 
     await page.getByText(latestSummary, { exact: false }).isVisible() &&
     await page.getByText(publicReply, { exact: true }).isVisible() &&
     await page.getByText(privateNote, { exact: true }).count() === 0 && await summary.count() === 0);
+}
+
+async function verifyTicketLifecycle(page, check, { origin, companyId, technician }) {
+  const headers = { origin };
+  const scope = '?companyId=' + companyId;
+  const requesterCookies = await page.context().cookies(origin);
+  const subject = 'Fictional meeting room display incident';
+  const resolution = 'Replaced the display cable and confirmed the picture is stable.';
+  const created = await page.request.post(origin + '/api/tickets' + scope, {
+    headers,
+    data: { type: 'incident', subject, description: 'The meeting room display flickers.', impact: 2, urgency: 2 },
+  });
+  assert.equal(created.status(), 201, 'Requester creates a fictional incident');
+  const { ticket } = await created.json();
+  const detailPath = '/tickets/' + ticket.id;
+  const apiPath = '/api' + detailPath;
+  const apiUrl = origin + apiPath + scope;
+  const heading = page.getByRole('heading', { name: subject, exact: true });
+  const displayedStatus = page.locator('.ticketWorkspace > h1 + p');
+  const status = page.getByRole('combobox', { name: 'Status', exact: true });
+  const save = page.getByRole('button', { name: 'Save ticket', exact: true });
+  const confirmation = page.getByRole('status');
+  const guidance = page.locator('#ticket-status-help');
+  const closeNext = page.locator('#ticket-close-next');
+
+  async function readTicket() {
+    const response = await page.request.get(apiUrl);
+    assert.equal(response.status(), 200, 'Read the persisted ticket');
+    return (await response.json()).ticket;
+  }
+
+  async function saveStatus(value, expectedStatus, message) {
+    await status.selectOption(value);
+    const [response] = await Promise.all([
+      page.waitForResponse((result) => result.request().method() === 'PATCH' && new URL(result.url()).pathname === apiPath),
+      save.click(),
+    ]);
+    assert.equal(response.status(), expectedStatus, 'Save ticket status');
+    await confirmation.filter({ hasText: message }).waitFor();
+    await save.and(page.locator(':enabled')).waitFor();
+  }
+
+  await page.goto(origin + detailPath);
+  await heading.waitFor();
+  const forbidden = await page.request.patch(apiUrl, {
+    headers,
+    data: { version: ticket.version, status: 'closed', resolution },
+  });
+  check('requester-cannot-close', await status.count() === 0 && await save.count() === 0 &&
+    forbidden.status() === 403 && (await readTicket()).status === 'open');
+
+  const signedIn = await page.request.post(origin + '/api/auth/sign-in', { headers, data: technician });
+  assert.equal(signedIn.status(), 200, 'Technician signs in');
+  assert.equal((await signedIn.json()).user.role, 'technician');
+  await page.reload();
+  await status.waitFor();
+  check('status-labels-and-associated-guidance',
+    await status.locator('option[value="resolved"]').textContent() === 'Resolved' &&
+    await status.locator('option[value="closed"]').textContent() === 'Closed' &&
+    (await status.getAttribute('aria-describedby'))?.split(/\s+/).includes('ticket-status-help') === true &&
+    await guidance.isVisible() &&
+    /Resolved records the fix.*awaiting closure.*Closed completes the ticket/.test(await guidance.innerText()));
+
+  await saveStatus('resolved', 400, 'Resolution details are required');
+  check('resolution-required', (await readTicket()).status === 'open');
+
+  await page.getByRole('textbox', { name: 'Current resolution summary', exact: true }).fill(resolution);
+  await saveStatus('resolved', 200, 'Saved as Resolved.');
+  check('resolved-save-shows-separate-closure-step', await closeNext.isVisible() &&
+    /select Closed and save/.test(await closeNext.innerText()));
+
+  await page.reload();
+  await status.waitFor();
+  const resolved = await readTicket();
+  check('resolved-persists-without-closure', resolved.status === 'resolved' &&
+    resolved.resolution === resolution && Boolean(resolved.resolvedAt) && resolved.closedAt === null &&
+    await status.inputValue() === 'resolved' && await closeNext.isVisible() &&
+    (await displayedStatus.innerText()).endsWith(' · Resolved'));
+
+  await saveStatus('closed', 200, 'Saved as Closed.');
+  await page.reload();
+  await status.waitFor();
+  const closed = await readTicket();
+  check('closed-persists-after-separate-save', closed.status === 'closed' && Boolean(closed.closedAt) &&
+    closed.resolvedAt === resolved.resolvedAt && await status.inputValue() === 'closed' && await closeNext.count() === 0 &&
+    (await displayedStatus.innerText()).endsWith(' · Closed'));
+
+  await saveStatus('reopened', 200, 'Saved as Reopened.');
+  await page.reload();
+  await status.waitFor();
+  const reopened = await readTicket();
+  check('reopened-persists-and-clears-closure', reopened.status === 'reopened' &&
+    reopened.resolvedAt === null && reopened.closedAt === null && await status.inputValue() === 'reopened' &&
+    (await displayedStatus.innerText()).endsWith(' · Reopened'));
+  await page.context().addCookies(requesterCookies);
+}
+
+export async function verifyTicketDetail(page, check, fixtures) {
+  await verifyResolutionSummary(page, check, fixtures);
+  await verifyTicketLifecycle(page, check, fixtures);
 }
