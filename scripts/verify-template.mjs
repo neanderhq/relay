@@ -12,7 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium,request } from '@playwright/test';
 import { Client } from 'pg';
 import { companyId,people,ticketData,seedId } from './template-fixtures.mjs';
-import { verifyRequesterIntake } from '../.neander/certify-browser.mjs';
+import { verifyRequesterIntake, verifyResolutionSummary } from '../.neander/certify-browser.mjs';
 const exec=promisify(execFile);
 async function json(response,status=200){assert.equal(response.status(),status,await response.text());return status>=400?undefined:response.json();}
 async function main(){
@@ -89,9 +89,14 @@ async function main(){
   const capture=process.env.RELAY_CAPTURE_DIRECTORY;if(capture){await mkdir(join(capture,'screenshots'),{recursive:true});await page.screenshot({path:join(capture,'thumbnail.png'),animations:'disabled',fullPage:true});}
   for(const [route,heading,content,file]of[['/tickets','Tickets',ticketData[0].subject,'tickets'],['/assets','Assets and services','Studio laptop','assets'],['/knowledge','Knowledge','Connect to studio Wi-Fi','knowledge']]){await page.goto(origin+route);await page.getByRole('heading',{name:heading,exact:true}).waitFor();if(route==='/knowledge')await page.getByRole('button',{name:'published',exact:true}).click();await page.getByText(content,{exact:false}).first().waitFor();if(capture)await page.screenshot({path:join(capture,'screenshots',file+'.png'),animations:'disabled',fullPage:true});}
   await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Mobile workspace must fit');assert.deepEqual(errors,[]);await context.close();
-  const requesterContext = await browser.newContext({ ignoreHTTPSErrors: true, storageState: await requester.storageState() });
-  await verifyRequesterIntake(await requesterContext.newPage(), (name, passed) => assert.equal(passed, true, name), { origin });
-  await requesterContext.close();
+  const ticketContext = await browser.newContext({ ignoreHTTPSErrors: true, storageState: await requester.storageState() });
+  const ticketPage = await ticketContext.newPage();
+  const check = (name, passed) => assert.equal(passed, true, name);
+  await verifyRequesterIntake(ticketPage, check, { origin });
+  await verifyResolutionSummary(ticketPage, check, {
+    origin, companyId, technician: { email: people.find((person) => person.key === 'technician').email, password },
+  });
+  await ticketContext.close();
   await browser.close();browser=undefined;
   const approvalPath='/api/catalog/'+seedId('catalog-request')+'/approvals'+query;
   await json(await manager.post(approvalPath,{data:{stage:'manager',decision:'approved',revision:1}}));await json(await approver.post(approvalPath,{data:{stage:'service_owner',decision:'approved',revision:2}}));

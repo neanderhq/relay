@@ -109,15 +109,23 @@ try {
   const stored = await (await app(`/api/tickets/${ticketId}${scope}`)).json();
   assert.equal(stored.ticket.subject, subject);
   if (process.env.NEANDER_CERTIFICATION_BROWSER_PROFILE) {
-    const credentials = { email: `relay-requester-${randomUUID()}@example.test`, password: `Relay-${randomUUID()}` };
-    await app(`/api/people${scope}`, {
-      method: 'POST', status: 201, body: { ...credentials, name: 'Fictional Relay requester', role: 'requester' },
-    });
-    const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: credentials, anonymous: true });
+    async function createActor(role) {
+      const credentials = { email: `relay-${role}-${randomUUID()}@example.test`, password: `Relay-${randomUUID()}` };
+      await app(`/api/people${scope}`, {
+        method: 'POST', status: 201, body: { ...credentials, name: `Fictional Relay ${role}`, role },
+      });
+      return credentials;
+    }
+    const technician = await createActor('technician');
+    const requester = await createActor('requester');
+    const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: requester, anonymous: true });
     const { verifyBrowser } = await import('/certification-browser/probe.mjs');
-    const { verifyRequesterIntake } = await import('/clone-browser.mjs');
-    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'requester-intake' },
-      (page, check) => verifyRequesterIntake(page, check, { origin: origin.origin }));
+    const { verifyRequesterIntake, verifyResolutionSummary } = await import('/clone-browser.mjs');
+    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-intake-and-resolution-summary' },
+      async (page, check) => {
+        await verifyRequesterIntake(page, check, { origin: origin.origin });
+        await verifyResolutionSummary(page, check, { origin: origin.origin, companyId: company, technician });
+      });
   }
   const queued = await (await app(`/api/people/invitations${scope}`, {
     status: 201, method: 'POST', body: { email: inbox, role: 'requester' },
