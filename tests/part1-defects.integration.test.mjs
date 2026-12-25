@@ -309,7 +309,7 @@ test('Part 1 review defects are fixed against PostgreSQL', async (t) => {
     await sql`update users set password_hash = ${passwordHash} where id = ${invitee.id}`;
     const token = randomUUID();
     await sql`insert into invitations (company_id, email, role, token_hash, expires_at, invited_by) values (${otherCompanyId}, ${invitee.email}, 'requester', ${tokenDigest(token)}, now() + interval '1 day', ${boss.id})`;
-    await assert.rejects(() => acceptInvitation(token, 'Hijacker', 'attacker chosen password 123'), /existing Relay password/);
+    await assert.rejects(() => acceptInvitation(token, 'Hijacker', 'attacker chosen password 123'), /existing Neander IT Service Desk password/);
     const accepted = await acceptInvitation(token, 'Hijacker', 'original correct horse battery');
     assert.equal(accepted.companyId, otherCompanyId);
     const [stored] = await sql`select name, password_hash from users where id = ${invitee.id}`;

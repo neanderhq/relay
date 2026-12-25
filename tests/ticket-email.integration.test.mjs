@@ -43,7 +43,7 @@ test('ticket replies follow requester and inbound email configuration rules', as
     const { unseal } = await import('../lib/jobs/queue.ts');
     const queued = unseal(payload);
     assert.equal(queued.replyTo, undefined);
-    assert.match(queued.text, /Please reply in Relay/);
+    assert.match(queued.text, /Please reply in Neander IT Service Desk/);
   });
 
   await t.test('rejects a malformed configured inbound address without changing the reply', async () => {

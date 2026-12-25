@@ -24,18 +24,18 @@ async function route(tx: DatabaseExecutor, base: string, recipients: string[]) {
       const [ticket] = await tx.select({ companyId: tickets.companyId }).from(tickets)
         .innerJoin(companies, and(eq(companies.id, tickets.companyId), eq(companies.active, true)))
         .where(eq(tickets.id, ticketId));
-      if (!ticket) throw new InboundMessageError('Unknown Relay ticket alias');
+      if (!ticket) throw new InboundMessageError('Unknown Neander IT Service Desk ticket alias');
       const earlier = targets.get(ticket.companyId);
-      if (earlier && earlier !== ticketId) throw new InboundMessageError('Message targets multiple Relay tickets');
+      if (earlier && earlier !== ticketId) throw new InboundMessageError('Message targets multiple Neander IT Service Desk tickets');
       targets.set(ticket.companyId, ticketId);
     } else {
       const active = await tx.select({ id: companies.id }).from(companies)
         .where(and(eq(companies.active, true), alias ? eq(companies.slug, alias) : undefined)).limit(2);
-      if (active.length !== 1) throw new InboundMessageError('Message does not identify one Relay company');
+      if (active.length !== 1) throw new InboundMessageError('Message does not identify one Neander IT Service Desk company');
       targets.set(active[0].id, targets.get(active[0].id) ?? null);
     }
   }
-  if (targets.size !== 1) throw new InboundMessageError('Message does not identify one Relay company');
+  if (targets.size !== 1) throw new InboundMessageError('Message does not identify one Neander IT Service Desk company');
   const [[companyId, ticketId]] = targets;
   return { companyId, ticketId };
 }

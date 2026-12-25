@@ -112,7 +112,7 @@ try {
     status: 201, method: 'POST', body: { email: inbox, role: 'requester' },
   })).json();
   assert.equal(queued.invitation.delivery, 'queued');
-  messageId = await waitForMail(/^Invitation to Relay$/, '/invitations/accept?token=');
+  messageId = await waitForMail(/^Invitation to Neander IT Service Desk$/, '/invitations/accept?token=');
 } finally {
   await app('/api/auth/sign-out', { method: 'POST', body: {} });
 }

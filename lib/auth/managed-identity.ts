@@ -7,7 +7,7 @@ import { assertPassword, hashPassword, verifyPassword } from './crypto.ts';
 import { importTenantPasswordUser, TenantPasswordEnrollmentError } from './tenant-password-enrollment.ts';
 
 export class IdentityUnavailable extends Error {
-  constructor() { super('Relay sign-in is temporarily unavailable. Try again shortly.'); }
+  constructor() { super('Neander IT Service Desk sign-in is temporarily unavailable. Try again shortly.'); }
 }
 export class IdentityThrottled extends Error {
   constructor() { super('Too many sign-in attempts. Try again shortly.'); }

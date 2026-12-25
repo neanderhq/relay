@@ -90,7 +90,7 @@ export default function ChangesPage() {
     implementing: ['completed', 'failed', 'rolled_back'],
   };
 
-  return <main className="ticketWorkspace"><Link href="/">← Relay workspace</Link>
+  return <main className="ticketWorkspace"><Link href="/">← Neander IT Service Desk workspace</Link>
     <h1>Changes</h1>
     <p>Plan standard, normal, and emergency changes with approval states and rollback plans.</p>
     {message && <p role="status" aria-live="polite">{message}</p>}
