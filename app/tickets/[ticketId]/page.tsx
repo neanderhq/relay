@@ -12,7 +12,34 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
   const [id, setId] = useState(''); const [company, setCompany] = useState(''); const [userId, setUserId] = useState(''); const [staff, setStaff] = useState(false); const [data, setData] = useState<Detail | null>(null); const [message, setMessage] = useState(''); const [body, setBody] = useState(''); const [busy, setBusy] = useState(false); const replyKey = useRef('');
   const [options, setOptions] = useState<{ people: { id: string; name: string }[]; groups: { id: string; name: string }[] }>({ people: [], groups: [] });
   async function load(ticket: string, company: string) { const r = await fetch(`/api/tickets/${ticket}?companyId=${company}`); const d = await r.json(); if (!r.ok) { setMessage(d.error); return; } setData(d); }
-  useEffect(() => { void (async () => { try { const { ticketId } = await params; const r = await fetch('/api/me'); const d = await r.json(); if (!r.ok) throw new Error('Sign in to view this ticket.'); setId(ticketId); setUserId(d.user.id); setBody(readDraft(localStorage, draftStorageKey(d.user.id, ticketId)).body ?? ''); setCompany(d.user.companyId); setStaff(['admin','it_manager','technician'].includes(d.user.role)); await load(ticketId,d.user.companyId); const o = await fetch(`/api/tickets/options?companyId=${d.user.companyId}`).then((r) => r.json()); setOptions(o); } catch (e) { setMessage(String(e)); } })(); }, [params]);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const { ticketId } = await params;
+        const response = await fetch('/api/me');
+        if (!response.ok) throw new Error('Sign in to view this ticket.');
+        const { user } = await response.json();
+        const canAssign = ['admin', 'it_manager', 'technician'].includes(user.role);
+        setId(ticketId);
+        setUserId(user.id);
+        setBody(readDraft(localStorage, draftStorageKey(user.id, ticketId)).body ?? '');
+        setCompany(user.companyId);
+        setStaff(canAssign);
+        try {
+          // Load choices before mounting the selects so their saved IDs have matching options.
+          if (canAssign) {
+            const response = await fetch(`/api/tickets/options?companyId=${user.companyId}`);
+            if (!response.ok) throw new Error('Unable to load assignment options.');
+            setOptions(await response.json());
+          }
+        } finally {
+          await load(ticketId, user.companyId);
+        }
+      } catch (error) {
+        setMessage(String(error));
+      }
+    })();
+  }, [params]);
   async function mutate(path: string, value: unknown, method = 'POST') {
     setBusy(true);
     try {
@@ -44,7 +71,18 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
     </label>
     <p id="ticket-status-help">Resolved records the fix and leaves the ticket awaiting closure. Closed completes the ticket. Both require resolution details.</p>
     {data.ticket.status === 'resolved' && <p id="ticket-close-next">To close this ticket, select Closed and save.</p>}
-    {['impact','urgency'].map((name) => <label key={name}>{sentenceLabel(name)}<select name={name} defaultValue={data.ticket[name as 'impact']} >{[1,2,3,4].map((n) => <option key={n}>{n}</option>)}</select></label>)}<label>Assignee<select name="assigneeId" defaultValue={data.ticket.assigneeId ?? ''}><option value="">Keep / unassigned</option>{options.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><label>Group<select name="groupId" defaultValue={data.ticket.groupId ?? ''}><option value="">Keep / no group</option>{options.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
+    {['impact','urgency'].map((name) => <label key={name}>{sentenceLabel(name)}<select name={name} defaultValue={data.ticket[name as 'impact']} >{[1,2,3,4].map((n) => <option key={n}>{n}</option>)}</select></label>)}
+      {(!data.ticket.groupId || !data.ticket.assigneeId) && <p>Choose any missing assignments below, then select Save ticket.</p>}
+      <label>Assignee<select name="assigneeId" defaultValue={data.ticket.assigneeId ?? ''} aria-describedby={data.ticket.assigneeId ? undefined : 'ticket-assignee-help'}>
+        <option value="">{data.ticket.assigneeId ? 'Keep current assignee' : 'Unassigned'}</option>
+        {options.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+      </select></label>
+      {!data.ticket.assigneeId && <p id="ticket-assignee-help">Choose the person who will work on this ticket.</p>}
+      <label>Group<select name="groupId" defaultValue={data.ticket.groupId ?? ''} aria-describedby={data.ticket.groupId ? undefined : 'ticket-group-help'}>
+        <option value="">{data.ticket.groupId ? 'Keep current group' : 'No group'}</option>
+        {options.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+      </select></label>
+      {!data.ticket.groupId && <p id="ticket-group-help">Choose the team queue for this ticket.</p>}
     <p id="resolution-summary-help">
       Saving an edit replaces the current summary. The ticket requester can see it.
       For a dated update in Conversation, use a private note for IT staff only or a public reply the requester can see.
