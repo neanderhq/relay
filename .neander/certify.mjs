@@ -116,14 +116,13 @@ try {
       });
       return credentials;
     }
-
     const technician = await createActor('technician');
     const requester = await createActor('requester');
     const requesterSession = await app('/api/auth/sign-in', { method: 'POST', body: requester, anonymous: true });
     const { verifyBrowser } = await import('/certification-browser/probe.mjs');
-    const { verifyTicketLifecycle } = await import('/clone-browser.mjs');
-    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-lifecycle' },
-      (page, check) => verifyTicketLifecycle(page, check, { origin: origin.origin, companyId: company, technician }));
+    const { verifyTicketDetail } = await import('/clone-browser.mjs');
+    await verifyBrowser({ origin: origin.origin, cookie: session(requesterSession), scenario: 'ticket-detail' },
+      (page, check) => verifyTicketDetail(page, check, { origin: origin.origin, companyId: company, technician }));
   }
   const queued = await (await app(`/api/people/invitations${scope}`, {
     status: 201, method: 'POST', body: { email: inbox, role: 'requester' },
