@@ -243,8 +243,17 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   let password = payload.password;
   const signInLink = page.getByRole('link', { name: 'Sign in', exact: true });
-  const accountMenu = page.getByRole('button', { name: /Account menu for/ });
+  const accountMenu = page.getByRole('button', { name: /User menu for/ });
   const workspacePrompt = page.getByRole('status').filter({ hasText: 'Sign in to access your company workspace.' });
+
+  const openNavigation = page.getByRole('button', { name: 'Open menu', exact: true });
+  async function checkAccountAccess() {
+    await expect(openNavigation).toBeVisible();
+    await openNavigation.click();
+    await expect(accountMenu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(accountMenu).toBeHidden();
+  }
 
   async function signIn() {
     await page.getByLabel('Email address').fill(payload.email);
@@ -252,7 +261,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
     await page.waitForURL(serverOrigin);
     await page.goto(serverOrigin);
-    await expect(accountMenu).toBeVisible();
+    await checkAccountAccess();
   }
 
   async function resetElsewhere() {
@@ -475,7 +484,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       const permissions = page.getByRole('status').filter({ hasText: 'People administration access is required.' });
       await expect(permissions).toBeVisible();
       await expect(page.getByRole('button', { name: 'Create', exact: true })).toHaveCount(0);
-      await expect(accountMenu).toBeVisible();
+      await checkAccountAccess();
       await expect(signInLink).toHaveCount(0);
 
       // Let the initial session lookup succeed and fail the check prompted by the People 403.
@@ -489,7 +498,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       const [verified] = await Promise.all([apiResponse('GET', '/api/me'), retry.press('Enter')]);
       assert.equal(verified.status(), 200);
       await expect(permissions).toBeVisible();
-      await expect(accountMenu).toBeVisible();
+      await checkAccountAccess();
 
       await resetElsewhere();
       const [revoked] = await Promise.all([
@@ -528,7 +537,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       await expect(page.getByRole('status').filter({ hasText: 'You no longer have access to this company workspace.' })).toBeVisible();
       await expect(ticket).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^(Apply filters|Search|Submit ticket)$/ })).toHaveCount(0);
-      await expect(accountMenu).toBeVisible();
+      await checkAccountAccess();
       await expect(signInLink).toHaveCount(0);
     } finally {
       await sql`update memberships set active=true where company_id=${company.id} and user_id=${identity.id}`;
@@ -583,6 +592,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   });
 
   await page.goto(serverOrigin);
+  await openNavigation.click();
   await accountMenu.click();
   await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
   await expect(signInLink).toBeVisible();

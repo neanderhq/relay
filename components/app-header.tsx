@@ -1,11 +1,11 @@
 'use client';
-import SignOutButton from '../app/auth-actions';
+import { AppShell } from '../app/house/app-shell';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 
 import { useCallback, type ReactNode } from 'react';
 import { ProductMark } from './product-mark';
-import { Sidebar, Drawer, Glyph } from './family-sidebar';
+import { Glyph } from './family-sidebar';
 import { SignedInWorkspaceContext, useSessionResume } from './workspace-session';
 
 const destinations = [
@@ -30,20 +30,15 @@ export default function AppHeader({ name, email, role, children }: { name?: stri
   const brand = <span className="appBrand"><span data-ui="brand-mark" aria-hidden="true"><ProductMark /></span><span data-ui="brand-name">Neander IT Service Desk</span></span>;
   if (!name) return <><header className="appHeader"><Link href="/">{brand}</Link></header>{children}</>;
   const active = destinations.find(([href]) => pathname === href || pathname.startsWith(href + '/'));
-  const links = <nav aria-label="Main navigation">{destinations.map(([href,label,path]) =>
-    <Link key={href} href={href} aria-label={label} title={label} aria-current={active?.[0] === href ? 'page' : undefined}>
-      <Glyph path={path}/><span>{label}</span>
-    </Link>
-  )}</nav>;
-  return <div className="relay-shell">
-    <Sidebar brand={brand}>{links}</Sidebar>
-    <div className="relay-content">
-      <header className="appHeader" data-ui="shell-header">
-        <Drawer brand={brand}>{links}</Drawer>
-        <nav aria-label="Breadcrumb"><Link href="/">Neander IT Service Desk</Link> / <span aria-current="page">{active?.[1] ?? 'Workspace'}</span></nav>
-        <SignOutButton name={name} email={email} role={role} />
-      </header>
-      <SignedInWorkspaceContext value={true}>{children}</SignedInWorkspaceContext>
-    </div>
-  </div>;
+  const links = destinations.map(([href,label,path])=>({href,label,icon:()=> <Glyph path={path}/>}));
+  return <AppShell brand={{name:"Neander IT Service Desk",href:"/",mark:<ProductMark/>}}
+    workspace={{name:"Service desk"}} link={Link}
+    groups={[{caption:"Workspace",items:links.slice(0,6)},{caption:"Resources",items:links.slice(6,9)}]}
+    manage={links.slice(9)} current={active?.[0] ?? pathname}
+    crumbs={[{label:"Workspace",href:"/"},{label:active?.[1] ?? "Settings"}]}
+    account={{name,email:email??"",role:role?.replaceAll("_"," ")??"Member",
+      signOut:async()=>{const result=await fetch("/api/auth/sign-out",{method:"POST"});
+        if(result.ok) router.refresh(); else window.alert("Could not sign out. Please try again.");}}}>
+    <SignedInWorkspaceContext value={true}><div key={pathname} data-content-enter="">{children}</div></SignedInWorkspaceContext>
+  </AppShell>;
 }

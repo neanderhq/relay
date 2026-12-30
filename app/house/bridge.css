@@ -1,0 +1,43 @@
+/* Existing application controls mapped to the shared workspace palette. */
+body { background: var(--background); color: var(--foreground); font-size: 14px; line-height: 1.5; }
+html.dark { color-scheme: dark; }
+:where(button, a, input, textarea, select):focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+:is(.auth, .authPage, .auth-page, .login-shell) {
+  display: grid; justify-items: center; align-content: center; gap: 20px;
+  min-height: 100dvh; background: var(--muted); padding: 24px 16px; color: var(--foreground);
+}
+:is(.auth-stack, .authColumn:not(.setupCard), .login-column, .auth-card, .authCard, .login-card) {
+  box-sizing: border-box; width: min(100%, 420px); min-width: 0; margin-inline: auto;
+}
+:is(.auth-card, .authCard, .login-card) {
+  border: 1px solid var(--border); border-radius: 16px; background: var(--card); color: var(--card-foreground);
+  box-shadow: 0 2px 6px rgb(0 0 0 / .05);
+}
+:is(.auth, .authPage, .auth-page, .login-shell) h1 { font-size: 22px; line-height: 1.3; font-weight: 600; letter-spacing: -.035em; }
+:is(.auth, .authPage, .auth-page, .login-shell) form button[type="submit"] {
+  background: var(--primary); border-color: var(--primary); color: var(--primary-foreground);
+  min-height: 40px; border-radius: 9px; width: 100%;
+}
+:is(.auth, .authPage, .auth-page, .login-shell) form button[type="submit"]:hover { background: var(--primary-hover); }
+body :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select) {
+  border-color: var(--border); color: var(--foreground); background-color: var(--background);
+}
+body :is(th,td) { border-color: var(--border); }
+body thead th { color: var(--muted-foreground); background: var(--sidebar); font-size: 12px; font-weight: 500; }
+body tbody tr:hover { background-color: var(--muted); }
+body :is(.tabs, .segmented, [role=tablist]) { max-width: 100%; flex-wrap: nowrap; overflow-x: auto; }
+body :is(.tabs, .segmented, [role=tablist]) > :is(a,button) { flex: 0 0 auto; white-space: nowrap; }
+body [data-app-sidebar] a { text-decoration: none; }
+body [data-app-sidebar] button, body [data-side-icon] { border: none; font: inherit; }
+@media(max-width: 640px) {
+  body :is(.auth-card, .authCard, .login-card) { max-width: calc(100vw - 32px); }
+  body :is(.auth, .authPage, .auth-page, .login-shell) input { min-height: 44px; font-size: 16px; }
+}
+:root { --product-mark:#d1fae5; }
+[data-app-content] main { width:100%; margin:0; padding:0; max-width:none; }
+[data-app-content] .moduleGrid {gap:16px}
+[data-app-content] .moduleGrid article { display:flex; flex-direction:column; gap:12px; padding:20px; border-radius:14px; }
+.moduleGrid article :is(h2,p) {margin:0}
+.moduleGrid article a {margin-top:auto; color:var(--primary);font-weight:500}
+[data-app-content] .workspaceHeader {align-items:center;gap:16px;flex-wrap:wrap;}
+.dark .authColumn { color:var(--foreground); }

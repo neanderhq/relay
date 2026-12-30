@@ -24,7 +24,7 @@ export default async function Home() {
   const needsSetup = !current && Boolean(process.env.DATABASE_URL) && await setupIsOpen();
   return <main className="workspace">
     <header className="workspaceHeader">
-      <div><p className="eyebrow">Neander IT Service Desk ITSM workspace</p><h1>Work clearly. Resolve reliably.</h1><p className="lede">A shared service desk for your people, requests, and operational work.</p></div>
+      <div><p className="eyebrow">Service desk</p><h1>IT service overview</h1><p className="lede">Track tickets, request equipment or find a solution in Knowledge.</p></div>
       <div className="identity" aria-label="Current authentication state">
         <span className={`statusDot ${current ? 'signedIn' : ''}`} aria-hidden="true" />
         <div className="identityDetails">
