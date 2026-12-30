@@ -208,6 +208,7 @@ test('invitation and reset claims keep database capacity available and consume e
   const { managedIdentity } = await import('../lib/auth/managed-identity.ts');
   const { createSession, getSession, requestRecovery } = await import('../lib/auth/service.ts');
   const { POST: accept } = await import('../app/api/auth/invitations/accept/route.ts');
+  const { POST: requestLink } = await import('../app/api/auth/recovery/request/route.ts');
   const { POST: reset } = await import('../app/api/auth/recovery/reset/route.ts');
   configureIdentityFixture(t, 'relay-grant-admission-test');
   const identity = managedIdentity();
@@ -296,6 +297,15 @@ test('invitation and reset claims keep database capacity available and consume e
     assert.equal((await within(start(acceptGrant(invitationToken)), 'Duplicate invitation must return promptly')).status, 429);
     assert.equal((await within(start(resetGrant(resetToken)), 'Duplicate reset must return promptly')).status, 429);
     assert.equal(checkouts.mock.callCount(), before, 'Duplicate grants must return before checking out a connection');
+
+    const linkResponse = await within(start(requestLink(new Request('http://localhost:3000/api/auth/recovery/request', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: recovering.email }),
+    }))), 'A reset-link request must return while managed redemption holds the account lock');
+    assert.equal(linkResponse.status, 200);
+    assert.deepEqual(await linkResponse.json(), { ok: true });
+    assert.equal(pool.totalCount - pool.idleCount, 2, 'The link request must release its connection');
+    assert.equal(pool.waitingCount, 0);
+    assert.equal((await sql`select id from recovery_tokens where user_id = ${recovering.id}`).length, 1);
 
     const extraInvitee = await addManagedUser();
     const extraRecovering = await addManagedUser();

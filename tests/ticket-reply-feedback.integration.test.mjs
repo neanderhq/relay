@@ -40,14 +40,14 @@ test('ticket reply feedback and explicit Actions saves in the browser', { timeou
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
 
-  async function fixture(subtest) {
+  async function fixture(subtest, ticket = {}) {
     const context = await browser.newContext();
     subtest.after(() => context.close());
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     subtest.after(() => assert.deepEqual(errors, [], 'no browser errors'));
-    const state = { ticket: initialTicket(), messages: [], writes: [], failReply: false, failPatch: false, failRefresh: false, holdReply: null };
+    const state = { ticket: { ...initialTicket(), ...ticket }, messages: [], writes: [], failReply: false, failPatch: false, failRefresh: false, holdReply: null };
     await context.route('**/api/**', async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -118,7 +118,7 @@ test('ticket reply feedback and explicit Actions saves in the browser', { timeou
     assert.equal(state.writes.length, 1);
     assert.deepEqual(Object.keys(state.writes[0].body).sort(), ['body', 'idempotencyKey', 'visibility']);
     await page.getByRole('button', { name: 'Save ticket' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Ticket changes saved.' })).toHaveText('Ticket changes saved.');
+    await expect(page.getByRole('status').filter({ hasText: 'Saved as Open.' })).toHaveText('Saved as Open.');
     await expect(reminder).toBeEmpty();
     await expect(page.getByText(`Assignee: ${technician.name} · Group: ${group.name}`, { exact: true })).toBeVisible();
     assert.equal(state.writes[1].method, 'PATCH');
@@ -174,10 +174,27 @@ test('ticket reply feedback and explicit Actions saves in the browser', { timeou
       await page.getByRole('combobox', { name: label, exact: true }).selectOption(changed); await expect(reminder).toHaveText(notice);
       await page.getByRole('combobox', { name: label, exact: true }).selectOption(original); await expect(reminder).toBeEmpty();
     }
-    for (const label of ['Current resolution summary', 'Cancellation reason', 'Major incident ID']) {
+    for (const label of ['Current resolution summary', 'Major incident ID']) {
       await page.getByRole('textbox', { name: label, exact: true }).fill('Fictional edit'); await expect(reminder).toHaveText(notice);
       await page.getByRole('textbox', { name: label, exact: true }).fill(''); await expect(reminder).toBeEmpty();
     }
+  });
+
+  await t.test('cancelling a service request warns, and switching back discards the reason and the warning', async (t) => {
+    const { page, state, reminder } = await fixture(t, { type: 'service_request' });
+    const status = page.getByRole('combobox', { name: 'Status', exact: true });
+    const reason = page.getByRole('textbox', { name: 'Cancellation reason', exact: true });
+    await expect(reason).toHaveCount(0);
+    await status.selectOption('cancelled'); await reason.fill('Fictional duplicate'); await expect(reminder).toHaveText(notice);
+    page.once('dialog', (dialog) => dialog.dismiss());
+    await status.selectOption('open');
+    await expect(status).toHaveValue('cancelled'); await expect(reason).toHaveValue('Fictional duplicate');
+    page.once('dialog', (dialog) => dialog.accept());
+    await status.selectOption('open');
+    await expect(reason).toHaveCount(0); await expect(reminder).toBeEmpty();
+    await page.getByRole('button', { name: 'Save ticket' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Saved as Open.' })).toBeVisible();
+    assert.equal('cancellationReason' in state.writes.at(-1).body, false);
   });
 
   await t.test('blank assignment options keep saved values and produce no false warning', async (t) => {
@@ -227,7 +244,7 @@ test('ticket reply feedback and explicit Actions saves in the browser', { timeou
     const { page, state, reminder, editAssignment } = await fixture(t);
     await editAssignment(); state.failRefresh = true;
     await page.getByRole('button', { name: 'Save ticket' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Ticket changes saved.' })).toHaveText('Ticket changes saved. The latest ticket details could not be refreshed. Reload to view them.');
+    await expect(page.getByRole('status').filter({ hasText: 'Saved as Open.' })).toHaveText('Saved as Open. The latest ticket details could not be refreshed. Reload to view them.');
     await expect(page.getByText(`Assignee: ${technician.name} · Group: ${group.name}`, { exact: true })).toBeVisible();
     await expect(reminder).toBeEmpty();
     state.failRefresh = false; await page.reload();
