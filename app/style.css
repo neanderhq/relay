@@ -1,6 +1,6 @@
 * { box-sizing: border-box; }
 body { margin: 0; color: var(--foreground); background: var(--background); font-family: var(--font-body); font-size: 14px; line-height: 20px; -webkit-font-smoothing: antialiased; }
-main { max-width: 1180px; margin: 0 auto; padding: 24px; }
+main:not([data-auth-page], [data-app-content]) { max-width: 1180px; margin: 0 auto; padding: 24px; }
 h1, h2, h3, p { margin-top: 0; }
 h1 { max-width: 680px; margin-bottom: 8px; font-size: 24px; font-weight: 600; line-height: 32px; letter-spacing: -0.025em; }
 h2 { font-size: 16px; font-weight: 600; line-height: 24px; }
@@ -78,11 +78,11 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding-top: 
 .ticketPanel textarea { height: auto; min-height: 64px; padding: 8px 12px; }
 .ticketPanel input[type="file"] { padding: 5px 8px; }
 .ticketPanel :is(input, select, textarea):focus-visible { outline: none; border-color: var(--ring); box-shadow: 0 0 0 3px rgb(163 163 163 / .5); }
-.ticketPanel button { display: inline-flex; align-items: center; justify-content: center; height: 36px; margin-top: 12px; padding: 0 16px; border: 0; border-radius: 8px; color: var(--primary-foreground); background: var(--primary); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
+.ticketPanel button:where(:not([data-slot])) { display: inline-flex; align-items: center; justify-content: center; height: 36px; margin-top: 12px; padding: 0 16px; border: 0; border-radius: 8px; color: var(--primary-foreground); background: var(--primary); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
 .ticketPanel button + button { margin-left: 8px; }
 :where(main:not(.authPage) button:not([data-slot])) { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 16px; border: 1px solid var(--border); border-radius: 8px; color: var(--foreground); background: var(--background); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; }
 :where(main:not(.authPage) button:not([data-slot])):hover { background: var(--accent); }
-.ticketPanel button:hover { background: var(--primary-hover); }
+.ticketPanel button:where(:not([data-slot])):hover { background: var(--primary-hover); }
 .ticketPanel button:disabled { opacity: .5; cursor: not-allowed; }
 .formRow { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .formMessage { color: var(--foreground); }

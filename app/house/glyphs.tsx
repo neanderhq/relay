@@ -16,3 +16,5 @@ export const Sun = glyph("M8 12a4 4 0 1 0 8 0 4 4 0 1 0-8 0M2 12h2M20 12h2M12 2v
 export const X = glyph("M5 5l14 14M5 19 19 5");
 export const ChevronDown = glyph("M6 9l6 6 6-6");
 export const LoaderCircle = glyph("M21 12a9 9 0 1 1-9-9");
+export const Eye = glyph("M2 12Q12 -4 22 12Q12 28 2 12ZM15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0");
+export const EyeOff = glyph("M3 3L21 21M2 12Q12 -4 22 12Q12 28 2 12Z");
