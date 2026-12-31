@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { after, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getSql } from '../db/client.ts';
 import { fixture, requireDatabaseUrl } from './integration-support.mjs';
-import { requestBreakGlassRecovery } from '../lib/auth/service.ts';
+import { createSession, getSession, requestBreakGlassRecovery } from '../lib/auth/service.ts';
 import { deliveryJobDoneAt, seal, unseal } from '../lib/jobs/queue.ts';
 import { runJobs } from '../lib/jobs/worker.ts';
 import { setManagedMailEnv } from './managed-mail-fixture.mjs';
@@ -16,6 +17,10 @@ process.env.RELAY_QUEUE_SECRET ??= 'isolated-integration-test-queue-secret-32-ch
 process.env.RELAY_PUBLIC_URL ??= 'http://localhost:3000';
 
 const acceptedRequest = { status: 200, body: { ok: true } };
+
+function within(result, description) {
+  return Promise.race([result, delay(4000, undefined, { ref: false }).then(() => assert.fail(description))]);
+}
 
 async function submitRecovery(email) {
   const response = await requestRecovery(new Request('http://localhost/api/auth/recovery/request', {
@@ -125,6 +130,65 @@ test('public recovery coalesces requests and retires a superseded unsent link', 
   assert.equal((await submitReset(replacement)).status, 200);
   assert.deepEqual(await submitRecovery(email), acceptedRequest);
   assert.equal((await jobs()).length, 2);
+});
+
+test('public recovery bounds admission before checking out a database connection', async (t) => {
+  const { sql, companyId, userId, addUser } = await fixture(t);
+  const first = await addUser('requester');
+  const second = await addUser('requester');
+  const deferred = await addUser('requester');
+  const session = await createSession(userId);
+  const pool = getSql();
+  const connect = pool.connect.bind(pool);
+  const checkoutGate = Promise.withResolvers();
+  const slotsReserved = Promise.withResolvers();
+  let held = 0;
+  const checkouts = t.mock.method(pool, 'connect', (...args) => {
+    if (args.length === 0 && held < 2) {
+      held++;
+      if (held === 2) slotsReserved.resolve();
+      return checkoutGate.promise.then(() => connect());
+    }
+    return connect(...args);
+  });
+
+  const admitted = Promise.all([submitRecovery(first.email), submitRecovery(second.email)]);
+  try {
+    await within(slotsReserved.promise, 'Both admitted requests must reach checkout');
+    assert.deepEqual(await within(submitRecovery(deferred.email), 'An excess request must return promptly'), acceptedRequest);
+    assert.equal(checkouts.mock.callCount(), 2, 'An excess request must return before checkout');
+    assert.equal(pool.waitingCount, 0);
+    assert.equal((await within(getSession(session, companyId), 'An unrelated authenticated read must complete')).publicUser.id, userId);
+  } finally {
+    checkoutGate.resolve();
+    await admitted;
+  }
+  assert.deepEqual(await admitted, [acceptedRequest, acceptedRequest]);
+  assert.equal((await sql`select id from recovery_tokens where user_id = ${deferred.id}`).length, 0);
+  assert.deepEqual(await submitRecovery(deferred.email), acceptedRequest);
+  assert.equal((await sql`select id from recovery_tokens where user_id = ${deferred.id}`).length, 1);
+  assert.equal((await sql`select id from delivery_jobs where company_id = ${companyId} and kind = 'password_reset'`).length, 3);
+});
+
+test('public recovery returns uniformly when queue admission is locked', async (t) => {
+  const { sql, companyId, addUser } = await fixture(t);
+  const recipient = await addUser('requester');
+  const jobs = () => sql`select id from delivery_jobs where company_id = ${companyId} and kind = 'password_reset'`;
+  let pending;
+  try {
+    await sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext('relay-public-password-reset'))`;
+      pending = submitRecovery(recipient.email);
+      assert.deepEqual(await within(pending, 'The request must return while queue admission is locked'), acceptedRequest);
+      assert.equal((await jobs()).length, 0);
+      assert.equal((await sql`select id from recovery_tokens where user_id = ${recipient.id}`).length, 0);
+    });
+  } finally {
+    await pending;
+  }
+
+  assert.deepEqual(await submitRecovery(recipient.email), acceptedRequest);
+  assert.equal((await jobs()).length, 1);
 });
 
 test('public recovery releases a deployment slot after bounded receipt reconciliation', async (t) => {

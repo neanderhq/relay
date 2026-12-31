@@ -10,11 +10,13 @@ import { deliveryJobDoneAt, publicOrigin, publicRecoveryJobPrefix, queueMail, re
 const SESSION_DAYS = 14;
 const RECOVERY_COOLDOWN_MINUTES = 5;
 const MAX_SCHEDULED_RECOVERY_JOBS = 50;
-// Together these limits leave room in the shared ten-connection pool.
+// Limit how much of the shared ten-connection pool each auth flow can occupy.
 const MAX_PENDING_SIGN_INS = 4;
 const MAX_PENDING_GRANT_CLAIMS = 4;
+const MAX_PENDING_RECOVERY_REQUESTS = 2;
 const pendingSignIns = new Set<string>();
 const pendingGrantClaims = new Set<string>();
+const pendingRecoveryRequests = new Set<string>();
 const expiry = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 const normalizedEmail = (email: string) => email.trim().toLowerCase();
 
@@ -158,9 +160,24 @@ async function recoveryMembership(tx: DatabaseTransaction, userId: string) {
 }
 
 export async function requestRecovery(email: string) {
+  const address = normalizedEmail(email);
+  if (pendingRecoveryRequests.size >= MAX_PENDING_RECOVERY_REQUESTS || pendingRecoveryRequests.has(address)) return null;
+  pendingRecoveryRequests.add(address);
+  try {
+    return await queuePublicRecovery(address);
+  } catch (error) {
+    if (isLockTimeout(error)) return null;
+    throw error;
+  } finally {
+    pendingRecoveryRequests.delete(address);
+  }
+}
+
+async function queuePublicRecovery(address: string) {
   return getDb().transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL lock_timeout = '500ms'`);
     const [user] = await tx.select({ id: users.id, email: users.email, active: users.active }).from(users)
-      .where(eq(users.email, normalizedEmail(email))).for('no key update');
+      .where(eq(users.email, address)).for('no key update', { skipLocked: true });
     if (!user?.active) return null;
     const member = await recoveryMembership(tx, user.id);
     if (!member) return null;
@@ -184,7 +201,7 @@ export async function requestRecovery(email: string) {
       ))).limit(1);
     if (blocked) return null;
 
-    // Serialize the capacity check and enqueue across companies and app replicas.
+    // Serialize the capacity check and enqueue across replicas, with the transaction's lock timeout.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('relay-public-password-reset'))`);
     const [full] = await tx.select({ id: deliveryJobs.id }).from(deliveryJobs).where(and(
       eq(deliveryJobs.kind, 'password_reset'), like(deliveryJobs.eventKey, publicRecoveryJobPrefix + '%'),
