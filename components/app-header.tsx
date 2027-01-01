@@ -29,7 +29,7 @@ const managers = ['admin', 'it_manager'], staff = [...managers, 'technician'];
 const needs: Partial<Record<string, string[]>> = { '/people': managers, '/problems': staff, '/changes': staff, '/reports': staff, '/settings/sla': staff };
 const inside: Record<string, string> = { '/tickets': 'Ticket details', '/catalog': 'Request details' };
 
-export default function AppHeader({ name, email, role, children }: { name?: string; email?: string; role?: string; children: ReactNode }) {
+export default function AppHeader({ id, name, email, role, children }: { id?: string; name?: string; email?: string; role?: string; children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const refreshHome = useCallback(() => router.refresh(), [router]);
@@ -46,7 +46,7 @@ export default function AppHeader({ name, email, role, children }: { name?: stri
     groups={[{caption:"Workspace",items:among("/","/tickets","/catalog","/assets","/problems","/changes")},{caption:"Resources",items:among("/people","/knowledge","/reports")}]}
     manage={among("/settings/sla","/settings")} current={active?.[0] ?? pathname}
     crumbs={[{label:"Workspace",href:"/"},...(deeper ? [{label:active[1],href:active[0]},{label:deeper}] : [{label:active?.[1] ?? "Settings"}])]}
-    account={{page:{href:"/settings",label:"Settings"},name,email:email??"",role:roleName(role),
+    account={{page:{href:"/settings",label:"Settings"},id,name,email:email??"",role:roleName(role),
       signOut:async()=>{const result=await fetch("/api/auth/sign-out",{method:"POST"});
         if(result.ok) router.refresh(); else window.alert("Could not sign out. Please try again.");}}}>
     <SignedInWorkspaceContext value={true}><PageEnter page={pathname}>{children}</PageEnter></SignedInWorkspaceContext>

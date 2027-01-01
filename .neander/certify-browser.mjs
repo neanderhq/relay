@@ -95,7 +95,10 @@ export async function verifyServiceRequestAssignment(page, check, {
   await page.goto(`${origin}/catalog`);
   await page.getByRole('button', { name: 'New request', exact: true }).click();
   await page.getByRole('textbox', { name: 'Preferred model', exact: true }).fill('Fictional laptop for a shared desk');
-  await page.getByLabel('Needed by', { exact: true }).fill(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
+  await page.getByRole('button', { name: /^Needed by/ }).click();
+  const neededBy = page.locator(`[data-day="${new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)}"] button`);
+  if (!await neededBy.count()) await page.getByRole('button', { name: /next month/i }).click();
+  await neededBy.click();
   await page.getByRole('textbox', { name: 'Business reason', exact: true }).fill('Equipment for a fictional training session');
   const [submitted] = await Promise.all([
     waitForResponse('POST', '/api/catalog'),

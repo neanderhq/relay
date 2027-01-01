@@ -215,7 +215,7 @@ export default function TicketsPage() {
           { head: count(total, 'ticket'), cell: (row) => <><span>{row.subject}</span><small>{sentenceLabel(row.type)}</small></> },
           { head: 'Status', cell: (row) => <Status value={row.status} /> },
           { head: 'Priority', from: 'sm', cell: (row) => row.priority.toUpperCase() },
-          { head: 'Assignee', from: 'lg', cell: (row) => <Person id={row.assigneeId} name={names.get(row.assigneeId ?? '')} /> },
+          ...(staff ? [{ head: 'Assignee', from: 'lg' as const, cell: (row: Ticket) => <Person id={row.assigneeId} name={names.get(row.assigneeId ?? '')} /> }] : []),
           { head: 'Created', from: 'lg', cell: (row) => day(row.createdAt) },
         ]} />
       {total > 25 && <nav className="desk-pager" aria-label="Pages"><span>Page {page} of {Math.ceil(total / 25)}</span>

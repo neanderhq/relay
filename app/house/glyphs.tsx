@@ -29,3 +29,5 @@ export const PauseIcon = glyph("M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M10 9v6M14 9v
 export const PersonIcon = glyph("M4 21v-2a6 6 0 0 1 12 0v2M10 4a4 4 0 1 0 .1 0M18 9l4 4M22 9l-4 4");
 export const CheckCircle = glyph("M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M8 12l3 3 5-6");
 export const AlertIcon = glyph("M12 3l10 18H2zM12 10v4m0 3v.2");
+export const ChevronLeft = glyph("M15 6l-6 6 6 6");
+export const CalendarDays = glyph("M4 5h16v16H4zM4 10h16M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 17h.01M12 17h.01");

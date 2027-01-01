@@ -7,6 +7,11 @@ import { PageHeader } from '../../house/page-header';
 type Target = { firstResponseSeconds: number; resolutionSeconds: number };
 type Policy = { id: string; name: string; timezone: string; active: boolean; targets: Record<string, Target>; workingHours: Record<string, { start: string; end: string }[]> };
 const priorities = ['p1','p2','p3','p4'];
+const times = Array.from({ length: 96 }, (_, quarter) => {
+  const time = new Date(quarter * 900000);
+  return [time.toISOString().slice(11, 16), time.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })] as const;
+});
+
 export default function SlaSettingsPage() {
   const [companyId,setCompanyId]=useState(''); const [policies,setPolicies]=useState<Policy[]>([]); const [rules,setRules]=useState<{id:string;name:string;priority:string|null}[]>([]); const [name,setName]=useState(''); const [timezone,setTimezone]=useState(()=>Intl.DateTimeFormat().resolvedOptions().timeZone); const [targets,setTargets]=useState<Record<string,Target>>({p1:{firstResponseSeconds:900,resolutionSeconds:14400},p2:{firstResponseSeconds:3600,resolutionSeconds:28800},p3:{firstResponseSeconds:14400,resolutionSeconds:172800},p4:{firstResponseSeconds:28800,resolutionSeconds:432000}}); const [start,setStart]=useState('09:00'); const [end,setEnd]=useState('17:00'); const [message,setMessage]=useState(''); const [error,setError]=useState(''); const [busy,setBusy]=useState(false); const [open,setOpen]=useState(false); const [manager,setManager]=useState(false);
   async function load(id=companyId) { if(!id)return; const [p,r]=await Promise.all([fetch(`/api/sla/policies?companyId=${encodeURIComponent(id)}`),fetch(`/api/sla/routing?companyId=${encodeURIComponent(id)}`)]); const pd=await p.json(),rd=await r.json(); if(!p.ok||!r.ok) throw new Error(pd.error??rd.error??'Unable to load SLA settings'); setPolicies(pd.policies??[]);setRules(rd.rules??[]); }
@@ -17,18 +22,18 @@ export default function SlaSettingsPage() {
   return <main className="desk">
     <PageHeader title="SLAs" metadata="How fast tickets should get a first response and a resolution.">{manager && <Button disabled={!companyId} onClick={() => { setError(''); setMessage(''); setOpen(true); }}><Plus />New policy</Button>}</PageHeader>
     <Notice>{message || (!open && error)}</Notice>
-    <Records label="Policies" rows={policies} empty="No policies yet. Add one to set targets." columns={[
+    {(policies.length > 0 || open || !error) && <><Records label="Policies" rows={policies} empty="No policies yet. Add one to set targets." columns={[
       { head: count(policies.length, 'policy', 'policies'), cell: (p) => <><span>{p.name}</span><small>{p.timezone.replaceAll('_', ' ')}{p.active ? '' : ' · Off'}</small></> },
       ...priorities.map((key) => ({ head: key.toUpperCase(), ...(key === 'p1' ? {} : { from: 'sm' as const }), cell: (p: Policy) => <span className="grid"><span>{length(p.targets?.[key]?.firstResponseSeconds)}</span><small className="text-xs text-muted-foreground">{length(p.targets?.[key]?.resolutionSeconds)}</small></span> })),
     ]} />
     {policies.length > 0 && <p className="text-xs text-muted-foreground">First response on top, resolution below. A ticket keeps the policy it started with.</p>}
     <section className="desk-section"><h2>Routing rules</h2>
       <Records label="Routing rules" rows={rules} empty="No routing rules. New tickets start without a group." columns={[{ head: count(rules.length, 'rule'), cell: (rule) => <span>{rule.name}</span> }, { head: 'Priority', cell: (rule) => rule.priority?.toUpperCase() ?? 'All' }]} />
-    </section>
+    </section></>}
     <FormPanel open={open} close={() => setOpen(false)} title="New policy" submit="Save policy" busy={busy} error={error} onSubmit={create}>
       <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} required placeholder="Business hours" />
       <Choice label="Time zone" value={timezone} onChange={setTimezone} options={known.map((zone) => [zone, zone.replaceAll('_', ' ')] as const)} />
-      <div className="desk-part"><h3>Business hours, Monday to Friday</h3><div className="grid grid-cols-2 gap-3"><Field label="Start" type="time" required value={start} onChange={(e) => setStart(e.target.value)} /><Field label="End" type="time" required value={end} onChange={(e) => setEnd(e.target.value)} /></div></div>
+      <div className="desk-part"><h3>Business hours, Monday to Friday</h3><div className="grid grid-cols-2 gap-3"><Choice label="Start" required value={start} onChange={setStart} options={times} /><Choice label="End" required value={end} onChange={setEnd} options={times} /></div></div>
       <div className="desk-part"><h3>Targets in minutes</h3>{priorities.map((p) => <div className="grid grid-cols-2 gap-3" key={p}>
         <Field label={`${p.toUpperCase()} response`} type="number" min="0" required value={targets[p].firstResponseSeconds / 60} onChange={(e) => setTargets({ ...targets, [p]: { ...targets[p], firstResponseSeconds: Number(e.target.value) * 60 } })} />
         <Field label={`${p.toUpperCase()} resolution`} type="number" min="0" required value={targets[p].resolutionSeconds / 60} onChange={(e) => setTargets({ ...targets, [p]: { ...targets[p], resolutionSeconds: Number(e.target.value) * 60 } })} /></div>)}</div>

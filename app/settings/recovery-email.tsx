@@ -20,7 +20,7 @@ export function RecoveryEmail({ companyId }: { companyId: string }) {
     } catch (cause) { setError(errorMessage(cause, 'Unable to save the recovery email.')); return false; } finally { setBusy(false); }
   }
   return <SettingRow id="recovery" label="Administrator recovery email" help="Receives emergency links to reset an administrator’s password." error={open ? '' : error} status={saved ? 'Recovery email saved.' : ''}>
-    <span className="break-all">{email === undefined ? '' : email || 'Not set'}</span>
+    <span className="mr-4 break-all">{email === undefined ? '' : email || 'Not set'}</span>
     <Button variant="outline" disabled={email === undefined} onClick={() => { setError(''); setSaved(false); setOpen(true); }}>Change</Button>
     <FormPanel small open={open} close={() => setOpen(false)} title="Change recovery email" description="Use an address an owner can always open." submit="Save" busy={busy} error={error} onSubmit={save}>
       <Field label="Recovery email" name="ownerEmail" type="email" autoComplete="email" required defaultValue={email} />

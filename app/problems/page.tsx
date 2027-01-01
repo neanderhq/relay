@@ -92,7 +92,7 @@ export default function ProblemsPage() {
   return <main className="desk">
     <PageHeader title="Problems" metadata="Recurring issues, their workarounds and the tickets they cause.">{isStaff && <Button onClick={() => show('new')}><Plus />New problem</Button>}</PageHeader>
     {!opened && <Notice>{message || (!panel && error)}</Notice>}
-    <div data-list-tools="">
+    {(!me || isStaff) && <><div data-list-tools="">
       <Filter label="Status" value={status} onChange={setStatus} options={[['', 'All statuses'], ...statuses.map((value) => [value, sentenceLabel(value)] as const)]} />
       <ListSearch label="Search problems" value={search} onChange={setSearch} />
     </div>
@@ -101,7 +101,7 @@ export default function ProblemsPage() {
         { head: count(rows.length, 'problem'), cell: (problem) => <><span>{problem.title}</span><small>{problem.number}</small></> },
         { head: 'Status', cell: (problem) => <Status value={problem.status} /> },
         { head: 'Owner', from: 'sm', cell: (problem) => <Owner id={problem.ownerId} name={nameOf(problem.ownerId)} /> },
-      ]} />
+      ]} /></>}
 
     <RecordDrawer wide open={opened} close={() => setOpened(false)} title={shown?.title ?? 'Problem'} footer={isStaff && shown && <>
       <Button variant="outline" disabled={busy || !unlinked.length} onClick={() => show('link')}>Link ticket</Button><Button onClick={() => show('edit')}>Edit</Button></>}>

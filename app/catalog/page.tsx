@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { Choice, count, day, errorMessage, Field, Filter, FormPanel, ListSearch, MoreMenu, Notice, readJson, Records, Status } from '../../components/desk';
+import { DateField } from '../../components/date-field';
 import { Button } from '../../components/ui/button';
 import { catalogDraftStorageKey, clearDraftAfterResponse, getDraftStorage, readCatalogDraft, writeCatalogDraft } from '../../lib/drafts.ts';
 import { sentenceLabel } from '../../lib/labels.ts';
@@ -75,7 +76,9 @@ export default function CatalogPage() {
     ]} />
     <FormPanel open={panel === 'new'} close={() => setPanel('')} title="New request" submit="Submit for approval" busy={busy} error={error} kept onSubmit={submit}>
       <Choice label="Service" value={selected} onChange={choose} options={forms.map((candidate) => [candidate.itemType, candidate.title] as const)} />
-      {(form?.schema.fields ?? []).map((field) => <Field key={selected + field.name} label={field.label} name={field.name} type={field.type === 'date' ? 'date' : 'text'} required={field.required} maxLength={field.maxLength}
+      {(form?.schema.fields ?? []).map((field) => field.type === 'date'
+        ? <DateField key={selected + field.name} label={field.label} name={field.name} required={field.required} value={draft[field.name] ?? ''} onChange={(value) => saveField(field.name, value)} />
+        : <Field key={selected + field.name} label={field.label} name={field.name} required={field.required} maxLength={field.maxLength}
         value={draft[field.name] ?? ''} onChange={(event) => saveField(field.name, event.target.value)} />)}
     </FormPanel>
     <RecordDrawer open={panel === 'owners'} close={() => setPanel('')} title="Service owners" saving={busy}>

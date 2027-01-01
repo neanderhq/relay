@@ -84,7 +84,7 @@ body [data-slot="tabs-list"]:not([data-slide-ready]) > [data-state="active"] {ba
 
 /* Email Campaigns touch targets for shared single-line controls. */
 @media (max-width: 767px) {
-  :is([data-slot="button"], [data-slot="dialog-close"][data-variant], [data-slot="input"], [data-slot="select-trigger"]):not([data-slot="calendar"] *) { min-height: 44px; }
+  :is([data-slot="button"], [data-slot$="-trigger"][data-variant], [data-slot="dialog-close"][data-variant], [data-slot="input"], [data-slot="select-trigger"]):not([data-slot="calendar"] *) { min-height: 44px; }
   [data-slot="button"][data-size^="icon"]:not([data-slot="calendar"] *) { min-width: 44px; }
   :is([data-slot="input"], [data-slot="textarea"]) { font-size: 16px; }
 }
@@ -185,3 +185,6 @@ a.desk-row { cursor: pointer; }
 @media (min-width: 1000px) { .desk-ticket { grid-template-columns: minmax(0, 1fr) 340px; } }
 .desk-pager { display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 14px; color: var(--muted-foreground); }
 .desk-article { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6; margin: 0; }
+
+/* Search below the page buttons on a phone keeps the distance of a row of its own. */
+@media (max-width: 767px) { [data-heading-actions]:has([data-list-search]) { row-gap: 16px; } }

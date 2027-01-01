@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { Choice, count, errorMessage, Facts, Field, Filter, FormPanel, ListSearch, LongField, moment, MoreMenu, Notice, Person, readJson, Records, Status, type Option } from '../../components/desk';
+import { DateField, formatDay } from '../../components/date-field';
 import { Button } from '../../components/ui/button';
 import { sentenceLabel } from '../../lib/labels.ts';
 import { Plus } from '../house/glyphs';
@@ -79,7 +80,7 @@ export default function AssetsPage() {
         <Notice>{message || (!panel && error)}</Notice>
         <div className="desk-part"><Facts items={[['Asset tag', selected.assetTag], ['Type', sentenceLabel(selected.type)], ['Status', <Status key="status" value={selected.status} />], ['Serial number', selected.serialNumber || '—'],
           ['Assigned to', <Person key="person" id={selected.custodianId} name={nameOf(selected.custodianId)} />], ['Service', services.find(({ id }) => id === selected.serviceId)?.name ?? '—'],
-          ['Site', sites.find(({ id }) => id === selected.siteId)?.name ?? '—'], ['Warranty ends', selected.warrantyExpires || '—'], ['Renewal date', selected.renewalDate || '—']]} /></div>
+          ['Site', sites.find(({ id }) => id === selected.siteId)?.name ?? '—'], ['Warranty ends', selected.warrantyExpires ? formatDay(selected.warrantyExpires.slice(0, 10)) : '—'], ['Renewal date', selected.renewalDate ? formatDay(selected.renewalDate.slice(0, 10)) : '—']]} /></div>
         {history.length > 0 && <section className="desk-part"><h3>History</h3><ol className="desk-list">{history.map((item) => <li key={item.id}><span>{sentenceLabel(item.action)}</span><time dateTime={item.createdAt}>{moment(item.createdAt)}</time></li>)}</ol></section>}
       </div>}
     </RecordDrawer>
@@ -97,7 +98,7 @@ export default function AssetsPage() {
       setMessage('Asset saved.'); await Promise.all([load(), showAsset(data.asset)]); return true;
     }}>
       <Choice label="Service" name="serviceId" initial={selected.serviceId ?? ''} options={named(services, 'No service')} /><Choice label="Site" name="siteId" initial={selected.siteId ?? ''} options={named(sites, 'No site')} />
-      <Field label="Warranty ends" name="warrantyExpires" type="date" defaultValue={selected.warrantyExpires ?? ''} /><Field label="Renewal date" name="renewalDate" type="date" defaultValue={selected.renewalDate ?? ''} />
+      <DateField label="Warranty ends" name="warrantyExpires" initial={selected.warrantyExpires ?? ''} /><DateField label="Renewal date" name="renewalDate" initial={selected.renewalDate ?? ''} />
     </FormPanel>}
     <FormPanel open={panel === 'import'} close={() => setPanel('')} title="Import assets" submit={ready ? `Import ${count(preview.rows!.length, 'asset')}` : 'Check file'} busy={busy} error={error} onSubmit={() => importCsv(ready)}>
       <LongField label="CSV contents" required rows={8} value={csv} onChange={(event) => { setCsv(event.target.value); setPreview(null); setImportKey(crypto.randomUUID()); }} help="Start with a heading row: assetTag,type,name" />
