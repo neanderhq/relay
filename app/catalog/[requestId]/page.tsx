@@ -14,6 +14,9 @@ export default function CatalogRequestPage({ params }: { params: Promise<{ reque
   const request = data?.request, mine = actor === request?.requesterId, closed = ['cancelled', 'fulfilled'].includes(request?.status ?? '');
   const canEdit = !!request && (staff || mine) && !closed;
   const taskStates = ['open','in_progress','completed','cancelled'].map((s) => [s, sentenceLabel(s)] as const);
+  // The manager decides first, and nobody decides both steps.
+  const approvals = [...(data?.approvals ?? [])].sort((a, b) => Number(a.stage !== 'manager') - Number(b.stage !== 'manager'));
+  const managerApproved = approvals.some((a) => a.stage === 'manager' && a.decision === 'approved');
   const working = ['approved','in_fulfillment'].includes(request?.status ?? '');
   function show(next: string) { setError(''); setMessage(''); setPanel(next); }
   const notice = <Notice>{message || (!panel && error)}</Notice>;
@@ -33,9 +36,10 @@ export default function CatalogRequestPage({ params }: { params: Promise<{ reque
           {staff && working && <div><Button variant="outline" onClick={() => show('task')}>Add task</Button></div>}</div></section>
       </div>
       <div className="grid gap-4">
-        <section className="desk-panel"><h2>Approvals</h2><ul className="desk-list">{data.approvals.map((a) => <li key={a.id}><span className="grid"><strong className="font-medium">{sentenceLabel(a.stage)}</strong><small>{a.decisionByName ? `Decided by ${a.decisionByName}` : a.approverName ?? 'Unknown user'}</small></span><Status value={a.decision} />
+        <section className="desk-panel"><h2>Approvals</h2><ul className="desk-list">{approvals.map((a) => <li key={a.id}><span className="grid"><strong className="font-medium">{sentenceLabel(a.stage)}</strong><small>{a.decisionByName ? `Decided by ${a.decisionByName}` : a.approverName ?? 'Unknown user'}</small></span><Status value={a.decision} />
           {a.decision === 'pending' && request.status === 'pending_approval' && <div className="flex w-full flex-wrap gap-2">
-            {a.approverId && !mine && (actor === a.approverId || role === 'admin') && <Button variant="outline" disabled={busy} onClick={() => show('decide:' + a.stage)}>Decide</Button>}
+            {a.stage !== 'manager' && !managerApproved && <small className="w-full">Starts after the manager approves.</small>}
+            {a.approverId && !mine && (a.stage === 'manager' || managerApproved) && !approvals.some((step) => step.decisionBy === actor) && (actor === a.approverId || role === 'admin') && <Button variant="outline" disabled={busy} onClick={() => show('decide:' + a.stage)}>Decide</Button>}
             {['admin','it_manager'].includes(role) && a.approverId !== actor && <Button variant="outline" disabled={busy} onClick={() => show('reassign:' + a.stage)}>Reassign</Button>}</div>}</li>)}</ul></section>
         {data.history.length > 0 && <section className="desk-panel"><h2>History</h2><ol className="desk-list">{data.history.map((h) => <li key={h.id}><span className="grid">{sentenceLabel(h.action.replace(/^catalog\./, '').replaceAll('.', ' '))}<small>{h.actorName ?? 'Unknown user'}</small></span><time dateTime={h.createdAt}>{moment(h.createdAt)}</time></li>)}</ol></section>}
       </div>

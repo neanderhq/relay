@@ -37,9 +37,9 @@ export default function ProblemsPage() {
       setMe(user);
       const companyId = encodeURIComponent(user.companyId);
       const [problemData, ticketData, peopleData] = await Promise.all([
-        readJson(await fetch(`/api/problems?companyId=${companyId}`)),
-        readJson(await fetch(`/api/tickets?companyId=${companyId}&pageSize=100`)),
-        readJson(await fetch(`/api/people/directory?companyId=${companyId}`)),
+        fetch(`/api/problems?companyId=${companyId}`).then(readJson),
+        fetch(`/api/tickets?companyId=${companyId}&pageSize=100`).then(readJson),
+        fetch(`/api/people/directory?companyId=${companyId}`).then(readJson),
       ]);
       const problemRows = problemData.problems ?? [];
       setProblems(problemRows);

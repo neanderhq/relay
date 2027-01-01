@@ -38,15 +38,20 @@ async function companyRequest(tx: DatabaseExecutor, companyId: string, requestId
 }
 async function audit(tx: DatabaseExecutor, companyId: string, requestId: string, actorUserId: string, action: string, details: Record<string, unknown> = {}) { await tx.insert(catalogAudit).values({ companyId, requestId, actorUserId, action, details }); }
 
+/** Two people can open an empty catalog at once; the second one uses the form the first one added. */
+async function addDefaultForm(tx: DatabaseExecutor, companyId: string, itemType: CatalogItemType) {
+  const { title, schema } = defaultForms[itemType];
+  const [added] = await tx.insert(catalogForms).values({ companyId, itemType, version: 1, title, schema }).onConflictDoNothing().returning();
+  return added ?? (await tx.select().from(catalogForms).where(and(eq(catalogForms.companyId, companyId), eq(catalogForms.itemType, itemType), eq(catalogForms.version, 1))))[0];
+}
+
 export async function ensureDefaultCatalogForms(companyId: string) {
   return getDb().transaction(async (tx) => {
     const existing = await tx.select().from(catalogForms).where(eq(catalogForms.companyId, companyId));
     const byType = new Map(existing.map((form) => [form.itemType, form]));
     for (const itemType of Object.keys(defaultForms) as CatalogItemType[]) {
       if (!byType.has(itemType)) {
-        const definition = defaultForms[itemType];
-        const [form] = await tx.insert(catalogForms).values({ companyId, itemType, version: 1, title: definition.title, schema: definition.schema }).returning();
-        byType.set(itemType, form);
+        byType.set(itemType, await addDefaultForm(tx, companyId, itemType));
       }
     }
     return [...byType.values()].sort((a, b) => a.itemType.localeCompare(b.itemType));
@@ -103,9 +108,7 @@ export async function createCatalogRequest(companyId: string, actorUserId: strin
     const requester = await activeUser(tx, companyId, actorUserId);
     let forms = await tx.select().from(catalogForms).where(and(eq(catalogForms.companyId, companyId), eq(catalogForms.itemType, itemType), eq(catalogForms.active, true))).orderBy(asc(catalogForms.version)).for('share');
     if (!forms.length) {
-      const definition = defaultForms[itemType];
-      const [seeded] = await tx.insert(catalogForms).values({ companyId, itemType, version: 1, title: definition.title, schema: definition.schema }).returning();
-      forms = [seeded];
+      forms = [await addDefaultForm(tx, companyId, itemType)];
     }
     const form = forms.at(-1);
     if (!form) throw new Error('Catalog form is unavailable');

@@ -68,7 +68,7 @@ export default function AssetsPage() {
       <ListSearch label="Search assets" value={search} onChange={setSearch} />
     </div>
     <Records label="Assets" rows={rows} open={(asset) => { setMessage(''); setError(''); void showAsset(asset); }}
-      empty={assets.length ? 'No assets match. Try another search or filter.' : 'No assets yet. Add one or import a CSV file.'} columns={[
+      empty={assets.length ? 'No assets match. Try another search or filter.' : staff ? 'No assets yet. Add one or import a CSV file.' : 'No assets assigned to you.'} columns={[
         { head: count(rows.length, 'asset'), cell: (asset) => <><span>{asset.name}</span><small>{asset.assetTag}</small></> },
         { head: 'Status', cell: (asset) => <Status value={asset.status} /> },
         { head: 'Type', from: 'sm', cell: (asset) => sentenceLabel(asset.type) },
