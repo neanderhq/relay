@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
+// The app's choices are buttons that open a list, so they are read and set by their visible text.
+async function choose(field, option) {
+  await field.click();
+  await field.page().getByRole('option', { name: option, exact: true }).click();
+}
+const levels = { 1: '1 · Critical', 2: '2 · High', 3: '3 · Normal', 4: '4 · Low' };
+
 export async function verifyRequesterIntake(page, check, { origin }) {
   const ticketResponse = (method, path) => page.waitForResponse(response => {
     const url = new URL(response.url());
@@ -9,23 +16,17 @@ export async function verifyRequesterIntake(page, check, { origin }) {
   await page.goto(origin);
   await Promise.all([
     ticketResponse('GET', '/api/tickets/views'),
-    page.getByRole('link', { name: 'Submit a request', exact: true }).click(),
+    page.getByRole('link', { name: 'New ticket', exact: true }).click(),
   ]);
-  await page.waitForURL(`${origin}/tickets#submit-request`);
 
-  const form = page.locator('#submit-request form');
+  const form = page.getByRole('dialog', { name: 'New ticket', exact: true });
   const type = form.getByRole('combobox', { name: 'Type', exact: true });
   const subject = form.getByRole('textbox', { name: 'Subject', exact: true });
   const details = form.getByRole('textbox', { name: 'Details', exact: true });
-  const help = form.locator('#request-type-help');
-  const incidentHelp = help.locator('li').first();
-  const serviceRequestHelp = help.locator('li').last();
   await type.waitFor();
   check('request-type-guidance-before-entry',
-    await type.inputValue() === 'incident' && await subject.inputValue() === '' &&
-    await incidentHelp.isVisible() && /Incident.*broken headset/i.test(await incidentHelp.textContent()) &&
-    await serviceRequestHelp.isVisible() && /Service request.*new headset/i.test(await serviceRequestHelp.textContent()) &&
-    (await type.getAttribute('aria-describedby'))?.split(/\s+/).includes('request-type-help') === true);
+    await type.textContent() === 'Incident' && await subject.inputValue() === '' &&
+    await form.getByText('Something stopped working, such as a broken headset.').isVisible());
 
   async function submit(expectedType, label, assertion) {
     const title = await subject.inputValue();
@@ -38,24 +39,26 @@ export async function verifyRequesterIntake(page, check, { origin }) {
       throw new Error(`POST /api/tickets returned ${response.status()}`);
     }
     const { ticket } = await response.json();
-    const row = page.locator('.ticketList li').filter({ has: page.getByRole('link', { name: title, exact: true }) });
+    const row = page.getByRole('row').filter({ hasText: title });
     await row.waitFor();
-    check(assertion, ticket.type === expectedType && (await row.locator('small').textContent()).split(' · ')[0] === label);
+    check(assertion, ticket.type === expectedType && await row.locator('small').textContent() === label);
   }
 
-  await type.selectOption('incident');
   await subject.fill(`Fictional broken headset ${randomUUID()}`);
   await details.fill('The headset stopped working during a call.');
   await submit('incident', 'Incident', 'broken-headset-is-listed-as-incident');
 
-  await type.selectOption('service_request');
+  await page.getByRole('button', { name: 'New ticket', exact: true }).click();
+  await choose(type, 'Service request');
+  await form.getByText('You need something new, such as a headset.').waitFor();
   const newHeadset = `Fictional new headset ${randomUUID()}`;
   await subject.fill(newHeadset);
   const description = 'Please provide a headset for a new starter.';
   await details.fill(description);
   await Promise.all([ticketResponse('GET', '/api/tickets/views'), page.reload()]);
+  await page.getByRole('button', { name: 'New ticket', exact: true }).click();
   check('service-request-selection-restored',
-    await type.inputValue() === 'service_request' && await subject.inputValue() === newHeadset &&
+    await type.textContent() === 'Service request' && await subject.inputValue() === newHeadset &&
     await details.inputValue() === description);
   await submit('service_request', 'Service request', 'new-headset-is-listed-as-service-request');
 }
@@ -65,10 +68,6 @@ export async function verifyServiceRequestAssignment(page, check, {
 }) {
   const waitForResponse = (method, path) => page.waitForResponse(response =>
     response.request().method() === method && new URL(response.url()).pathname === path);
-  const summary = (assignee, group) => page.getByText(`Assignee: ${assignee} · Group: ${group}`, { exact: true });
-  const assigneeHelp = page.locator('#ticket-assignee-help');
-  const groupHelp = page.locator('#ticket-group-help');
-  const saveHelp = page.getByText('Choose any missing assignments below, then select Save ticket.');
   const group = page.getByRole('combobox', { name: 'Group', exact: true });
   const assignee = page.getByRole('combobox', { name: 'Assignee', exact: true });
 
@@ -77,7 +76,7 @@ export async function verifyServiceRequestAssignment(page, check, {
       waitForResponse('GET', '/api/tickets/views'),
       page.goto(`${origin}/tickets#submit-request`),
     ]);
-    await page.getByRole('combobox', { name: 'Type', exact: true }).selectOption('service_request');
+    await choose(page.getByRole('combobox', { name: 'Type', exact: true }), 'Service request');
     await page.getByRole('textbox', { name: 'Subject', exact: true }).fill(subject);
     await page.getByRole('textbox', { name: 'Details', exact: true }).fill('Spare equipment for a fictional team.');
     const [response] = await Promise.all([
@@ -86,14 +85,15 @@ export async function verifyServiceRequestAssignment(page, check, {
     ]);
     assert.equal(response.status(), 201, 'Submit a service ticket');
     const { ticket } = await response.json();
-    await page.getByRole('link', { name: subject, exact: true }).waitFor();
+    await page.getByRole('link', { name: subject }).waitFor();
     assert.equal(ticket.type, 'service_request');
     return ticket;
   }
 
   const ticket = await submitServiceTicket(`Fictional spare monitor ${randomUUID()}`);
   const ticketPath = `/tickets/${ticket.id}`;
-  await page.getByRole('link', { name: 'service catalog', exact: true }).click();
+  await page.goto(`${origin}/catalog`);
+  await page.getByRole('button', { name: 'New request', exact: true }).click();
   await page.getByRole('textbox', { name: 'Preferred model', exact: true }).fill('Fictional laptop for a shared desk');
   await page.getByLabel('Needed by', { exact: true }).fill(new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
   await page.getByRole('textbox', { name: 'Business reason', exact: true }).fill('Equipment for a fictional training session');
@@ -103,19 +103,14 @@ export async function verifyServiceRequestAssignment(page, check, {
   ]);
   assert.equal(submitted.status(), 201, 'Submit a catalog approval');
   const { request } = await submitted.json();
-  const catalogRow = page.locator('li').filter({ has: page.locator(`a[href="/catalog/${request.id}"]`) });
-  const catalogHeader = page.locator('main > header');
+  const catalogRow = page.getByRole('row').filter({ has: page.locator(`a[href="/catalog/${request.id}"]`) });
   await catalogRow.waitFor();
   check('catalog-approval-tracked-separately',
-    request.status === 'pending_approval' &&
-    (await catalogRow.textContent()).includes('pending approval') &&
-    await catalogHeader.getByRole('link', { name: 'My requests', exact: true }).getAttribute('href') === '#my-requests' &&
-    await catalogHeader.getByRole('link', { name: 'Tickets', exact: true }).getAttribute('href') === '/tickets');
+    request.status === 'pending_approval' && (await catalogRow.textContent()).includes('Pending approval'));
 
   await page.goto(origin + ticketPath);
-  await summary('Unassigned', 'No group').waitFor();
-  check('requester-sees-no-staff-assignment-guidance',
-    await group.count() === 0 && await assignee.count() === 0 && await saveHelp.count() === 0);
+  await page.getByRole('heading', { name: ticket.subject }).waitFor();
+  check('requester-sees-no-staff-assignment-controls', await group.count() === 0 && await assignee.count() === 0);
 
   await enableRouting();
   const routed = await submitServiceTicket(`Fictional routed service request ${randomUUID()}`);
@@ -126,32 +121,26 @@ export async function verifyServiceRequestAssignment(page, check, {
   assert.equal((await signIn.json()).user.role, 'technician');
 
   await page.goto(`${origin}/tickets/${routed.id}`);
-  await summary(technicianName, 'No group').waitFor();
-  check('matched-rule-leaves-only-group-guidance',
-    routed.assigneeId === technicianId &&
-    await groupHelp.isVisible() && await assigneeHelp.count() === 0);
+  await assignee.waitFor();
+  check('matched-rule-sets-the-assignee',
+    routed.assigneeId === technicianId && await assignee.textContent() === technicianName && await group.textContent() === 'No group');
 
   await page.goto(origin + ticketPath);
-  await summary('Unassigned', 'No group').waitFor();
-  check('no-rule-shows-both-manual-assignment-steps',
-    ticket.assigneeId === null &&
-    await saveHelp.isVisible() && await groupHelp.isVisible() && await assigneeHelp.isVisible() &&
-    await group.getAttribute('aria-describedby') === 'ticket-group-help' &&
-    await assignee.getAttribute('aria-describedby') === 'ticket-assignee-help');
+  await assignee.waitFor();
+  check('no-rule-leaves-both-assignments-open',
+    ticket.assigneeId === null && await assignee.textContent() === 'Unassigned' && await group.textContent() === 'No group');
 
-  await group.selectOption(groupId);
-  await assignee.selectOption(technicianId);
+  await choose(group, groupName);
+  await choose(assignee, technicianName);
   const [save] = await Promise.all([
     waitForResponse('PATCH', `/api${ticketPath}`),
     page.getByRole('button', { name: 'Save ticket', exact: true }).click(),
   ]);
   assert.equal(save.status(), 200, 'Save the manual assignment');
-  await summary(technicianName, groupName).waitFor();
   await page.reload();
-  await summary(technicianName, groupName).waitFor();
+  await assignee.waitFor();
   check('manual-assignment-persists-after-reload',
-    await group.inputValue() === groupId && await assignee.inputValue() === technicianId &&
-    await groupHelp.count() === 0 && await assigneeHelp.count() === 0 && await saveHelp.count() === 0);
+    await group.textContent() === groupName && await assignee.textContent() === technicianName);
 }
 
 async function verifyResolutionSummary(page, check, { origin, companyId, technician }) {
@@ -177,7 +166,7 @@ async function verifyResolutionSummary(page, check, { origin, companyId, technic
   const signedIn = await post('/api/auth/sign-in', technician);
   assert.equal(signedIn.status(), 200, 'Technician signs in');
   assert.equal((await signedIn.json()).user.role, 'technician');
-  const summary = page.getByRole('textbox', { name: 'Current resolution summary', exact: true });
+  const summary = page.getByRole('textbox', { name: 'Resolution', exact: true });
   const save = page.getByRole('button', { name: 'Save ticket', exact: true });
   const impact = page.getByRole('combobox', { name: 'Impact', exact: true });
   const urgency = page.getByRole('combobox', { name: 'Urgency', exact: true });
@@ -200,14 +189,11 @@ async function verifyResolutionSummary(page, check, { origin, companyId, technic
   }
 
   await openTicket(() => page.goto(origin + ticketPage));
-  const guidance = page.locator('#resolution-summary-help');
   check('summary-guidance-before-editing',
-    await summary.isVisible() && await guidance.isVisible() &&
-    await summary.getAttribute('aria-describedby') === 'resolution-summary-help' &&
-    /replaces the current summary.*requester can see it.*private note for IT staff only.*public reply the requester can see/s.test(await guidance.innerText()));
+    await summary.isVisible() && await page.getByText('The requester can see this. Required to resolve or close.').isVisible());
 
-  await impact.selectOption('3');
-  await urgency.selectOption('2');
+  await choose(impact, levels[3]);
+  await choose(urgency, levels[2]);
   await summary.fill(initialSummary);
   await saveTicket();
   const first = await openTicket(() => page.reload());
@@ -222,7 +208,7 @@ async function verifyResolutionSummary(page, check, { origin, companyId, technic
     await summary.inputValue() === latestSummary && second.ticket.resolution === latestSummary &&
     second.messages.length === 1 && second.messages[0].id === earlierReply.id);
 
-  await urgency.selectOption('4');
+  await choose(urgency, levels[4]);
   await saveTicket();
   const unrelated = await openTicket(() => page.reload());
   check('unrelated-save-keeps-summary-and-conversation',
@@ -233,7 +219,8 @@ async function verifyResolutionSummary(page, check, { origin, companyId, technic
   const reply = page.getByRole('textbox', { name: 'Reply', exact: true });
   await reply.fill(privateNote);
   await page.locator('form').filter({ has: reply })
-    .getByRole('combobox', { name: 'Visibility', exact: true }).selectOption('private');
+    .getByRole('combobox', { name: 'Visibility', exact: true }).click();
+  await page.getByRole('option', { name: 'Private note', exact: true }).click();
   const [noteResponse] = await Promise.all([
     page.waitForResponse(ticketResponse('POST', ticketApi + '/messages')),
     page.getByRole('button', { name: 'Send reply', exact: true }).click(),
@@ -278,12 +265,11 @@ async function verifyTicketLifecycle(page, check, { origin, companyId, technicia
   const apiPath = '/api' + detailPath;
   const apiUrl = origin + apiPath + scope;
   const heading = page.getByRole('heading', { name: subject, exact: true });
-  const displayedStatus = page.locator('.ticketWorkspace > h1 + p');
+  const displayedStatus = page.locator('[data-page-heading] [data-desk-status]');
   const status = page.getByRole('combobox', { name: 'Status', exact: true });
   const save = page.getByRole('button', { name: 'Save ticket', exact: true });
   const confirmation = page.getByRole('status');
-  const guidance = page.locator('#ticket-status-help');
-  const closeNext = page.locator('#ticket-close-next');
+  const closeNext = page.getByText('Select Closed to finish the ticket.');
 
   async function readTicket() {
     const response = await page.request.get(apiUrl);
@@ -292,7 +278,7 @@ async function verifyTicketLifecycle(page, check, { origin, companyId, technicia
   }
 
   async function saveStatus(value, expectedStatus, message) {
-    await status.selectOption(value);
+    await choose(status, value);
     const [response] = await Promise.all([
       page.waitForResponse((result) => result.request().method() === 'PATCH' && new URL(result.url()).pathname === apiPath),
       save.click(),
@@ -316,44 +302,40 @@ async function verifyTicketLifecycle(page, check, { origin, companyId, technicia
   assert.equal((await signedIn.json()).user.role, 'technician');
   await page.reload();
   await status.waitFor();
-  check('status-labels-and-associated-guidance',
-    await status.locator('option[value="resolved"]').textContent() === 'Resolved' &&
-    await status.locator('option[value="closed"]').textContent() === 'Closed' &&
-    (await status.getAttribute('aria-describedby'))?.split(/\s+/).includes('ticket-status-help') === true &&
-    await guidance.isVisible() &&
-    /Resolved records the fix.*awaiting closure.*Closed completes the ticket/.test(await guidance.innerText()));
+  check('ticket-starts-open', await status.textContent() === 'Open');
 
-  await saveStatus('resolved', 400, 'Resolution details are required');
-  check('resolution-required', (await readTicket()).status === 'open');
+  const resolutionField = page.getByRole('textbox', { name: 'Resolution', exact: true });
+  await choose(status, 'Resolved');
+  await save.click();
+  check('resolution-required', await resolutionField.evaluate((field) => field.validity.valueMissing) && (await readTicket()).status === 'open');
 
-  await page.getByRole('textbox', { name: 'Current resolution summary', exact: true }).fill(resolution);
-  await saveStatus('resolved', 200, 'Saved as Resolved.');
-  check('resolved-save-shows-separate-closure-step', await closeNext.isVisible() &&
-    /select Closed and save/.test(await closeNext.innerText()));
+  await page.getByRole('textbox', { name: 'Resolution', exact: true }).fill(resolution);
+  await saveStatus('Resolved', 200, 'Saved as resolved.');
+  check('resolved-save-shows-separate-closure-step', await closeNext.isVisible());
 
   await page.reload();
   await status.waitFor();
   const resolved = await readTicket();
   check('resolved-persists-without-closure', resolved.status === 'resolved' &&
     resolved.resolution === resolution && Boolean(resolved.resolvedAt) && resolved.closedAt === null &&
-    await status.inputValue() === 'resolved' && await closeNext.isVisible() &&
-    (await displayedStatus.innerText()).endsWith(' · Resolved'));
+    await status.textContent() === 'Resolved' && await closeNext.isVisible() &&
+    await displayedStatus.innerText() === 'Resolved');
 
-  await saveStatus('closed', 200, 'Saved as Closed.');
+  await saveStatus('Closed', 200, 'Saved as closed.');
   await page.reload();
   await status.waitFor();
   const closed = await readTicket();
   check('closed-persists-after-separate-save', closed.status === 'closed' && Boolean(closed.closedAt) &&
-    closed.resolvedAt === resolved.resolvedAt && await status.inputValue() === 'closed' && await closeNext.count() === 0 &&
-    (await displayedStatus.innerText()).endsWith(' · Closed'));
+    closed.resolvedAt === resolved.resolvedAt && await status.textContent() === 'Closed' && await closeNext.count() === 0 &&
+    await displayedStatus.innerText() === 'Closed');
 
-  await saveStatus('reopened', 200, 'Saved as Reopened.');
+  await saveStatus('Reopened', 200, 'Saved as reopened.');
   await page.reload();
   await status.waitFor();
   const reopened = await readTicket();
   check('reopened-persists-and-clears-closure', reopened.status === 'reopened' &&
-    reopened.resolvedAt === null && reopened.closedAt === null && await status.inputValue() === 'reopened' &&
-    (await displayedStatus.innerText()).endsWith(' · Reopened'));
+    reopened.resolvedAt === null && reopened.closedAt === null && await status.textContent() === 'Reopened' &&
+    await displayedStatus.innerText() === 'Reopened');
   await page.context().addCookies(requesterCookies);
 }
 
@@ -403,25 +385,24 @@ async function verifyTicketCancellation(page, check, { origin, ticketId, subject
 
   await page.goto(origin + ticketPath);
   await heading.waitFor();
-  check('open-ticket-guidance', await reason.count() === 0 &&
-    await page.getByText('Select Cancelled to enter a required cancellation reason.').isVisible() &&
-    await page.getByText('For dated priority context, add a private note in Conversation.').isVisible());
+  check('open-ticket-asks-for-no-reason', await reason.count() === 0);
 
-  await urgency.selectOption('3');
+  await choose(urgency, levels[3]);
   const openSave = await saveTicket();
   const { ticket: openTicket } = await openSave.json();
   await page.reload();
   await heading.waitFor();
   check('open-priority-edit-persists', openSave.ok() && openTicket?.priority === 'p3' &&
     openTicket.cancellationReason === null && !('cancellationReason' in openSave.request().postDataJSON()) &&
-    await status.inputValue() === 'open' && await urgency.inputValue() === '3');
+    await status.textContent() === 'Open' && await urgency.textContent() === levels[3]);
 
   const note = 'Priority adjusted after checking spare keyboard stock.';
   const reply = page.getByRole('textbox', { name: 'Reply', exact: true });
   const replyForm = page.locator('form').filter({ has: reply });
   const sendReply = replyForm.getByRole('button', { name: 'Send reply', exact: true });
   await reply.fill(note);
-  await replyForm.getByRole('combobox', { name: 'Visibility', exact: true }).selectOption('private');
+  await replyForm.getByRole('combobox', { name: 'Visibility', exact: true }).click();
+  await page.getByRole('option', { name: 'Private note', exact: true }).click();
   const [noteResponse] = await Promise.all([
     page.waitForResponse((response) => response.request().method() === 'POST' && new URL(response.url()).pathname === `/api${ticketPath}/messages`),
     sendReply.click(),
@@ -432,23 +413,18 @@ async function verifyTicketCancellation(page, check, { origin, ticketId, subject
   await heading.waitFor();
   const savedNote = page.locator('article').filter({ hasText: note });
   const timestamp = savedNote.locator('time');
-  const expectedDate = await page.evaluate((createdAt) => new Date(createdAt).toLocaleString(), message?.createdAt);
+  const expectedDate = await page.evaluate((createdAt) => new Date(createdAt).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }), message?.createdAt);
   check('private-note-shows-saved-date', noteResponse.status() === 201 && message?.visibility === 'private' &&
     await savedNote.getByText('Private IT note', { exact: false }).isVisible() && await timestamp.isVisible() &&
     await timestamp.getAttribute('datetime') === message.createdAt && await timestamp.innerText() === expectedDate);
 
-  await status.selectOption('cancelled');
+  await choose(status, 'Cancelled');
+  check('cancellation-requires-a-reason', await reason.evaluate((input) => input.validity.valueMissing));
   await reason.fill(explanation);
-  page.once('dialog', (dialog) => dialog.dismiss());
-  await status.selectOption('open');
-  check('declining-discard-keeps-reason', await status.inputValue() === 'cancelled' && await reason.inputValue() === explanation);
-
-  page.once('dialog', (dialog) => dialog.accept());
-  await status.selectOption('open');
-  check('confirming-discard-hides-reason', await status.inputValue() === 'open' && await reason.count() === 0);
-  await status.selectOption('cancelled');
-  check('cancellation-requires-a-new-reason', await reason.inputValue() === '' &&
-    await reason.evaluate((input) => input.validity.valueMissing));
+  await choose(status, 'Open');
+  check('leaving-cancelled-hides-the-reason', await reason.count() === 0);
+  await choose(status, 'Cancelled');
+  check('returning-keeps-the-typed-reason', await reason.inputValue() === explanation);
   await reason.fill('   ');
   check('whitespace-is-not-a-reason', await reason.evaluate((input) => !input.validity.valid));
 
@@ -458,7 +434,7 @@ async function verifyTicketCancellation(page, check, { origin, ticketId, subject
   const { ticket: cancelledTicket } = await reload.json();
   await heading.waitFor();
   check('cancellation-and-reason-persist', cancelSave.ok() && reload.ok() && cancelledTicket?.status === 'cancelled' &&
-    cancelledTicket.cancellationReason === explanation && await status.inputValue() === 'cancelled');
+    cancelledTicket.cancellationReason === explanation && await status.textContent() === 'Cancelled');
 }
 
 export async function verifyTicketDetail(page, check, fixtures) {

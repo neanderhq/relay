@@ -222,14 +222,14 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Welcome back' }).count(), 1);
   assert.equal(await page.getByLabel('Email address').count(), 1);
-  assert.equal(await page.getByLabel('Password').count(), 1);
+  assert.equal(await page.getByLabel('Password', { exact: true }).count(), 1);
   assert.equal(await page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'login page should fit a 390px viewport');
   let mockedStatus = 401;
   await page.route('**/api/auth/sign-in', (route) => route.fulfill({ status: mockedStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Invalid credentials' }) }));
   const emailField = page.getByLabel('Email address');
   await emailField.fill('admin@example.test');
-  await page.getByLabel('Password').fill('wrong password');
+  await page.getByLabel('Password', { exact: true }).fill('wrong password');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.locator('.authError').waitFor();
   assert.match(await page.locator('.authError').innerText(), /email and password/);
@@ -257,7 +257,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   async function signIn() {
     await page.getByLabel('Email address').fill(payload.email);
-    await page.getByLabel('Password').fill(password);
+    await page.getByLabel('Password', { exact: true }).fill(password);
     await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
     await page.waitForURL(serverOrigin);
     await page.goto(serverOrigin);
@@ -327,7 +327,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     for (const path of ['/people', '/tickets']) {
       await page.goto(`${serverOrigin}${path}`);
       await expectWorkspaceSignIn();
-      await expect(page.getByRole('button', { name: /^(Create|Search|Submit ticket)$/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(Create|Invite person|New ticket)$/ })).toHaveCount(0);
     }
   });
 
@@ -335,9 +335,15 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const queued = await createTicket(company.id, identity.id, 'admin', {
     type: 'incident', subject: 'Fictional printer issue', description: 'The printer stopped responding.', impact: 3, urgency: 3,
   });
-  const applyBulk = page.getByRole('button', { name: 'Apply bulk update' });
-  const bulkForm = page.locator('form').filter({ has: applyBulk });
-  const bulkStatus = bulkForm.locator('select[name="status"]');
+  const bulkForm = page.getByRole('dialog', { name: /^Update \d+ tickets?$/ });
+  const applyBulk = bulkForm.getByRole('button', { name: 'Update', exact: true });
+  const openBulk = page.getByRole('group', { name: 'Selected tickets' }).getByRole('button', { name: 'Update', exact: true });
+  const openNewTicket = page.getByRole('button', { name: 'New ticket', exact: true });
+  async function choose(field, option) {
+    await field.press('Enter');
+    await page.getByRole('option', { name: option, exact: true }).press('Enter');
+  }
+  const bulkStatus = bulkForm.getByRole('combobox', { name: 'Status', exact: true });
   const resolution = bulkForm.getByRole('textbox', { name: /^Resolution/ });
 
   await t.test('denied bulk update hides the queue and preserves unsent drafts', async () => {
@@ -354,11 +360,15 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     const subject = page.getByRole('textbox', { name: 'Subject', exact: true });
     const details = page.getByRole('textbox', { name: 'Details', exact: true });
     const checkbox = page.getByRole('checkbox', { name: `Select ${queued.subject}` });
+    await openNewTicket.press('Enter');
     await subject.fill('Unsent request for a monitor');
     await details.fill('The spare monitor needs a stand.');
+    await page.keyboard.press('Escape');
+    await expect(subject).toHaveCount(0);
     await checkbox.press('Space');
     await expect(checkbox).toBeChecked();
-    await bulkStatus.selectOption('resolved');
+    await openBulk.press('Enter');
+    await choose(bulkStatus, 'Resolved');
     await resolution.fill('The replacement printer is ready.');
 
     assert.equal(await submitAfterReset(applyBulk, 'POST', '/api/tickets/bulk'), 401);
@@ -371,16 +381,20 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await signInLink.press('Enter');
     await signIn();
     await openTickets();
+    await openNewTicket.press('Enter');
     await expect(subject).toHaveValue('Unsent request for a monitor');
     await expect(details).toHaveValue('The spare monitor needs a stand.');
-    await expect(resolution).toHaveValue('');
+    await page.keyboard.press('Escape');
+    await expect(subject).toHaveCount(0);
     await expect(checkbox).not.toBeChecked();
-    await expect(applyBulk).toBeDisabled();
+    await expect(openBulk).toHaveCount(0);
 
     const reuseResolution = bulkForm.getByRole('button', { name: 'Use recovered resolution' });
-    await expect(reuseResolution).toBeVisible();
     await page.getByRole('checkbox', { name: `Select ${followup.subject}` }).press('Space');
-    await bulkStatus.selectOption('closed');
+    await openBulk.press('Enter');
+    await expect(resolution).toHaveValue('');
+    await expect(reuseResolution).toBeVisible();
+    await choose(bulkStatus, 'Closed');
     const [unrelated] = await Promise.all([apiResponse('POST', '/api/tickets/bulk'), applyBulk.press('Enter')]);
     assert.equal(unrelated.status(), 200);
     assert.deepEqual(unrelated.request().postDataJSON().changes, { status: 'closed' });
@@ -389,10 +403,17 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     assert.deepEqual(updated, { status: 'closed', resolution: retainedResolution });
 
     await openTickets();
+    await checkbox.press('Space');
+    await openBulk.press('Enter');
     await expect(resolution).toHaveValue('');
     await reuseResolution.press('Enter');
     await expect(resolution).toHaveValue('The replacement printer is ready.');
   });
+
+  async function openDirectoryForm() {
+    await page.getByRole('button', { name: 'More actions', exact: true }).press('Enter');
+    await page.getByRole('menuitem', { name: 'New department, site or group', exact: true }).press('Enter');
+  }
 
   await t.test('denied directory creation retries a failed session check and restores the draft for the same user', async () => {
     await page.goto(`${serverOrigin}/login`);
@@ -401,7 +422,8 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     const directoryName = page.getByRole('textbox', { name: 'Name', exact: true });
     const directoryType = page.getByRole('combobox', { name: /^Type\b/ });
     const create = page.getByRole('button', { name: 'Create', exact: true });
-    await directoryType.selectOption('site');
+    await openDirectoryForm();
+    await choose(directoryType, 'Site');
     await directoryName.fill('Fictional field office');
 
     await page.route(`${serverOrigin}/api/me`, (route) => route.fulfill({ status: 503 }), { times: 1 });
@@ -424,22 +446,19 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await signInLink.press('Enter');
     await signIn();
     await page.goto(`${serverOrigin}/people`);
+    await openDirectoryForm();
     await expect(directoryName).toHaveValue('Fictional field office');
-    await expect(directoryType).toHaveValue('site');
+    await expect(directoryType).toHaveText('Site');
   });
 
-  await t.test('denied help search hides stale results and offers a retry when the session check fails', async () => {
+  await t.test('denied help suggestions hide the form and offer a retry when the session check fails', async () => {
     await page.goto(`${serverOrigin}/login`);
     await signIn();
     await openTickets();
-    const searchPanel = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Search help' }) });
-    const query = page.getByRole('textbox', { name: 'Search articles and visible tickets' });
-    const search = page.getByRole('button', { name: 'Search', exact: true });
-    const result = searchPanel.getByRole('link', { name: queued.subject, exact: true });
-    await query.fill(queued.subject);
-    const [found] = await Promise.all([apiResponse('GET', '/api/help'), search.press('Enter')]);
+    await openNewTicket.press('Enter');
+    const subject = page.getByRole('textbox', { name: 'Subject', exact: true });
+    const [found] = await Promise.all([apiResponse('GET', '/api/help'), subject.fill('Printer')]);
     assert.equal(found.status(), 200);
-    await expect(result).toBeVisible();
 
     const finishCheck = Promise.withResolvers();
     await page.route(`${serverOrigin}/api/me`, async (route) => {
@@ -450,11 +469,12 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       apiResponse('GET', '/api/me'),
       (async () => {
         try {
-          assert.equal(await submitAfterReset(search, 'GET', '/api/help'), 401);
+          await resetElsewhere();
+          const [denied] = await Promise.all([apiResponse('GET', '/api/help'), subject.fill('Printer jam')]);
+          assert.equal(denied.status(), 401);
           await expect(page.getByRole('status').filter({ hasText: 'Checking your session…' })).toBeVisible();
-          await expect(query).toHaveCount(0);
-          await expect(search).toHaveCount(0);
-          await expect(page.getByRole('link', { name: queued.subject, exact: true })).toHaveCount(0);
+          await expect(subject).toHaveCount(0);
+          await expect(page.getByRole('link', { name: queued.subject })).toHaveCount(0);
         } finally {
           finishCheck.resolve();
         }
@@ -464,13 +484,13 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await expect(page.getByRole('status').filter({ hasText: 'Unable to check your session.' })).toBeVisible();
     await expect(page.getByText('You no longer have access to this company workspace.')).toHaveCount(0);
     await expect(signInLink).toHaveCount(0);
-    await expect(search).toHaveCount(0);
+    await expect(subject).toHaveCount(0);
 
     const retry = page.getByRole('button', { name: 'Retry session check' });
     const [retried] = await Promise.all([apiResponse('GET', '/api/me'), retry.press('Enter')]);
     assert.equal(retried.status(), 401);
     await expectWorkspaceSignIn();
-    await expect(search).toHaveCount(0);
+    await expect(subject).toHaveCount(0);
   });
 
   await page.goto(`${serverOrigin}/login`);
@@ -518,7 +538,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   await t.test('losing one company membership hides its queue while the account stays signed in', async () => {
     await openTickets();
-    const ticket = page.getByRole('link', { name: queued.subject, exact: true });
+    const ticket = page.getByRole('link', { name: queued.subject });
     await expect(ticket).toBeVisible();
     const [otherCompany] = await sql`insert into companies (name, slug)
       values ('Fictional second company', ${`first-run-relay-secondary-${randomUUID()}`}) returning id`;
@@ -529,14 +549,14 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       const [denied, session] = await Promise.all([
         apiResponse('GET', '/api/tickets'),
         page.waitForResponse((response) => response.url() === `${serverOrigin}/api/me` && response.request().method() === 'GET'),
-        page.getByRole('button', { name: 'Apply filters', exact: true }).press('Enter'),
+        page.getByRole('searchbox', { name: 'Search tickets', exact: true }).fill('printer'),
       ]);
       assert.equal(denied.status(), 401);
       assert.equal(session.status(), 200);
       assert.equal((await session.json()).user.companyId, otherCompany.id);
       await expect(page.getByRole('status').filter({ hasText: 'You no longer have access to this company workspace.' })).toBeVisible();
       await expect(ticket).toHaveCount(0);
-      await expect(page.getByRole('button', { name: /^(Apply filters|Search|Submit ticket)$/ })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: /^(New ticket|Save view)$/ })).toHaveCount(0);
       await checkAccountAccess();
       await expect(signInLink).toHaveCount(0);
     } finally {
@@ -559,36 +579,42 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     const directoryName = page.getByRole('textbox', { name: 'Name', exact: true });
     const create = page.getByRole('button', { name: 'Create', exact: true });
     // The directory load restores drafts before accepting edits.
-    await expect(page.locator('ul.ticketList li strong').first()).toBeVisible();
+    await expect(page.getByRole('table')).toBeVisible();
+    await openDirectoryForm();
     await directoryName.fill('Fictional support department');
     await expect(directoryName).toHaveValue('Fictional support department');
     const [directoryResponse] = await Promise.all([apiResponse('POST', '/api/people'), create.press('Enter')]);
     assert.equal(directoryResponse.status(), 201);
-    await expect(directoryName).toHaveValue('');
+    await expect(page.getByRole('status').filter({ hasText: /./ }).first()).toBeVisible();
 
     await openTickets();
     const subject = page.getByRole('textbox', { name: 'Subject', exact: true });
     const details = page.getByRole('textbox', { name: 'Details', exact: true });
     const submit = page.getByRole('button', { name: 'Submit ticket' });
     const newSubject = 'Fictional headset request';
+    await openNewTicket.press('Enter');
     await subject.fill(newSubject);
     await details.fill('A headset is needed for support calls.');
     await expect(subject).toHaveValue(newSubject);
     await expect(details).toHaveValue('A headset is needed for support calls.');
     const [ticketResponse] = await Promise.all([apiResponse('POST', '/api/tickets'), submit.press('Enter')]);
     assert.equal(ticketResponse.status(), 201);
+    await expect(subject).toHaveCount(0);
+    await openNewTicket.press('Enter');
     await expect(subject).toHaveValue('');
     await expect(details).toHaveValue('');
+    await page.keyboard.press('Escape');
 
     const checkbox = page.getByRole('checkbox', { name: `Select ${newSubject}` });
     await checkbox.press('Space');
     await expect(checkbox).toBeChecked();
-    await bulkStatus.selectOption('resolved');
+    await openBulk.press('Enter');
+    await choose(bulkStatus, 'Resolved');
     await resolution.fill('A spare headset was issued.');
     await expect(resolution).toHaveValue('A spare headset was issued.');
     const [bulkResponse] = await Promise.all([apiResponse('POST', '/api/tickets/bulk'), applyBulk.press('Enter')]);
     assert.equal(bulkResponse.status(), 200);
-    await expect(resolution).toHaveValue('');
+    await expect(bulkForm).toHaveCount(0);
   });
 
   await page.goto(serverOrigin);

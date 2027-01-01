@@ -1,6 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
+import { Choice } from './desk';
 import { Button } from './ui/button';
 import { PendingLabel } from '../app/house/motion';
 
@@ -65,9 +66,7 @@ export function TicketAttachment({ staff, busy, upload }: {
     </div>
     <div role="status" className="text-sm">{status}</div>
     {file && <div className="flex flex-wrap items-end justify-between gap-3 pt-3">
-      {staff && <label>Visibility<select name="visibility" disabled={busy}>
-        <option value="public">Public</option><option value="private">Private</option>
-      </select></label>}
+      {staff && <div className="w-40"><Choice label="Visibility" name="visibility" disabled={busy} initial="public" options={[['public', 'Public'], ['private', 'Private']]} /></div>}
       <Button disabled={busy} type="submit"><PendingLabel busy={sending} label="Upload file" pending="Uploading…"/></Button>
     </div>}
   </form>;

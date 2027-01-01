@@ -12,11 +12,8 @@ test('ticket priority is derived from impact and urgency', () => {
 });
 
 test('portal links to available ticket, knowledge, and reports modules', async () => {
+  const navigation = await readFile(new URL('../components/app-header.tsx', import.meta.url), 'utf8');
+  for (const path of ['/tickets', '/catalog', '/knowledge', '/reports']) assert.match(navigation, new RegExp(`\\['${path}',`));
   const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
-  assert.match(page, /Open ticket workspace/);
-  assert.match(page, /Catalog/);
-  assert.match(page, /\['Knowledge',[^\]]+true\]/);
-  assert.match(page, /\['Reports',[^\]]+true\]/);
-  assert.match(page, /href="\/knowledge"/);
-  assert.match(page, /href="\/reports"/);
+  assert.match(page, /href="\/tickets#submit-request"/);
 });

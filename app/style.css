@@ -21,18 +21,7 @@ a:not([data-slot="button"]):hover { text-decoration-color: var(--muted-foregroun
 .identity strong { font-size: 14px; font-weight: 600; }
 .identity span:last-child { color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
 .statusDot { width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: #a3a3a3; }
-.moduleGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; padding: 24px 0; }
-.moduleCard { display: flex; flex-direction: column; padding: 24px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
-.moduleCard.planned { background: var(--sidebar); }
-.moduleTop { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.moduleTop h2 { margin-bottom: 4px; }
-.moduleTop span { color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
-.moduleCard p { flex: 1; margin-bottom: 16px; color: var(--muted-foreground); }
-.moduleCard a { color: var(--foreground); font-weight: 500; text-decoration: none; }
-.moduleCard a:hover { text-decoration: underline; }
-footer { display: flex; justify-content: space-between; gap: 16px; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
-@media (max-width: 800px) { main { padding: 16px; } .appHeader { padding: 0 16px; } .workspaceHeader { display: block; } .identity { margin-top: 24px; } .moduleGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 520px) { .moduleGrid { grid-template-columns: 1fr; } footer { display: block; } footer span { display: block; margin-bottom: 4px; } }
+@media (max-width: 800px) { main { padding: 16px; } .appHeader { padding: 0 16px; } .identity { margin-top: 24px; } }
 /* Sign-in family: grey page, white card, black primary action. */
 .authPage { display: grid; min-height: 100svh; max-width: none; place-items: center; margin: 0; padding: 40px 20px; background: #f5f5f5; }
 .authColumn { display: flex; flex-direction: column; gap: 28px; width: min(100%, 440px); }
@@ -104,17 +93,11 @@ footer { display: flex; justify-content: space-between; gap: 16px; padding-top: 
 .identityDetails strong { grid-column: auto; }
 .identityDetails > span { color: var(--muted-foreground); font-size: 14px; }
 .identityDetails .authAction { grid-column: auto; }
-.workspaceStart { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px 24px; margin-top: 24px; padding: 24px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
-.workspaceStart h2 { margin-bottom: 4px; }
-.workspaceStart p { margin-bottom: 0; color: var(--muted-foreground); }
-.workspaceStart a { text-decoration: none; }
 .authForm .fieldHint {
   margin: -12px 0 0;
   color: #737373;
   font-size: 13px;
 }
-#submit-request { scroll-margin-top: 16px; }
-.requestTypeHelp { display: grid; gap: 4px; margin: 0; padding: 0; color: var(--muted-foreground); font-size: 14px; line-height: 20px; list-style: none; }
 .ticketList li { align-items: start; justify-content: flex-start; }
 .ticketList li > div { min-width: 0; overflow-wrap: anywhere; }
 .ticketList li > input[type="checkbox"] { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; accent-color: var(--primary); }
@@ -134,7 +117,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible { outline: 2px soli
 
 .setupCard :is(a, button, input, h1, .authError) { scroll-margin-block: 10px; }
 
-.workspaceStart h2[tabindex] { scroll-margin-block: 10px; }
 
 /* Keep only the main submit action prominent in a multi-form workspace. */
 .ticketWorkspace:has([data-action="primary"]) .ticketPanel button:not([data-slot], [data-action], .asset-register button) {

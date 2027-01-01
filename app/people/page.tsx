@@ -4,6 +4,8 @@ import { Dialog, DialogTrigger, DialogClose, DialogContent } from "../../compone
 import { Select, SelectTrigger, SelectContent, SelectValue, SelectItem } from "../../components/ui/select";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { Plus } from "../house/glyphs";
+import { ListSearch, MoreMenu, count } from "../../components/desk";
 import { InitialsAvatar } from "../house/initials-avatar";
 import { PageHeader } from "../house/page-header";
 import { RecordDrawer } from "../house/record-drawer";
@@ -148,16 +150,15 @@ export default function PeoplePage() {
     </div>
   }
   const notice = message && <p role="status" className="text-sm">{message}</p>;
-  return <main className="ticketWorkspace">
+  return <main className="desk">
     <PageHeader title="People">
       {ready && <>
-        <div data-list-search="">
-          <Input type="search" aria-label="Search people" placeholder="Search people" value={search} onChange={e=>setSearch(e.target.value)}/>
-        </div>
+        <ListSearch label="Search people" value={search} onChange={setSearch}/>
+        <MoreMenu items={[{label:"Import CSV",run:()=>show("import")},{label:"New department, site or group",run:()=>show("create")}]}/>
         <Dialog open={inviting} onOpenChange={next=>{ if(!sending){ if(next){setRole("requester");setMessage("");}setInviting(next); } }}>
-      <DialogTrigger asChild><Button variant="outline">Invite a colleague</Button></DialogTrigger>
+      <DialogTrigger asChild><Button><Plus/>Invite person</Button></DialogTrigger>
       <DialogContent className={modalClass}>
-        <ModalHead title="Invite a colleague" description="Colleagues receive a personal invitation link that expires in 48 hours." />
+        <ModalHead title="Invite person" description="They get a personal link that expires in 48 hours." />
         <form className={drawerForm} onSubmit={invite}>
           <DrawerBody>
             <label className="grid gap-2 text-sm font-medium">Email<Input name="email" type="email" autoComplete="email" required /></label>
@@ -171,13 +172,11 @@ export default function PeoplePage() {
             {message && <p role="status">{message}</p>}
           </DrawerBody>
           <DrawerFooter><DialogClose asChild><Button type="button" variant="outline" disabled={sending}>Cancel</Button></DialogClose>
-            <Button type="submit" disabled={!company||sending}>{sending?"Queuing…":"Queue invitation"}</Button>
+            <Button type="submit" disabled={!company||sending}>{sending?"Sending…":"Send invitation"}</Button>
           </DrawerFooter>
         </form>
       </DialogContent>
     </Dialog>
-        <Button variant="outline" onClick={()=>show("import")}>Import CSV</Button>
-        <Button onClick={()=>show("create")}>New record</Button>
       </>}
     </PageHeader>
     {status !== "active" ? <WorkspaceAccessStatus status={status} retry={retrySessionCheck} /> :
@@ -186,7 +185,7 @@ export default function PeoplePage() {
       <div data-table-frame="" role="region" aria-label="Directory" className="min-w-0 overflow-auto">
         <Table aria-label="People">
           <TableHeader><TableRow>
-            <TableHead aria-sort={descending?"descending":"ascending"}><Button variant="ghost" size="sm" onClick={()=>setDescending(!descending)}>Member {descending?"↓":"↑"}</Button></TableHead>
+            <TableHead aria-sort={descending?"descending":"ascending"}><Button variant="ghost" size="sm" onClick={()=>setDescending(!descending)}>{count(rows.length,"person","people")} {descending?"↓":"↑"}</Button></TableHead>
             <TableHead className="hidden sm:table-cell">Role</TableHead><TableHead>Status</TableHead>
             <TableHead className="hidden lg:table-cell">Manager</TableHead><TableHead className="hidden lg:table-cell">Group</TableHead>
           </TableRow></TableHeader>
@@ -211,15 +210,15 @@ export default function PeoplePage() {
         {!rows.length && <p role="status" className="p-6 text-center text-sm">No people found</p>}
       </div>
       <RecordDrawer open={opened} close={()=>setOpened(false)} saving={busy}
-        title={panel==="create"?"New directory record":panel==="import"?"Import employees":selected?.name || selected?.email || "Member"}>
+        title={panel==="create"?"New department, site or group":panel==="import"?"Import employees":selected?.name || selected?.email || "Member"}
+        footer={panel==="create" && <><Button type="button" variant="outline" disabled={busy} onClick={()=>setOpened(false)}>Cancel</Button><Button type="submit" form="directory-form" disabled={busy}>Create</Button></>}>
         <div className="grid gap-5 text-sm">
           {notice}
-          {panel==="create" && <form className="grid gap-5" onSubmit={createDirectoryRecord}>
+          {panel==="create" && <form id="directory-form" method="post" className="grid gap-5" onSubmit={createDirectoryRecord}>
             {choice("Type",directory.type ?? "department",["Department","Site","Group"].map(name=>({name,id:name.toLowerCase()})),type=>saveDirectory({...directory,type}))}
             <input type="hidden" name="type" value={directory.type ?? "department"}/>
             <label className="grid gap-2">Name<Input name="name" required value={directory.name ?? ""} onChange={e=>saveDirectory({...directory,name:e.target.value})}/></label>
-            <label className="flex gap-2"><input name="sensitive" type="checkbox" checked={directory.sensitive==="on"} onChange={e=>saveDirectory({...directory,sensitive:e.target.checked?"on":""})}/>Sensitive group (group technicians and managers only)</label>
-            <Button disabled={busy}>Create</Button>
+            <label className="flex gap-2"><input name="sensitive" type="checkbox" checked={directory.sensitive==="on"} onChange={e=>saveDirectory({...directory,sensitive:e.target.checked?"on":""})}/>Sensitive group (only its technicians and managers only)</label>
           </form>}
           {panel==="import" && <>
             <label className="grid gap-2">Employee CSV

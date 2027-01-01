@@ -45,14 +45,13 @@ try {
   await page.clock.setFixedTime(new Date('2026-12-19T09:00:00Z'));
   const captures = new Map();
   for (const [route, heading, content, name] of [
-    ['/', 'Work clearly. Resolve reliably.', 'Avery Chen', 'cover'],
+    ['/', 'Overview', 'Avery Chen', 'cover'],
     ['/tickets', 'Tickets', ticketData[0].subject, 'tickets'],
-    ['/assets', 'Assets and services', 'Studio laptop', 'assets'],
+    ['/assets', 'Assets', 'Studio laptop', 'assets'],
     ['/knowledge', 'Knowledge', 'Connect to studio Wi-Fi', 'knowledge'],
   ]) {
     await page.goto(origin + route);
     await page.getByRole('heading', { name: heading, exact: true }).waitFor();
-    if (name === 'knowledge') await page.getByRole('button', { name: 'published', exact: true }).click();
     await page.getByText(content).first().waitFor();
     await page.mouse.move(0, 0);
     await page.evaluate(() => document.fonts.ready);

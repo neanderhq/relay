@@ -1,7 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
+import { Choice, count, errorMessage, Facts, Field, Filter, FormPanel, ListSearch, LongField, MoreMenu, Notice, Person as Owner, readJson, Records, Status, type Option } from '../../components/desk';
+import { Button } from '../../components/ui/button';
+import { sentenceLabel } from '../../lib/labels.ts';
+import { Plus } from '../house/glyphs';
+import { PageHeader } from '../house/page-header';
+import { RecordDrawer } from '../house/record-drawer';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type ChangeType = 'standard' | 'normal' | 'emergency';
@@ -12,11 +17,9 @@ type Me = { user: { id: string; companyId: string; role: Role } };
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 const approvers: Role[] = ['admin', 'it_manager'];
 
-async function readJson(response: Response) {
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(data.error ?? `Request failed (${response.status})`), { status: response.status });
-  return data;
-}
+const types: Option[] = [['standard', 'Standard'], ['normal', 'Normal'], ['emergency', 'Emergency']];
+const finished = ['completed', 'failed', 'rolled_back', 'cancelled'];
+const statuses = ['draft', 'pending_approval', 'approved', 'scheduled', 'implementing', ...finished, 'rejected'];
 
 export default function ChangesPage() {
   const [me, setMe] = useState<Me['user'] | null>(null);
@@ -25,6 +28,8 @@ export default function ChangesPage() {
   const [people, setPeople] = useState<Person[]>([]);
   const [templateId, setTemplateId] = useState('');
   const [message, setMessage] = useState('');
+  const [selectedId, setSelectedId] = useState(''); const [opened, setOpened] = useState(false); const [panel, setPanel] = useState(''); const [error, setError] = useState('');
+  const [search, setSearch] = useState(''); const [status, setStatus] = useState(''); const [next, setNext] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -50,37 +55,37 @@ export default function ChangesPage() {
   }, [load]);
 
   async function submit(url: string, method: string, body: Record<string, unknown>, success: string) {
-    setBusy(true); setMessage('');
+    setBusy(true); setMessage(''); setError('');
     try {
       await readJson(await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
       setMessage(success);
       await load();
-    } catch (error) {
-      const status = (error as Error & { status?: number }).status;
-      setMessage(status === 409 ? `Conflict: ${error instanceof Error ? error.message : 'This change was updated by someone else. Reload and try again.'}` : error instanceof Error ? error.message : 'Unable to save the change.');
+      return true;
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to save the change.')); return false;
     } finally { setBusy(false); }
   }
 
   async function createTemplate(form: FormData) {
-    if (!me) return;
-    await submit(`/api/changes?companyId=${encodeURIComponent(me.companyId)}`, 'POST', {
+    if (!me) return false;
+    return submit(`/api/changes?companyId=${encodeURIComponent(me.companyId)}`, 'POST', {
       kind: 'template', name: form.get('name'), type: form.get('type'), risk: Number(form.get('risk')),
       implementationPlan: form.get('implementationPlan'), testPlan: form.get('testPlan'), rollbackPlan: form.get('rollbackPlan'),
     }, 'Template saved.');
   }
 
   async function createChange(form: FormData) {
-    if (!me) return;
+    if (!me) return false;
     const selected = templates.find((template) => template.id === String(form.get('templateId')));
-    if (!selected) { setMessage('Create or select a change template first.'); return; }
-    await submit(`/api/changes?companyId=${encodeURIComponent(me.companyId)}`, 'POST', {
+    if (!selected) { setError('Create or select a change template first.'); return false; }
+    return submit(`/api/changes?companyId=${encodeURIComponent(me.companyId)}`, 'POST', {
       templateId: selected.id, number: form.get('number'), title: form.get('title'), description: form.get('description'), ownerId: form.get('ownerId') || undefined,
     }, 'Change created from template.');
   }
 
   async function transition(change: Change, status: string, outcome?: string, emergencyReviewed?: boolean) {
-    if (!me) return;
-    await submit(`/api/changes/${change.id}?companyId=${encodeURIComponent(me.companyId)}`, 'PATCH', { version: change.version, status, ...(outcome ? { outcome } : {}), ...(emergencyReviewed ? { emergencyReviewed: true } : {}) }, `Change ${change.number} moved to ${status.replaceAll('_', ' ')}.`);
+    if (!me) return false;
+    return submit(`/api/changes/${change.id}?companyId=${encodeURIComponent(me.companyId)}`, 'PATCH', { version: change.version, status, ...(outcome ? { outcome } : {}), ...(emergencyReviewed ? { emergencyReviewed: true } : {}) }, `Change ${change.number} moved to ${status.replaceAll('_', ' ')}.`);
   }
 
   const isStaff = !!me && staff.includes(me.role);
@@ -90,70 +95,61 @@ export default function ChangesPage() {
     implementing: ['completed', 'failed', 'rolled_back'],
   };
 
-  return <main className="ticketWorkspace"><Link href="/">← Neander IT Service Desk workspace</Link>
-    <h1>Changes</h1>
-    <p>Plan standard, normal, and emergency changes with approval states and rollback plans.</p>
-    {message && <p role="status" aria-live="polite">{message}</p>}
+  const nameOf = (id: string | null) => people.find((person) => person.id === id)?.name ?? 'Unknown user';
+  const change = rows.find((row) => row.id === selectedId);
+  const moves = !change || finished.includes(change.status) ? [] : [...(changeTransitions[change.status] ?? []), 'cancelled'];
+  const canDecide = !!change && canApprove && change.status === 'pending_approval' && change.requesterId !== me?.id && change.ownerId !== me?.id && (change.type !== 'emergency' || me?.role === 'admin');
+  const shown = rows.filter((row) => (!status || row.status === status) && `${row.number} ${row.title} ${row.description}`.toLowerCase().includes(search.trim().toLowerCase()));
+  function show(value: string) { setError(''); setMessage(''); setPanel(value); }
+  const decide = (decision: 'approved' | 'rejected') => void submit(`/api/changes/${change!.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { decision, version: change!.version }, `Change ${decision}.`);
 
-    {isStaff && <>
-      <section className="ticketPanel" aria-labelledby="new-change-heading">
-        <h2 id="new-change-heading">Create a change from a template</h2>
-        {templates.length === 0 && <p>No templates yet. Create one below to get started.</p>}
-        <form action={createChange}>
-          <label>Template <select name="templateId" value={templateId} onChange={(event) => setTemplateId(event.target.value)} required>
-            <option value="" disabled>Select a template</option>
-            {templates.map((template) => <option key={template.id} value={template.id}>{template.name} ({template.type})</option>)}
-          </select></label>
-          <label>Change number <input name="number" required /></label>
-          <label>Title <input name="title" required /></label>
-          <label>Description <textarea name="description" required /></label>
-          <label>Owner <select name="ownerId" defaultValue=""><option value="">Me</option>{people.filter((person) => staff.includes(person.role) && person.id !== me?.id).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
-          <button disabled={busy || !templates.length}>Create change</button>
-        </form>
-      </section>
+  return <main className="desk">
+    <PageHeader title="Changes" metadata="Planned changes with their approval and rollback plan.">{isStaff && <>
+      <MoreMenu items={[{ label: 'New template', run: () => show('template') }]} />
+      <Button onClick={() => show(templates.length ? 'new' : 'template')}><Plus />New change</Button></>}</PageHeader>
+    {!opened && <Notice>{message || (!panel && error)}</Notice>}
+    <div data-list-tools="">
+      <Filter label="Status" value={status} onChange={setStatus} options={[['', 'All statuses'], ...statuses.map((value) => [value, sentenceLabel(value)] as const)]} />
+      <ListSearch label="Search changes" value={search} onChange={setSearch} />
+    </div>
+    <Records label="Changes" rows={shown} open={(row) => { setMessage(''); setError(''); setSelectedId(row.id); setOpened(true); }}
+      empty={rows.length ? 'No changes match. Try another search or filter.' : 'No changes yet. Plan one from a template.'} columns={[
+        { head: count(shown.length, 'change'), cell: (row) => <><span>{row.title}</span><small>{row.number}</small></> },
+        { head: 'Status', cell: (row) => <Status value={row.status} /> },
+        { head: 'Type', from: 'sm', cell: (row) => sentenceLabel(row.type) },
+        { head: 'Owner', from: 'lg', cell: (row) => <Owner id={row.ownerId} name={nameOf(row.ownerId)} /> },
+      ]} />
 
-      <details className="ticketPanel">
-        <summary>Create a reusable template</summary>
-        <form action={createTemplate}>
-          <label>Template name <input name="name" required /></label>
-          <label>Type <select name="type" defaultValue="standard"><option value="standard">Standard</option><option value="normal">Normal</option><option value="emergency">Emergency</option></select></label>
-          <label>Risk (1–5) <input name="risk" type="number" min="1" max="5" defaultValue="2" required /></label>
-          <label>Implementation plan <textarea name="implementationPlan" required /></label>
-          <label>Test plan <textarea name="testPlan" required /></label>
-          <label>Rollback plan <textarea name="rollbackPlan" required /></label>
-          <button disabled={busy}>Save template</button>
-        </form>
-      </details>
-    </>}
-
-    <section className="ticketPanel" aria-labelledby="change-list-heading">
-      <h2 id="change-list-heading">Change requests</h2>
-      {rows.length === 0 ? <p>No change requests found.</p> : <ul>{rows.map((change) => {
-        const canDecide = canApprove && change.status === 'pending_approval' && change.requesterId !== me?.id && change.ownerId !== me?.id && (change.type !== 'emergency' || me?.role === 'admin');
-        const transitions = changeTransitions[change.status] ?? [];
-        return <li key={change.id}>
-          <h3>{change.number}: {change.title}</h3>
-          <p>{change.type} · {change.status.replaceAll('_', ' ')} · version {change.version}</p>
-          <p>Requested by {people.find((person) => person.id === change.requesterId)?.name ?? 'Unknown user'} · Owner {people.find((person) => person.id === change.ownerId)?.name ?? 'Unknown user'}</p>
-          {canDecide && <div>
-            <button disabled={busy} onClick={() => void submit(`/api/changes/${change.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { decision: 'approved', version: change.version }, 'Change approved.')}>Approve</button>{' '}
-            <button disabled={busy} onClick={() => void submit(`/api/changes/${change.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { decision: 'rejected', version: change.version }, 'Change rejected.')}>Reject</button>
-          </div>}
-          {isStaff && (transitions.length > 0 || !['completed', 'failed', 'rolled_back', 'cancelled'].includes(change.status)) && <form onSubmit={(event) => {
-            event.preventDefault(); const form = new FormData(event.currentTarget); const status = String(form.get('status')); const outcome = String(form.get('outcome') ?? '');
-            if (['failed', 'rolled_back'].includes(status) && !outcome.trim()) { setMessage('Enter a documented outcome before marking this change failed or rolled back.'); return; }
-            void transition(change, status, outcome, form.get('emergencyReviewed') === 'on');
-          }}>
-            <label>Status <select name="status" defaultValue={transitions[0] ?? 'cancelled'}>
-              {transitions.map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}
-              {!['completed', 'failed', 'rolled_back', 'cancelled'].includes(change.status) && <option value="cancelled">cancelled</option>}
-            </select></label>
-            {['failed', 'rolled_back'].some((status) => transitions.includes(status)) && <label>Outcome (required for failed or rolled back) <input name="outcome" /></label>}
-            {change.type === 'emergency' && change.status === 'implementing' && <label><input type="checkbox" name="emergencyReviewed" /> Post-implementation review recorded</label>}
-            <button disabled={busy}>Update status</button>
-          </form>}
-        </li>;
-      })}</ul>}
-    </section>
+    <RecordDrawer open={opened} close={() => setOpened(false)} title={change?.title ?? 'Change'} saving={busy} footer={change && <>
+      {canDecide && <><Button variant="outline" disabled={busy} onClick={() => decide('rejected')}>Reject</Button><Button disabled={busy} onClick={() => decide('approved')}>Approve</Button></>}
+      {isStaff && moves.length > 0 && <Button variant={canDecide ? 'outline' : 'default'} disabled={busy} onClick={() => { setNext(moves[0]); show('status'); }}>Update status</Button>}</>}>
+      {change && <div className="grid gap-5">
+        <Notice>{message || (!panel && error)}</Notice>
+        <div className="desk-part"><p>{change.description}</p>
+          <Facts items={[['Number', change.number], ['Status', <Status key="status" value={change.status} />], ['Type', sentenceLabel(change.type)],
+            ['Requested by', <Owner key="requester" id={change.requesterId} name={nameOf(change.requesterId)} />], ['Owner', <Owner key="owner" id={change.ownerId} name={nameOf(change.ownerId)} />]]} /></div>
+        {change.outcome && <section className="desk-part"><h3>Outcome</h3><p className="whitespace-pre-wrap">{change.outcome}</p></section>}
+      </div>}
+    </RecordDrawer>
+    <FormPanel open={panel === 'new'} close={() => setPanel('')} title="New change" submit="Create change" busy={busy} error={error} onSubmit={createChange}>
+      <Choice label="Template" name="templateId" required value={templateId} onChange={setTemplateId} options={templates.map((template) => [template.id, template.name] as const)} help="Sets the type, risk and plans." />
+      <Field label="Title" name="title" required /><Field label="Number" name="number" required help="Your own reference, such as CHG-7." />
+      <LongField label="Description" name="description" required />
+      <Choice label="Owner" name="ownerId" options={[['', 'Me'], ...people.filter((person) => staff.includes(person.role) && person.id !== me?.id).map((person) => [person.id, person.name] as const)]} />
+    </FormPanel>
+    <FormPanel open={panel === 'template'} close={() => setPanel('')} title="New template" description={templates.length ? undefined : 'Changes start from a template. Create your first one.'} submit="Save template" busy={busy} error={error} onSubmit={createTemplate}>
+      <Field label="Name" name="name" required /><Choice label="Type" name="type" initial="standard" options={types} />
+      <Choice label="Risk" name="risk" initial="2" options={[['1', '1 · Very low'], ['2', '2 · Low'], ['3', '3 · Medium'], ['4', '4 · High'], ['5', '5 · Very high']]} />
+      <LongField label="Implementation plan" name="implementationPlan" required /><LongField label="Test plan" name="testPlan" required /><LongField label="Rollback plan" name="rollbackPlan" required />
+    </FormPanel>
+    {change && <FormPanel small open={panel === 'status'} close={() => setPanel('')} title="Update status" submit="Update status" busy={busy} error={error} onSubmit={async (fields) => {
+      const outcome = String(fields.get('outcome') ?? '');
+      if (['failed', 'rolled_back'].includes(next) && !outcome.trim()) { setError('Describe what happened before you mark this change failed or rolled back.'); return false; }
+      return transition(change, next, outcome, fields.get('emergencyReviewed') === 'on');
+    }}>
+      <Choice label="Status" name="status" value={next} onChange={setNext} options={moves.map((value) => [value, sentenceLabel(value)] as const)} />
+      {['completed', 'failed', 'rolled_back'].includes(next) && <LongField label="Outcome" name="outcome" help="Required for failed and rolled back changes." />}
+      {change.type === 'emergency' && change.status === 'implementing' && <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="emergencyReviewed" />Review after the change is recorded</label>}
+    </FormPanel>}
   </main>;
 }
