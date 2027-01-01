@@ -26,7 +26,7 @@ export async function readJson(response: Response) {
 
 export const errorMessage = (error: unknown, fallback: string) => {
   if (!(error instanceof Error)) return fallback;
-  return (error as Error & { status?: number }).status === 409 ? `${error.message}. Reload the page and try again.`.replace('..', '.') : error.message;
+  return (error as Error & { status?: number }).status === 409 ? `${error.message.replace(/\.$/, '')}. Reload the page and try again.` : error.message;
 };
 
 /** One choice from a list, with its label above. The form receives the chosen value under `name`. */
