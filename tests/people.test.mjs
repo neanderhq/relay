@@ -24,7 +24,9 @@ test('workspace exposes all offer navigation areas and links available modules',
   const navigation = await readFile(new URL('../components/app-header.tsx', import.meta.url), 'utf8');
   for (const area of ['People', 'Tickets', 'Catalog', 'SLAs', 'Assets', 'Problems', 'Changes', 'Knowledge', 'Reports', 'Settings']) assert.match(navigation, new RegExp(`'${area}'`));
   const page = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
-  assert.match(page, /Current authentication state/);
+  assert.match(page, /if \(!current\) return null;/);
+  const shell = await readFile(new URL('../components/app-header.tsx', import.meta.url), 'utf8');
+  assert.match(shell, /if \(!name\) return <LoginForm/);
 });
 
 test('invitation acceptance page is available at the emailed path and uses the accept flow', async () => {
@@ -32,8 +34,8 @@ test('invitation acceptance page is available at the emailed path and uses the a
   assert.match(page, /useSearchParams/);
   assert.match(page, /<Suspense/);
   assert.match(page, /\/api\/auth\/invitations\/accept/);
-  assert.match(page, /name, password/);
-  assert.match(page, /router\.replace\('\/'\)/);
+  assert.match(page, /password: data\.get\('password'\)/);
+  assert.match(page, /location\.replace\('\/'\)/);
   assert.equal(new URL('https://relay.example/invitations/accept?token=x').pathname, '/invitations/accept');
 });
 

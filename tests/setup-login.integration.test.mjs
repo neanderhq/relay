@@ -90,7 +90,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     for (const [path, action, button, rejectionStatus] of [
       ['/login', '/api/auth/sign-in', 'Sign in', 415],
       // Setup's no-referrer policy makes Chromium send a null Origin on a native POST.
-      ['/setup', '/api/setup', 'Send sign-in link', 403],
+      ['/setup', '/api/setup', 'Send verification email', 403],
     ]) {
       const pageUrl = `${serverOrigin}${path}`;
       const actionUrl = `${serverOrigin}${action}`;
@@ -122,18 +122,16 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   const page = await context.newPage();
   await page.bringToFront();
   await page.goto(serverOrigin);
-  const setupLink = page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true });
-  assert.equal(await setupLink.getAttribute('data-slot'), 'button');
-  await setupLink.press('Enter');
-  await page.getByRole('heading', { name: 'Set up Neander IT Service Desk' }).waitFor();
-  assert.equal(await page.getByLabel('Email address').getAttribute('data-slot'), 'input');
-  assert.match(await page.locator('.authIntro').innerText(), /published with in Neander/);
+  await page.getByRole('heading', { name: 'Welcome back' }).waitFor();
+  await page.getByRole('link', { name: 'Create an account', exact: true }).press('Enter');
+  await page.getByRole('heading', { name: 'Create your workspace' }).waitFor();
+  assert.match(await page.getByRole('main').innerText(), /published with in Neander/);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.goto(`${serverOrigin}/login`);
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
-  assert.equal(await page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true }).count(), 1);
+  assert.equal(await page.getByRole('link', { name: 'Create an account', exact: true }).count(), 1);
   await page.goto(`${serverOrigin}/setup?oobCode=${code}`);
-  await page.getByLabel('Confirm password').waitFor();
+  await page.getByLabel('Company name').waitFor();
   assert.equal(await page.locator('form').getAttribute('method'), 'post', 'setup password form method');
   assert.equal(await page.locator('form').getAttribute('action'), '/api/setup', 'setup password form action');
 
@@ -217,13 +215,13 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   assert.equal((await sql`select count(*)::int as count from companies`).at(0).count, 1);
 
   await page.goto(serverOrigin);
-  assert.equal(await page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Create an account', exact: true }).count(), 0);
   await page.goto(`${serverOrigin}/login`);
   await page.getByRole("heading", { name: "Welcome back" }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Welcome back' }).count(), 1);
   assert.equal(await page.getByLabel('Email address').count(), 1);
   assert.equal(await page.getByLabel('Password', { exact: true }).count(), 1);
-  assert.equal(await page.getByRole('link', { name: 'Set up Neander IT Service Desk', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Create an account', exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= 390), true, 'login page should fit a 390px viewport');
   let mockedStatus = 401;
   await page.route('**/api/auth/sign-in', (route) => route.fulfill({ status: mockedStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Invalid credentials' }) }));
@@ -231,20 +229,19 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await emailField.fill('admin@example.test');
   await page.getByLabel('Password', { exact: true }).fill('wrong password');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.locator('.authError').waitFor();
-  assert.match(await page.locator('.authError').innerText(), /email and password/);
+  await page.getByRole('main').getByRole('alert').waitFor();
+  assert.match(await page.getByRole('main').getByRole('alert').innerText(), /email or password is wrong/);
   assert.equal(await emailField.inputValue(), 'admin@example.test');
   mockedStatus = 429;
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await page.locator('.authError').waitFor();
-  assert.match(await page.locator('.authError').innerText(), /Too many sign-in attempts/);
+  await page.getByRole('main').getByRole('alert').waitFor();
+  assert.match(await page.getByRole('main').getByRole('alert').innerText(), /Too many tries/);
   assert.equal(await emailField.inputValue(), 'admin@example.test');
   await page.unroute('**/api/auth/sign-in');
 
   let password = payload.password;
-  const signInLink = page.getByRole('link', { name: 'Sign in', exact: true });
+  const signInForm = page.getByRole('heading', { name: 'Welcome back', exact: true });
   const accountMenu = page.getByRole('button', { name: /User menu for/ });
-  const workspacePrompt = page.getByRole('status').filter({ hasText: 'Sign in to access your company workspace.' });
 
   const openNavigation = page.getByRole('button', { name: 'Open menu', exact: true });
   async function checkAccountAccess() {
@@ -259,7 +256,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await page.getByLabel('Email address').fill(payload.email);
     await page.getByLabel('Password', { exact: true }).fill(password);
     await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
-    await page.waitForURL(serverOrigin);
+    await expect(signInForm).toHaveCount(0);
     await page.goto(serverOrigin);
     await checkAccountAccess();
   }
@@ -313,15 +310,15 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
 
   async function expectWorkspaceSignIn() {
     await expect(accountMenu).toHaveCount(0);
-    await expect(workspacePrompt).toBeVisible();
-    await expect(workspacePrompt.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+    await expect(signInForm).toBeVisible();
+    await expect(page.getByLabel('Password', { exact: true })).toBeVisible();
   }
 
   await signIn();
   await t.test('home refreshes on resume and direct visits show the signed-out workspace', async () => {
     await resetElsewhere();
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect(signInLink).toBeVisible();
+    await expect(signInForm).toBeVisible();
     await expect(accountMenu).toHaveCount(0);
 
     for (const path of ['/people', '/tickets']) {
@@ -354,6 +351,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await updateTicket(company.id, identity.id, 'admin', followup.id, {
       version: followup.version, status: 'resolved', resolution: retainedResolution,
     });
+    await page.context().clearCookies();
     await page.goto(`${serverOrigin}/login`);
     await signIn();
     await openTickets();
@@ -378,7 +376,6 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     const [stored] = await sql`select status, resolution, version from tickets where id=${queued.id}`;
     assert.deepEqual(stored, { status: queued.status, resolution: queued.resolution, version: queued.version });
 
-    await signInLink.press('Enter');
     await signIn();
     await openTickets();
     await openNewTicket.press('Enter');
@@ -416,6 +413,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   }
 
   await t.test('denied directory creation retries a failed session check and restores the draft for the same user', async () => {
+    await page.context().clearCookies();
     await page.goto(`${serverOrigin}/login`);
     await signIn();
     await page.goto(`${serverOrigin}/people`);
@@ -434,7 +432,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     assert.equal(status, 403);
     assert.equal(session.status(), 503);
     await expect(page.getByRole('status').filter({ hasText: 'Unable to check your session.' })).toBeVisible();
-    await expect(signInLink).toHaveCount(0);
+    await expect(signInForm).toHaveCount(0);
     await expect(create).toHaveCount(0);
     await expect(directoryName).toHaveCount(0);
     await expect(directoryType).toHaveCount(0);
@@ -443,7 +441,6 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     const [retried] = await Promise.all([apiResponse('GET', '/api/me'), retry.press('Enter')]);
     assert.equal(retried.status(), 401);
     await expectWorkspaceSignIn();
-    await signInLink.press('Enter');
     await signIn();
     await page.goto(`${serverOrigin}/people`);
     await openDirectoryForm();
@@ -452,6 +449,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   });
 
   await t.test('denied help suggestions hide the form and offer a retry when the session check fails', async () => {
+    await page.context().clearCookies();
     await page.goto(`${serverOrigin}/login`);
     await signIn();
     await openTickets();
@@ -483,7 +481,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     assert.equal(firstSessionCheck.status(), 503);
     await expect(page.getByRole('status').filter({ hasText: 'Unable to check your session.' })).toBeVisible();
     await expect(page.getByText('You no longer have access to this company workspace.')).toHaveCount(0);
-    await expect(signInLink).toHaveCount(0);
+    await expect(signInForm).toHaveCount(0);
     await expect(subject).toHaveCount(0);
 
     const retry = page.getByRole('button', { name: 'Retry session check' });
@@ -493,6 +491,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     await expect(subject).toHaveCount(0);
   });
 
+  await page.context().clearCookies();
   await page.goto(`${serverOrigin}/login`);
   await signIn();
 
@@ -505,7 +504,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       await expect(permissions).toBeVisible();
       await expect(page.getByRole('button', { name: 'Create', exact: true })).toHaveCount(0);
       await checkAccountAccess();
-      await expect(signInLink).toHaveCount(0);
+      await expect(signInForm).toHaveCount(0);
 
       // Let the initial session lookup succeed and fail the check prompted by the People 403.
       await page.route((url) => url.origin === serverOrigin && url.pathname === '/api/people', async (route) => {
@@ -533,6 +532,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
     }
   });
 
+  await page.context().clearCookies();
   await page.goto(`${serverOrigin}/login`);
   await signIn();
 
@@ -558,7 +558,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
       await expect(ticket).toHaveCount(0);
       await expect(page.getByRole('button', { name: /^(New ticket|Save view)$/ })).toHaveCount(0);
       await checkAccountAccess();
-      await expect(signInLink).toHaveCount(0);
+      await expect(signInForm).toHaveCount(0);
     } finally {
       await sql`update memberships set active=true where company_id=${company.id} and user_id=${identity.id}`;
       await sql`delete from companies where id=${otherCompany.id}`;
@@ -621,7 +621,7 @@ test('fresh database setup, responsive login, and sign-in/out', async (t) => {
   await openNavigation.click();
   await accountMenu.click();
   await page.getByRole('menuitem', { name: 'Sign out', exact: true }).click();
-  await expect(signInLink).toBeVisible();
+  await expect(signInForm).toBeVisible();
 });
 
 after(async () => {

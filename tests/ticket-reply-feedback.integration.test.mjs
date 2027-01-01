@@ -4,10 +4,12 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { chromium, expect } from '@playwright/test';
+import { fixture as database } from './integration-support.mjs';
+import { createSession } from '../lib/auth/service.ts';
 import { freePort, waitReady } from '../scripts/test-server.mjs';
 
 // Real ticket page and browser events; API persistence is a fictional in-memory fixture.
-// No authenticated cookies or real database/API requests are used in this suite.
+// Only the page's own session is real. Every API request is answered by the fixture.
 const notice = 'You have unsaved changes.';
 const technician = { id: 'fictional-technician', name: 'Morgan Example' };
 const group = { id: 'fictional-group', name: 'Example Support' };
@@ -19,9 +21,10 @@ const initialTicket = () => ({
 });
 
 test('ticket reply feedback and explicit Actions saves in the browser', { timeout: 180000 }, async (t) => {
+  const token = await createSession((await database(t)).userId);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const env = { ...process.env, DATABASE_URL: '', AWS_SCHEDULER_GROUP: '', NEANDER_EMAIL_API_URL: '', RELAY_PUBLIC_URL: origin, NEXT_TELEMETRY_DISABLED: '1' };
+  const env = { ...process.env, AWS_SCHEDULER_GROUP: '', NEANDER_EMAIL_API_URL: '', RELAY_PUBLIC_URL: origin, NEXT_TELEMETRY_DISABLED: '1' };
   // Exercise the production page without dev HMR repeatedly reloading the fixture.
   await promisify(execFile)(process.execPath, ['node_modules/next/dist/bin/next', 'build'], { env, timeout: 120000 });
   const child = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '--hostname', '127.0.0.1', '--port', String(port)], {
@@ -46,6 +49,7 @@ test('ticket reply feedback and explicit Actions saves in the browser', { timeou
   };
   async function fixture(subtest, ticket = {}) {
     const context = await browser.newContext();
+    await context.addCookies([{ name: 'relay_session', value: token, url: origin }]);
     subtest.after(() => context.close());
     const page = await context.newPage();
     const errors = [];

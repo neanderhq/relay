@@ -4,7 +4,6 @@ import { getDb } from '../db/client.ts';
 import { memberships } from '../db/schema.ts';
 import { sessionToken } from '../lib/auth/http.ts';
 import { getSession } from '../lib/auth/service.ts';
-import { setupIsOpen } from '../lib/auth/setup.ts';
 import { queryTickets } from '../lib/tickets/queries.ts';
 import { Button } from '../components/ui/button';
 import { OpenTickets } from '../components/open-tickets';
@@ -17,24 +16,8 @@ export const dynamic = 'force-dynamic';
 
 export default async function Home() {
   const current = await getSession(await sessionToken());
-  if (!current) {
-    const needsSetup = Boolean(process.env.DATABASE_URL) && await setupIsOpen();
-    return <main className="workspace">
-      <header className="workspaceHeader">
-        <div><h1>Neander IT Service Desk</h1><p className="lede">Track tickets, request equipment or find a solution in Knowledge.</p></div>
-        <div className="identity" aria-label="Current authentication state">
-          <span className="statusDot" aria-hidden="true" />
-          <div className="identityDetails">
-            <strong>{needsSetup ? 'First time here?' : 'Sign in to Neander IT Service Desk'}</strong>
-            <span>{needsSetup ? 'The project owner can set up the company workspace.' : 'Use your Neander IT Service Desk account to access company data.'}</span>
-            {needsSetup && <Button asChild><Link href="/setup">Set up Neander IT Service Desk</Link></Button>}
-            <Link href="/login">Sign in</Link>
-            <Link href="/forgot-password">Forgot your password?</Link>
-          </div>
-        </div>
-      </header>
-    </main>;
-  }
+  // Signed out, the layout shows the sign-in form here and at every other address.
+  if (!current) return null;
 
   const { companyId, role } = current.membership, staff = ['admin', 'it_manager', 'technician'].includes(role);
   const list = (filters: Record<string, string>, pageSize = 1) => queryTickets(companyId, current.user.id, role, { ...filters, pageSize });

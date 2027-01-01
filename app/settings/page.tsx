@@ -1,4 +1,3 @@
-import { redirect } from 'next/navigation';
 import { sessionToken } from '../../lib/auth/http.ts';
 import { getSession } from '../../lib/auth/service.ts';
 import { roleName } from '../../lib/labels.ts';
@@ -10,7 +9,7 @@ export const dynamic = 'force-dynamic';
 
 export default async function SettingsPage() {
   const current = await getSession(await sessionToken());
-  if (!current) redirect('/login?next=/settings');
+  if (!current) return null;
   const inbox = process.env.NEANDER_EMAIL_INBOUND_ADDRESS?.trim();
   return <main className="desk">
     <PageHeader title="Settings" />

@@ -1,57 +1,47 @@
 'use client';
 
-import { Suspense, useState, type FormEvent } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { Button } from '../../../components/ui/button';
-import { Input } from '../../../components/ui/input';
-import AuthFrame from '../../../components/auth-frame';
+import { Suspense, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { AccountField, AccountPage } from '../../house/account';
+import { PasswordField } from '../../house/auth';
 
+const title = 'Join your workspace';
 function InvitationAcceptanceForm() {
-  const searchParams = useSearchParams();
-  const router = useRouter();
-  const token = searchParams.get('token') ?? '';
-  const [name, setName] = useState('');
-  const [password, setPassword] = useState('');
+  const token = useSearchParams().get('token') ?? '';
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError('');
     setSubmitting(true);
+    const data = new FormData(event.currentTarget);
     try {
       const response = await fetch('/api/auth/invitations/accept', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token, name, password }),
+        body: JSON.stringify({ token, name: data.get('name'), password: data.get('password') }),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok) throw new Error(result?.error ?? 'Unable to accept the invitation. Try again.');
-      router.replace('/');
+      location.replace('/');
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Unable to accept invitation');
     } finally {
       setSubmitting(false);
     }
   }
-
-  return <AuthFrame>
-    <h1>Accept your Neander IT Service Desk invitation</h1>
-    {token ? <>
-      <p className="authIntro">Join your company’s service desk using the account from your invitation.</p>
-      <form className="authForm" onSubmit={submit}>
-        <label>Name<Input name="name" autoComplete="name" required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
-        <label>Password<Input name="password" type="password" autoComplete="new-password" required value={password} aria-describedby="invite-password-hint" onChange={(event) => setPassword(event.target.value)} /></label>
-        <p id="invite-password-hint" className="fieldHint">Use your current Neander IT Service Desk password if you have an account. Otherwise choose at least 12 characters.</p>
-        <Button type="submit" disabled={submitting}>{submitting ? 'Accepting…' : 'Accept invitation'}</Button>
-        {error && <p role="alert" className="authError">{error}</p>}
-      </form>
-    </> : <p role="alert" className="authError">Open the full link from your invitation email. Ask the sender for a new invitation if the link is missing.</p>}
-    <nav className="authLinks" aria-label="Other options"><Link className="authGhost" href="/login">Back to sign in</Link></nav>
-  </AuthFrame>;
+  const options = <Link data-action="secondary" href="/login">Back to sign in</Link>;
+  if (!token) return <AccountPage title={title} description="Open the full link from your invitation email, or ask for a new invitation." options={options} />;
+  return <AccountPage title={title} description="Already have an account? Use its password. Otherwise choose one." submit="Join workspace"
+    onSubmit={submit} busy={submitting} error={error} options={options}>
+    <AccountField id="name" label="Your name" autoComplete="name" maxLength={200} />
+    <PasswordField autoComplete="new-password" aria-describedby="password-help">
+      <p data-auth-hint="" id="password-help">A new password needs at least 12 characters.</p>
+    </PasswordField>
+  </AccountPage>;
 }
 
 export default function AcceptInvitationPage() {
-  return <Suspense fallback={<main><h1>Accept your Neander IT Service Desk invitation</h1><p>Loading invitation…</p></main>}><InvitationAcceptanceForm /></Suspense>;
+  return <Suspense fallback={<AccountPage title={title} description="Opening your invitation…" />}><InvitationAcceptanceForm /></Suspense>;
 }

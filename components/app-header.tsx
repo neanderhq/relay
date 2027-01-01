@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 
 import { useCallback, type ReactNode } from 'react';
+import LoginForm from '../app/login/form';
 import { ProductMark } from './product-mark';
 import { Glyph } from './family-sidebar';
 import { roleName } from '../lib/labels.ts';
@@ -29,14 +30,13 @@ const managers = ['admin', 'it_manager'], staff = [...managers, 'technician'];
 const needs: Partial<Record<string, string[]>> = { '/people': managers, '/problems': staff, '/changes': staff, '/reports': staff, '/settings/sla': staff };
 const inside: Record<string, string> = { '/tickets': 'Ticket details', '/catalog': 'Request details' };
 
-export default function AppHeader({ id, name, email, role, children }: { id?: string; name?: string; email?: string; role?: string; children: ReactNode }) {
+export default function AppHeader({ id, name, email, role, setupOpen = false, children }: { id?: string; name?: string; email?: string; role?: string; setupOpen?: boolean; children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const refreshHome = useCallback(() => router.refresh(), [router]);
   useSessionResume(name && pathname === '/' ? refreshHome : null);
   if (['/login','/setup','/forgot-password','/reset','/invitations'].some(path => pathname === path || pathname.startsWith(path + '/'))) return children;
-  const brand = <span className="appBrand"><span data-ui="brand-mark" aria-hidden="true"><ProductMark /></span><span data-ui="brand-name">Neander IT Service Desk</span></span>;
-  if (!name) return <><header className="appHeader"><Link href="/">{brand}</Link></header>{children}</>;
+  if (!name) return <LoginForm setupOpen={setupOpen} />;
   const active = destinations.find(([href]) => pathname === href || pathname.startsWith(href + '/'));
   const links = destinations.filter(([href]) => !needs[href] || needs[href].includes(role ?? '')).map(([href,label,path])=>({href,label,icon:()=> <Glyph path={path}/>}));
   const among = (...pages: string[]) => links.filter(link => pages.includes(link.href));

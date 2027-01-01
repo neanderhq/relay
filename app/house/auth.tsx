@@ -55,20 +55,16 @@ export function AuthMessage({ kind = "error", children, ...props }: Omit<Compone
 }
 
 type LoginProps = {
-  busy: boolean; error?: string; notice?: string; options?: ReactNode; workspace?: boolean
+  busy: boolean; error?: string; notice?: string; options?: ReactNode; footer?: ReactNode
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
   recover: string | (() => void); email?: string; onEmail?: (value: string) => void
   action?: string; ready?: boolean; minLength?: number; maxLength?: number
 }
 
-export function SignInPage({busy, error, notice, options, workspace, onSubmit, recover,
+export function SignInPage({busy, error, notice, options, footer = accountFooter, onSubmit, recover,
   email, onEmail, action, ready = true, minLength, maxLength = 128}: LoginProps) {
-  return <AuthFrame title="Welcome back" description="Sign in to your workspace." footer={accountFooter} options={options}>
+  return <AuthFrame title="Welcome back" description="Sign in to your workspace." footer={footer} options={options}>
     <form data-auth-form="" method="post" action={action} onSubmit={onSubmit}>
-      {workspace && <div data-auth-field="">
-        <label htmlFor="company">Workspace ID</label>
-        <input id="company" name="company" autoComplete="organization" required />
-      </div>}
       <div data-auth-field="">
         <label htmlFor="email">Email address</label>
         <input id="email" name="email" type="email" autoComplete="username" required maxLength={254}
