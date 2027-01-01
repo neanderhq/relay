@@ -2,6 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { Choice, count, errorMessage, Facts, Field, Filter, FormPanel, ListSearch, LongField, moment, Notice, Person as Owner, readJson, Records, Status } from '../../components/desk';
+import { Button } from '../../components/ui/button';
+import { sentenceLabel } from '../../lib/labels.ts';
+import { Plus } from '../house/glyphs';
+import { PageHeader } from '../house/page-header';
+import { RecordDrawer } from '../house/record-drawer';
 
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type Person = { id: string; name: string; role: Role };
@@ -12,16 +18,13 @@ type Detail = { problem: Problem; tickets: Ticket[]; history: History[] };
 type Me = { user: { id: string; companyId: string; role: Role } };
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 
-async function readJson(response: Response) {
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(data.error ?? `Request failed (${response.status})`), { status: response.status });
-  return data;
-}
+const statuses = ['draft', 'open', 'known_error', 'resolved', 'closed'];
 
 export default function ProblemsPage() {
   const [me, setMe] = useState<Me['user'] | null>(null);
   const [problems, setProblems] = useState<Problem[]>([]);
-  const [selectedId, setSelectedId] = useState('');
+  const [opened, setOpened] = useState(false); const [panel, setPanel] = useState(''); const [error, setError] = useState('');
+  const [search, setSearch] = useState(''); const [status, setStatus] = useState('');
   const [detail, setDetail] = useState<Detail | null>(null);
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
@@ -42,10 +45,7 @@ export default function ProblemsPage() {
       setProblems(problemRows);
       setTickets(ticketData.tickets ?? []);
       setPeople((peopleData.people ?? []) as Person[]);
-      const targetId = problemId && problemRows.some((problem: Problem) => problem.id === problemId) ? problemId : problemRows[0]?.id ?? '';
-      setSelectedId(targetId);
-      if (targetId) setDetail(await readJson(await fetch(`/api/problems/${targetId}?companyId=${companyId}`)) as Detail);
-      else setDetail(null);
+      if (problemId) setDetail(await readJson(await fetch(`/api/problems/${problemId}?companyId=${companyId}`)) as Detail);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Unable to load problems.');
     }
@@ -57,24 +57,23 @@ export default function ProblemsPage() {
   }, [load]);
 
   async function submit(url: string, method: string, body: Record<string, unknown>, success: string) {
-    setBusy(true); setMessage('');
+    setBusy(true); setMessage(''); setError('');
     try {
       await readJson(await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
-      setMessage(success); await load(selectedId);
-    } catch (error) {
-      const status = (error as Error & { status?: number }).status;
-      setMessage(status === 409 ? `Conflict: ${error instanceof Error ? error.message : 'This problem changed. Reload and try again.'}` : error instanceof Error ? error.message : 'Unable to save the problem.');
+      setMessage(success); await load(opened ? detail?.problem.id : undefined); return true;
+    } catch (cause) {
+      setError(errorMessage(cause, 'Unable to save the problem.')); return false;
     } finally { setBusy(false); }
   }
 
   async function createProblem(form: FormData) {
-    if (!me) return;
-    await submit(`/api/problems?companyId=${encodeURIComponent(me.companyId)}`, 'POST', { number: form.get('number'), title: form.get('title'), description: form.get('description'), ownerId: form.get('ownerId') || undefined }, 'Problem created.');
+    if (!me) return false;
+    return submit(`/api/problems?companyId=${encodeURIComponent(me.companyId)}`, 'POST', { number: form.get('number'), title: form.get('title'), description: form.get('description'), ownerId: form.get('ownerId') || undefined }, 'Problem created.');
   }
 
   async function updateProblem(form: FormData) {
-    if (!me || !detail) return;
-    await submit(`/api/problems/${detail.problem.id}?companyId=${encodeURIComponent(me.companyId)}`, 'PATCH', {
+    if (!me || !detail) return false;
+    return submit(`/api/problems/${detail.problem.id}?companyId=${encodeURIComponent(me.companyId)}`, 'PATCH', {
       version: detail.problem.version, status: form.get('status'), rootCause: form.get('rootCause'), workaround: form.get('workaround'),
       knownError: form.get('knownError'), resolution: form.get('resolution'), ownerId: form.get('ownerId') || null,
     }, 'Problem updated.');
@@ -83,56 +82,52 @@ export default function ProblemsPage() {
   const isStaff = !!me && staff.includes(me.role);
   const linkedIds = new Set(detail?.tickets.map((ticket) => ticket.id) ?? []);
 
-  return <main className="ticketWorkspace"><Link href="/">← Neander IT Service Desk workspace</Link>
-    <h1>Problems</h1>
-    <p>Track recurring issues, linked tickets, workarounds, and resolution history.</p>
-    {message && <p role="status" aria-live="polite">{message}</p>}
+  const owners = [['', 'Unassigned'], ...people.filter((person) => staff.includes(person.role)).map((person) => [person.id, person.name] as const)] as const;
+  const nameOf = (id: string | null) => people.find((person) => person.id === id)?.name ?? 'Unknown user';
+  const unlinked = tickets.filter((ticket) => !linkedIds.has(ticket.id));
+  const rows = problems.filter((problem) => (!status || problem.status === status) && `${problem.number} ${problem.title} ${problem.description}`.toLowerCase().includes(search.trim().toLowerCase()));
+  function show(next: string) { setError(''); setMessage(''); setPanel(next); }
+  const shown = detail?.problem;
 
-    {isStaff && <section className="ticketPanel" aria-labelledby="create-problem-heading">
-      <h2 id="create-problem-heading">Create a problem</h2>
-      <form action={createProblem}>
-        <label>Problem number <input name="number" required /></label>
-        <label>Title <input name="title" required /></label>
-        <label>Description <textarea name="description" required /></label>
-        <label>Owner <select name="ownerId" defaultValue=""><option value="">Unassigned</option>{people.filter((person) => staff.includes(person.role)).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
-        <button disabled={busy}>Create problem</button>
-      </form>
-    </section>}
+  return <main className="desk">
+    <PageHeader title="Problems" metadata="Recurring issues, their workarounds and the tickets they cause.">{isStaff && <Button onClick={() => show('new')}><Plus />New problem</Button>}</PageHeader>
+    {!opened && <Notice>{message || (!panel && error)}</Notice>}
+    {(!me || isStaff) && <><div data-list-tools="">
+      <Filter label="Status" value={status} onChange={setStatus} options={[['', 'All statuses'], ...statuses.map((value) => [value, sentenceLabel(value)] as const)]} />
+      <ListSearch label="Search problems" value={search} onChange={setSearch} />
+    </div>
+    <Records label="Problems" rows={rows} open={(problem) => { setMessage(''); setDetail(null); setOpened(true); void load(problem.id); }}
+      empty={problems.length ? 'No problems match. Try another search or filter.' : 'No problems yet. Create one when several tickets share a cause.'} columns={[
+        { head: count(rows.length, 'problem'), cell: (problem) => <><span>{problem.title}</span><small>{problem.number}</small></> },
+        { head: 'Status', cell: (problem) => <Status value={problem.status} /> },
+        { head: 'Owner', from: 'sm', cell: (problem) => <Owner id={problem.ownerId} name={nameOf(problem.ownerId)} /> },
+      ]} /></>}
 
-    <section className="ticketPanel" aria-labelledby="problem-list-heading">
-      <h2 id="problem-list-heading">Problem records</h2>
-      {problems.length === 0 ? <p>No problems found.</p> : <ul>{problems.map((problem) => <li key={problem.id}>
-        <button type="button" aria-current={selectedId === problem.id ? 'true' : undefined} onClick={() => { setSelectedId(problem.id); void load(problem.id); }}>{problem.number}: {problem.title} ({problem.status}) · Owner {problem.ownerId ? people.find((person) => person.id === problem.ownerId)?.name ?? 'Unknown user' : 'Unassigned'}</button>
-      </li>)}</ul>}
-    </section>
-
-    {detail && <section className="ticketPanel" aria-labelledby="problem-detail-heading">
-      <h2 id="problem-detail-heading">{detail.problem.number}: {detail.problem.title}</h2>
-      <p>{detail.problem.description}</p>
-      {isStaff && <p>Owner: {detail.problem.ownerId ? people.find((person) => person.id === detail.problem.ownerId)?.name ?? 'Unknown user' : 'Unassigned'}</p>}
-      {isStaff && <form action={updateProblem}>
-        <label>Status <select name="status" defaultValue={detail.problem.status}><option value="draft">Draft</option><option value="open">Open</option><option value="known_error">Known error</option><option value="resolved">Resolved</option><option value="closed">Closed</option></select></label>
-        <label>Root cause <textarea name="rootCause" defaultValue={detail.problem.rootCause ?? ''} /></label>
-        <label>Workaround <textarea name="workaround" defaultValue={detail.problem.workaround ?? ''} /></label>
-        <label>Known error <textarea name="knownError" defaultValue={detail.problem.knownError ?? ''} /></label>
-        <label>Resolution (required when resolving) <textarea name="resolution" defaultValue={detail.problem.resolution ?? ''} /></label>
-        <label>Owner <select name="ownerId" defaultValue={detail.problem.ownerId ?? ''}><option value="">Unassigned</option>{people.filter((person) => staff.includes(person.role)).map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}</select></label>
-        <button disabled={busy}>Save problem</button>
-      </form>}
-
-      {isStaff && <form onSubmit={(event) => {
-        event.preventDefault(); const form = new FormData(event.currentTarget);
-        void submit(`/api/problems/${detail.problem.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { ticketId: form.get('ticketId') }, 'Ticket linked to problem.');
-      }}>
-        <h3>Link a ticket</h3>
-        <label>Ticket <select name="ticketId" required defaultValue=""><option value="" disabled>Select an unlinked ticket</option>{tickets.filter((ticket) => !linkedIds.has(ticket.id)).map((ticket) => <option key={ticket.id} value={ticket.id}>{ticket.subject} ({ticket.status})</option>)}</select></label>
-        <button disabled={busy || tickets.every((ticket) => linkedIds.has(ticket.id))}>Link ticket</button>
-      </form>}
-
-      <h3>Linked tickets</h3>
-      {detail.tickets.length ? <ul>{detail.tickets.map((ticket) => <li key={ticket.id}>{ticket.subject} · {ticket.status}</li>)}</ul> : <p>No visible tickets are linked.</p>}
-      <h3>History</h3>
-      {detail.history.length ? <ol>{detail.history.map((entry) => <li key={entry.id}><time dateTime={entry.createdAt}>{new Date(entry.createdAt).toLocaleString()}</time> · {entry.action}{Object.keys(entry.details).length > 0 && <details><summary>Details</summary><pre>{JSON.stringify(entry.details, null, 2)}</pre></details>}</li>)}</ol> : <p>No history recorded.</p>}
-    </section>}
+    <RecordDrawer wide open={opened} close={() => setOpened(false)} title={shown?.title ?? 'Problem'} footer={isStaff && shown && <>
+      <Button variant="outline" disabled={busy || !unlinked.length} onClick={() => show('link')}>Link ticket</Button><Button onClick={() => show('edit')}>Edit</Button></>}>
+      {!shown || !detail ? <p role="status">{error || 'Loading…'}</p> : <div className="grid gap-5">
+        <Notice>{message}</Notice>
+        <div className="desk-part"><p>{shown.description}</p>
+          <Facts items={[['Number', shown.number], ['Status', <Status key="status" value={shown.status} />], ['Owner', <Owner key="owner" id={shown.ownerId} name={nameOf(shown.ownerId)} />]]} /></div>
+        {([['Root cause', shown.rootCause], ['Workaround', shown.workaround], ['Known error', shown.knownError], ['Resolution', shown.resolution]] as const).filter(([, text]) => text).map(([name, text]) =>
+          <section className="desk-part" key={name}><h3>{name}</h3><p className="whitespace-pre-wrap">{text}</p></section>)}
+        <section className="desk-part"><h3>Linked tickets</h3>{detail.tickets.length ? <ul className="desk-list">{detail.tickets.map((ticket) => <li key={ticket.id}><Link href={`/tickets/${ticket.id}`}>{ticket.subject}</Link><Status value={ticket.status} /></li>)}</ul> : <p className="text-muted-foreground">No tickets linked.</p>}</section>
+        {detail.history.length > 0 && <section className="desk-part"><h3>History</h3><ol className="desk-list">{detail.history.map((entry) => <li key={entry.id}><span>{sentenceLabel(entry.action.replace(/^problem\./, ''))}</span><time dateTime={entry.createdAt}>{moment(entry.createdAt)}</time></li>)}</ol></section>}
+      </div>}
+    </RecordDrawer>
+    <FormPanel open={panel === 'new'} close={() => setPanel('')} title="New problem" submit="Create problem" busy={busy} error={error} onSubmit={createProblem}>
+      <Field label="Title" name="title" required /><Field label="Number" name="number" required help="Your own reference, such as PRB-12." />
+      <LongField label="Description" name="description" required /><Choice label="Owner" name="ownerId" options={owners} />
+    </FormPanel>
+    {shown && <FormPanel open={panel === 'edit'} close={() => setPanel('')} title="Edit problem" submit="Save" busy={busy} error={error} onSubmit={updateProblem}>
+      <Choice label="Status" name="status" initial={shown.status} options={statuses.map((value) => [value, sentenceLabel(value)] as const)} />
+      <Choice label="Owner" name="ownerId" initial={shown.ownerId ?? ''} options={owners} />
+      <LongField label="Root cause" name="rootCause" defaultValue={shown.rootCause ?? ''} /><LongField label="Workaround" name="workaround" defaultValue={shown.workaround ?? ''} />
+      <LongField label="Known error" name="knownError" defaultValue={shown.knownError ?? ''} /><LongField label="Resolution" name="resolution" help="Required when you resolve the problem." defaultValue={shown.resolution ?? ''} />
+    </FormPanel>}
+    {shown && <FormPanel small open={panel === 'link'} close={() => setPanel('')} title="Link ticket" submit="Link ticket" busy={busy} error={error}
+      onSubmit={(fields) => submit(`/api/problems/${shown.id}?companyId=${encodeURIComponent(me!.companyId)}`, 'PATCH', { ticketId: fields.get('ticketId') }, 'Ticket linked.')}>
+      <Choice label="Ticket" name="ticketId" required placeholder="Select a ticket" options={unlinked.map((ticket) => [ticket.id, ticket.subject] as const)} />
+    </FormPanel>}
   </main>;
 }

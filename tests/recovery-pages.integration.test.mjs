@@ -38,19 +38,19 @@ function submitReset(job) {
   }));
 }
 
-test('guest home links to password recovery', async () => {
-  const home = await readFile(new URL('../app/page.tsx', import.meta.url), 'utf8');
-  assert.match(home, /<Link href="\/forgot-password">Forgot your password\?<\/Link>/);
+test('the sign-in form leads to password recovery', async () => {
+  const form = await readFile(new URL('../app/login/form.tsx', import.meta.url), 'utf8');
+  assert.match(form, /recover="\/forgot-password"/);
 });
 
 test('password recovery pages submit to the request and reset handlers', async () => {
   const forgotPassword = await readFile(new URL('../app/forgot-password/page.tsx', import.meta.url), 'utf8');
   const reset = await readFile(new URL('../app/reset/page.tsx', import.meta.url), 'utf8');
   assert.match(forgotPassword, /fetch\('\/api\/auth\/recovery\/request'/);
-  assert.match(forgotPassword, /name="email" type="email"/);
+  assert.match(forgotPassword, /<EmailField/);
   assert.match(reset, /fetch\('\/api\/auth\/recovery\/reset'/);
   assert.match(reset, /useSearchParams\(\)\.get\('token'\)/);
-  assert.match(reset, /name="password" type="password"/);
+  assert.match(reset, /<PasswordField autoComplete="new-password"/);
 });
 
 test('recovery owner and audit export require a signed-in session', async () => {

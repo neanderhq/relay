@@ -1,7 +1,11 @@
 'use client';
 
-import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { MoreMenu, Notice } from '../../components/desk';
+import { sentenceLabel } from '../../lib/labels.ts';
+import { AlertIcon, CheckCircle, ClockIcon, TicketIcon } from '../house/glyphs';
+import { PageHeader } from '../house/page-header';
+import { StatCards } from '../house/stat-cards';
 
 type Satisfaction = { responses: number; average: number; positive: number };
 type Approvals = { total: number; approved: number; rejected: number; pending: number; byStage: Record<string, number> };
@@ -20,12 +24,16 @@ type Data = {
 
 const ageBucketLabels: Record<string, string> = {
   under24Hours: 'Under 24 hours',
-  from1To7Days: '1-7 days',
-  from8To30Days: '8-30 days',
+  from1To7Days: '1–7 days',
+  from8To30Days: '8–30 days',
   over30Days: 'Over 30 days',
 };
 
-const stageLabel = (stage: string) => stage.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
+/** One bar per row, each against the largest. */
+function Bars({ rows }: { rows: (readonly [string, number])[] }) {
+  const most = Math.max(1, ...rows.map(([, value]) => value));
+  return <ul className="desk-bars">{rows.map(([name, value]) => <li key={name}><span>{name}</span><span className="tabular-nums">{value}</span><i aria-hidden="true" style={{ '--part': `${value / most * 100}%` } as React.CSSProperties} /></li>)}</ul>;
+}
 
 export default function Reports() {
   const [company, setCompany] = useState('');
@@ -58,72 +66,31 @@ export default function Reports() {
     })();
   }, []);
 
-  return (
-    <main className="ticketWorkspace">
-      <Link href="/">← Neander IT Service Desk workspace</Link>
-      <h1>Reports</h1>
-      <p>Company operational reports and auditable exports.</p>
-      {message && <p role="status">{message}</p>}
-      {data && (
-        <div className="ticketLayout">
-          <section className="ticketPanel">
-            <h2>Ticket backlog</h2>
-            <p>{data.backlog} active tickets · {data.resolved} resolved</p>
-            <p>Average age: {data.averageAgeHours.toFixed(1)} hours</p>
-            <h3>Ticket age</h3>
-            <ul className="ticketList">
-              {Object.entries(data.agingBuckets).map(([key, value]) => <li key={key}>{ageBucketLabels[key] ?? key}: {value}</li>)}
-            </ul>
-          </section>
-          <section className="ticketPanel">
-            <h2>Workload</h2>
-            <h3>By assignee</h3>
-            <ul className="ticketList">
-              {Object.entries(data.workload).map(([key, value]) => <li key={key}>{key === 'unassigned' ? 'Unassigned' : data.assigneeNames[key] ?? 'Unknown user'}: {value}</li>)}
-            </ul>
-            <h3>By group</h3>
-            <ul className="ticketList">
-              {Object.entries(data.workloadByGroup).map(([key, value]) => <li key={key}>{key === 'unassigned' ? 'No group' : data.groupNames?.[key] ?? 'Unknown group'}: {value}</li>)}
-            </ul>
-          </section>
-          <section className="ticketPanel">
-            <h2>SLA and satisfaction</h2>
-            <p>Response breaches: {data.sla.responseBreached} · Resolution breaches: {data.sla.resolutionBreached}</p>
-            <h3>Satisfaction</h3>
-            {satisfaction && satisfaction.responses > 0 ? (
-              <ul className="ticketList">
-                <li>Responses: {satisfaction.responses}</li>
-                <li>Average score: {satisfaction.average.toFixed(1)} / 5</li>
-                <li>Positive: {((satisfaction.positive / satisfaction.responses) * 100).toFixed(1)}% ({satisfaction.positive} responses)</li>
-              </ul>
-            ) : <p>No data yet</p>}
-          </section>
-          <section className="ticketPanel">
-            <h2>Approvals</h2>
-            {approvals && approvals.total > 0 ? (
-              <>
-                <ul className="ticketList">
-                  <li>Total: {approvals.total}</li>
-                  <li>Approved: {approvals.approved}</li>
-                  <li>Rejected: {approvals.rejected}</li>
-                  <li>Pending: {approvals.pending}</li>
-                </ul>
-                <h3>By stage</h3>
-                <ul className="ticketList">
-                  {Object.entries(approvals.byStage).map(([stage, count]) => <li key={stage}>{stageLabel(stage)}: {count}</li>)}
-                </ul>
-              </>
-            ) : <p>No data yet</p>}
-          </section>
-          <section className="ticketPanel">
-            <h2>Export reports</h2>
-            <ul>
-              <li><a href={`/api/reports/export?companyId=${encodeURIComponent(company)}`}>Download ticket report (CSV)</a></li>
-              <li><a href={`/api/reports/export/audit?companyId=${encodeURIComponent(company)}`}>Download audit report (CSV)</a></li>
-            </ul>
-          </section>
-        </div>
-      )}
-    </main>
-  );
+  const export_ = (path: string) => `/api/reports/export${path}?companyId=${encodeURIComponent(company)}`;
+  const people = (rows: Record<string, number>, names: Record<string, string> | undefined, none: string, unknown: string) => Object.entries(rows).map(([key, value]) => [key === 'unassigned' ? none : names?.[key] ?? unknown, value] as const);
+  return <main className="desk">
+    <PageHeader title="Reports">{data && <MoreMenu label="Export" items={[{ label: 'Download tickets (CSV)', href: export_('') }, { label: 'Download audit log (CSV)', href: export_('/audit') }]} />}</PageHeader>
+    <Notice>{message}</Notice>
+    {data && <>
+      <StatCards label="Ticket report" items={[
+        { label: 'Active tickets', value: data.backlog, icon: TicketIcon, tone: 'work', amount: `${data.averageAgeHours < 48 ? `${Math.round(data.averageAgeHours)} hours` : `${Math.round(data.averageAgeHours / 24)} days`} old on average`, href: '/tickets' },
+        { label: 'Resolved', value: data.resolved, icon: CheckCircle, tone: 'complete', amount: 'All time', href: '/tickets?status=resolved' },
+        { label: 'Late responses', value: data.sla.responseBreached, icon: ClockIcon, tone: 'time', amount: 'Past the SLA target', href: '/tickets' },
+        { label: 'Late resolutions', value: data.sla.resolutionBreached, icon: AlertIcon, tone: 'attention', amount: 'Past the SLA target', href: '/tickets' },
+      ]} />
+      <section className="desk-section"><h2>Workload</h2><div className="desk-columns">
+        <div className="desk-panel"><h2>Active tickets by age</h2><Bars rows={Object.entries(data.agingBuckets).map(([key, value]) => [ageBucketLabels[key] ?? key, value] as const)} /></div>
+        <div className="desk-panel"><h2>All tickets by assignee</h2><Bars rows={people(data.workload, data.assigneeNames, 'Unassigned', 'Unknown user')} /></div>
+        <div className="desk-panel"><h2>All tickets by group</h2><Bars rows={people(data.workloadByGroup, data.groupNames, 'No group', 'Unknown group')} /></div>
+      </div></section>
+      <section className="desk-section"><h2>Satisfaction and approvals</h2><div className="desk-columns">
+        <div className="desk-panel"><h2>Satisfaction</h2>{satisfaction && satisfaction.responses > 0
+          ? <dl className="desk-facts"><div><dt>Average</dt><dd>{satisfaction.average.toFixed(1)} of 5</dd></div><div><dt>Positive</dt><dd>{Math.round((satisfaction.positive / satisfaction.responses) * 100)}%</dd></div><div><dt>Responses</dt><dd>{satisfaction.responses}</dd></div></dl>
+          : <p className="text-sm text-muted-foreground">No responses yet.</p>}</div>
+        <div className="desk-panel"><h2>Approvals</h2>{approvals && approvals.total > 0
+          ? <Bars rows={[['Approved', approvals.approved], ['Pending', approvals.pending], ['Rejected', approvals.rejected]]} /> : <p className="text-sm text-muted-foreground">No approvals yet.</p>}</div>
+        {approvals && approvals.total > 0 && <div className="desk-panel"><h2>Approvals by step</h2><Bars rows={Object.entries(approvals.byStage).map(([stage, total]) => [sentenceLabel(stage), total] as const)} /></div>}
+      </div></section>
+    </>}
+  </main>;
 }

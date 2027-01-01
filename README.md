@@ -6,7 +6,7 @@ Neander IT Service Desk is an open-source IT service-desk application for employ
 
 ## Use with Neander
 
-Neander IT Service Desk is a reusable [Neander](https://neander.ai) template. Selecting it seeds an ordinary project from a pinned source revision with fresh Git history. Normal Publish uses a verified application image and runs PostgreSQL migrations. Open **Set up Neander IT Service Desk** and request a sign-in link at the email address you published with in Neander. Use the link to create your company and administrator. The separately seeded fictional workspace remains available for evaluation. Continue by prompting Neander to edit your project, then republish normally.
+Neander IT Service Desk is a reusable [Neander](https://neander.ai) template. Selecting it seeds an ordinary project from a pinned source revision with fresh Git history. Normal Publish uses a verified application image and runs PostgreSQL migrations. Choose **Create an account** on the sign-in page and request a verification link at the email address you published with in Neander. Use the link to create your company and administrator. The separately seeded fictional workspace remains available for evaluation. Continue by prompting Neander to edit your project, then republish normally.
 
 Neander provisions a Google Identity Platform tenant for Neander IT Service Desk. It verifies passwords and binds sign-in to that tenant. Neander IT Service Desk keeps each existing user ID, company membership, role and session. Seeded and earlier local accounts prove their existing password once to enroll. After enrollment, their local hash is cleared. The app still owns invitation and recovery links and permissions.
 
