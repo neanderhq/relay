@@ -31,8 +31,8 @@ test('ticket detail renders the stored SLA completion and active clock states', 
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const region = page.getByRole('region', { name: 'SLA targets' });
-  const response = region.locator('p').filter({ hasText: /^Response / });
-  const resolution = region.locator('p').filter({ hasText: /^Resolution / });
+  const response = region.locator('dl > div').filter({ hasText: /^Response/ });
+  const resolution = region.locator('dl > div').filter({ hasText: /^Resolution/ });
   const makeTicket = (subject, type = 'incident') => createTicket(companyId, requesterId, 'requester', { type, subject, description: 'Fictional SLA regression fixture', impact: 2, urgency: 2 });
   const snapshot = async (ticket) => (await getTicketSla(companyId, userId, 'it_manager', ticket.id)).snapshot;
   async function show(ticket) {
@@ -48,9 +48,9 @@ test('ticket detail renders the stored SLA completion and active clock states', 
   }
   async function completed(row, label, at, breached = false) {
     assert.ok(at);
-    await expect(row).toHaveText(`${label} completed ${new Date(at).toLocaleString('en-US', { timeZone: 'UTC' })} (${breached ? 'breached' : 'target met'})`);
+    await expect(row).toHaveText(`${label}${new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })} · ${breached ? 'Missed' : 'Met'}`);
     await expect(row.locator('time')).toHaveAttribute('datetime', at);
-    await expect(row).not.toContainText(/due|on track|Clock/);
+    await expect(row).not.toContainText('due');
   }
   let ticket = await makeTicket('Fictional response lifecycle');
   let firstResponseAt;
@@ -58,8 +58,8 @@ test('ticket detail renders the stored SLA completion and active clock states', 
     const sla = await show(ticket);
     assert.equal(sla.firstResponseAt, null);
     assert.equal(sla.resolvedAt, null);
-    await expect(response).toContainText(/Response due .*\(on track\) · Clock running/);
-    await expect(resolution).toContainText(/Resolution due .*\(on track\) · Clock running/);
+    await expect(response).not.toContainText(/Met|Missed/);
+    await expect(resolution).not.toContainText(/Met|Missed/);
     await expect(response.locator('time')).toHaveAttribute('datetime', sla.responseDueAt);
     await expect(resolution.locator('time')).toHaveAttribute('datetime', sla.resolutionDueAt);
   });
@@ -83,7 +83,8 @@ test('ticket detail renders the stored SLA completion and active clock states', 
     assert.equal((await tickSla()).locked, true);
     assert.equal((await show(ticket)).paused, true);
     await completed(response, 'Response', firstResponseAt);
-    await expect(resolution).toContainText('Clock paused');
+    await expect(resolution).toContainText('Resolution due');
+    await expect(region.getByRole('heading')).toHaveText('SLA · Paused');
   });
   await t.test('resolution shows both completed targets even when the stored pause is true', async () => {
     ticket = await updateTicket(companyId, userId, 'it_manager', ticket.id, { version: ticket.version, status: 'resolved', resolution: 'Fictional repair verified' });
@@ -91,7 +92,7 @@ test('ticket detail renders the stored SLA completion and active clock states', 
     assert.equal(sla.paused, true);
     await completed(response, 'Response', firstResponseAt);
     await completed(resolution, 'Resolution', sla.resolvedAt);
-    await expect(region).not.toContainText(/Clock|due|on track/);
+    await expect(region).not.toContainText(/Paused|due/);
   });
   await t.test('reopened cycle preserves response completion and resumes only resolution', async () => {
     ticket = await updateTicket(companyId, requesterId, 'requester', ticket.id, { version: ticket.version, status: 'reopened' });
@@ -99,7 +100,8 @@ test('ticket detail renders the stored SLA completion and active clock states', 
     assert.equal((await snapshot(ticket)).cycle, 2);
     assert.equal(sla.resolvedAt, null);
     await completed(response, 'Response', firstResponseAt);
-    await expect(resolution).toContainText(/Resolution due .*Clock running/);
+    await expect(resolution).toContainText('Resolution due');
+    await expect(region.getByRole('heading')).toHaveText('SLA');
   });
   await t.test('late completions and reopened cycles retain recorded breaches', async () => {
     let late = await makeTicket('Fictional late completion');
@@ -114,16 +116,16 @@ test('ticket detail renders the stored SLA completion and active clock states', 
     assert.equal(reopened.firstResponseAt, sla.firstResponseAt);
     assert.equal(reopened.resolvedAt, null);
     await completed(response, 'Response', sla.firstResponseAt, true);
-    await expect(resolution).toContainText(/Resolution due .*\(breached\) · Clock running/);
+    await expect(resolution).toContainText(/Resolution due.* · Missed/);
   });
   await t.test('resolving without a public reply does not invent a response completion or active clock', async () => {
     let unreplied = await makeTicket('Fictional resolution without reply');
     unreplied = await updateTicket(companyId, userId, 'it_manager', unreplied.id, { version: unreplied.version, status: 'resolved', resolution: 'Fictional repair without reply' });
     const sla = await show(unreplied);
     assert.equal(sla.firstResponseAt, null);
-    await expect(response).toHaveText('Response not completed · Clock stopped');
+    await expect(response).toHaveText('ResponseNot completed');
     await completed(resolution, 'Resolution', sla.resolvedAt);
-    await expect(region).not.toContainText(/running|paused|due|on track/);
+    await expect(region).not.toContainText(/Paused|due/);
   });
   for (const replied of [false, true]) {
     for (const breached of [false, true]) {
@@ -139,11 +141,12 @@ test('ticket detail renders the stored SLA completion and active clock states', 
         if (replied) await completed(response, 'Response', sla.firstResponseAt, breached);
         else {
           assert.equal(sla.firstResponseAt, null);
-          await expect(response).toHaveText(`Response not completed · Clock stopped (cancelled)${breached ? ' (breached)' : ''}`);
+          await expect(response).toHaveText(`ResponseNot completed${breached ? ' · Missed' : ''}`);
         }
-        await expect(resolution).toHaveText(`Resolution not completed · Clock stopped (cancelled)${breached ? ' (breached)' : ''}`);
-        await expect(resolution).not.toContainText(/Resolution completed|target met/);
-        await expect(region).not.toContainText(/running|paused|due|on track/);
+        await expect(resolution).toHaveText(`ResolutionNot completed${breached ? ' · Missed' : ''}`);
+        await expect(region.getByRole('heading')).toHaveText('SLA · Stopped');
+        await expect(resolution).not.toContainText('Met');
+        await expect(region).not.toContainText(/Paused|due/);
       });
     }
   }

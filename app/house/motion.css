@@ -1,0 +1,83 @@
+/* Shared motion. Copy unchanged and import once. Pages add the data attributes only. */
+:root {
+  --motion-quick: 140ms; --motion-page: 280ms; --motion-panel: 320ms;
+  --motion-out: cubic-bezier(.22, .8, .28, 1); --motion-in: cubic-bezier(.4, 0, 1, 1);
+}
+/* The highlight behind the current destination or tab. SlideMark in motion.tsx places it. */
+[data-slide-track] { position: relative; isolation: isolate; }
+[data-slide-mark] { position: absolute; z-index: -1; top: 0; left: 0; pointer-events: none; }
+[data-slide-ready] :is([aria-current]:not([aria-current="false"]), [aria-selected="true"], [aria-pressed="true"], [data-active="true"]) { background: none !important; box-shadow: none !important; }
+
+/* No box of its own, so the page keeps the shell's layout and its scrolling region. */
+/* No weight, so a wrapper that has its own layout keeps it in any loading order. */
+:where([data-page-enter]) { display: contents; }
+
+@keyframes ui-rise { from { opacity: 0; transform: translateY(12px); } }
+/* Shorter than the 16px phone margin, so a slide never widens the page. */
+@keyframes ui-from-end { from { opacity: 0; transform: translateX(14px); } }
+@keyframes ui-from-start { from { opacity: 0; transform: translateX(-14px); } }
+/* No name may contain another: overlay libraries match them loosely, and one that closes while it
+   still opens would vanish without its exit. */
+@keyframes ui-fade-in { from { opacity: 0; } }
+@keyframes ui-fade-out { to { opacity: 0; } }
+@keyframes ui-pop-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
+@keyframes ui-pop-out { to { opacity: 0; transform: translateY(4px) scale(.98); } }
+@keyframes ui-dialog-in { from { opacity: 0; translate: 0 12px; scale: .98; } }
+@keyframes ui-dialog-out { to { opacity: 0; translate: 0 8px; scale: .98; } }
+@keyframes ui-drawer-in { from { translate: calc(100% + 12px) 0; } }
+@keyframes ui-beside { from { opacity: 0; translate: -8px 0; } }
+@keyframes ui-drawer-out { to { translate: calc(100% + 12px) 0; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Fill backwards, never forwards: a finished transform would trap fixed and sticky children. */
+  [data-page-enter] > * { animation: ui-rise var(--motion-page) var(--motion-out) backwards; }
+  [data-page-enter] > :nth-child(2) { animation-delay: 40ms; }
+  [data-page-enter] > :nth-child(n + 3) { animation-delay: 80ms; }
+  [data-panel-enter] { animation: ui-from-end var(--motion-page) var(--motion-out) backwards; }
+  [data-panel-enter="back"] { animation-name: ui-from-start; }
+  [data-content-enter] { animation: ui-fade-in var(--motion-page) var(--motion-out) backwards; }
+  /* A wait shorter than this never shows a loader. */
+  :is([data-app-loader], [data-page-loader], [data-part-loader]) { animation: ui-fade-in 160ms ease-out 140ms backwards; }
+
+  [data-slide-ready] > [data-slide-mark] { transition: transform var(--motion-page) var(--motion-out), width var(--motion-page) var(--motion-out), height var(--motion-page) var(--motion-out); }
+
+  /* Overlays: put data-motion on the element that carries data-state. An app that keeps its own
+     overlay motion uses another attribute, so two exits never compete. */
+  [data-motion="overlay"] { animation: ui-fade-in 200ms ease-out; }
+  [data-motion="popup"] { animation: ui-pop-in var(--motion-quick) var(--motion-out); }
+  [data-motion="dialog"] { animation: ui-dialog-in 220ms var(--motion-out); }
+  [data-motion="drawer"] { animation: ui-drawer-in var(--motion-panel) var(--motion-out); }
+  [data-motion="beside"] { animation: ui-beside 200ms var(--motion-out); }
+  [data-motion][data-state="closed"] { animation: ui-fade-out 200ms ease-in forwards; }
+  [data-motion="popup"][data-state="closed"] { animation: ui-pop-out 100ms var(--motion-in) forwards; }
+  [data-motion="dialog"][data-state="closed"] { animation: ui-dialog-out 160ms var(--motion-in) forwards; }
+  [data-motion="drawer"][data-state="closed"] { animation: ui-drawer-out 220ms var(--motion-in) forwards; }
+}
+
+/* The logo while an app or a whole page loads: a slow, small heartbeat, and thin rings that leave the logo and fade.
+   Only transform and opacity move, so it stays smooth while the page is busy. Same file in every app. */
+[data-heart] { --heart-size: 48px; --heart-time: 3.2s; position: relative; display: grid; width: var(--heart-size); height: var(--heart-size); place-items: center; }
+[data-heart][data-size="small"] { --heart-size: 36px; }
+[data-heart-logo] { position: relative; display: grid; width: 100%; height: 100%; place-items: center; overflow: hidden; border-radius: 50%; }
+[data-heart-logo] > :is(img, svg) { display: block; width: 100%; height: 100%; object-fit: cover; }
+[data-heart-ring] { position: absolute; inset: 0; border: 1.5px solid var(--heart-color, var(--primary, currentColor)); border-radius: 50%; opacity: 0; pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  [data-heart-logo] { animation: heart-beat var(--heart-time) ease-in-out infinite; }
+  [data-heart-ring] { animation: heart-ring var(--heart-time) cubic-bezier(0.2, 0.6, 0.35, 1) infinite; }
+  /* The rings leave with the two beats. */
+  [data-heart-ring]:nth-of-type(1) { animation-delay: 0.3s; }
+  [data-heart-ring]:nth-of-type(2) { animation-delay: 0.8s; }
+}
+@keyframes heart-beat { 0%, 44%, 100% { transform: scale(1); } 10% { transform: scale(1.07); } 19% { transform: scale(1.005); } 28% { transform: scale(1.04); } }
+@keyframes heart-ring { 0% { transform: scale(1); opacity: 0; } 8% { opacity: 0.45; } 75%, 100% { transform: scale(2.1); opacity: 0; } }
+/* A picture is the whole logo. An icon stands on the logo's color, as in the menu. */
+[data-heart-logo]:has(> svg) { background: var(--product-mark, #18181b); color: var(--product-mark-foreground, #fff); }
+[data-heart-logo] > svg { width: 56%; height: 56%; }
+/* A drawer that opens over a page that still loads: only the one in front beats. */
+body:has([role="dialog"] [data-heart]) [data-heart]:not([role="dialog"] *) { visibility: hidden; }
+/* Room for the rings, so they are never cut off and never make a scroll bar. */
+[data-app-loader], [data-page-loader] { display: grid; place-items: center; overflow: clip; }
+[data-app-loader] { min-height: 100dvh; background: var(--background); }
+[data-page-loader] { width: 100%; min-height: min(56dvh, 480px); padding: 40px 16px; }
+[data-page-loader]:has([data-size="small"]) { min-height: 200px; }
+[role="dialog"]:is([data-motion="drawer"], [data-drawer]) [data-page-loader] { min-height: min(56dvh, 480px); }

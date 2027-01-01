@@ -19,10 +19,10 @@ try {
   browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
   await page.goto(origin,{waitUntil:'networkidle'});
-  assert.equal(await page.title(),project.name);await page.getByRole('heading',{name:'Work clearly. Resolve reliably.'}).waitFor();
-  for(const [path,heading,section] of [['/changes','Changes','Change requests'],['/knowledge','Knowledge','Articles'],['/problems','Problems','Problem records']]){
+  await page.getByRole('heading',{name:'Welcome back',exact:true}).waitFor();assert.equal(await page.title(),project.name);
+  for(const path of ['/changes','/knowledge','/problems']){
     const response=await page.goto(origin+path,{waitUntil:'networkidle'});assert.equal(response?.status(),200,`${path} page response`);
-    await page.getByRole('heading',{name:heading,exact:true}).waitFor();await page.getByRole('heading',{name:section,exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Welcome back',exact:true}).waitFor();
   }
   await page.goto(origin,{waitUntil:'networkidle'});
   const assets=await page.locator('script[src]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('src')));
@@ -31,7 +31,7 @@ try {
   mkdirSync('test-results',{recursive:true});await page.screenshot({path:'test-results/desktop.png',fullPage:true});
   await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.screenshot({path:'test-results/mobile.png',fullPage:true});assert.deepEqual(errors,[]);
-  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Work clearly. Resolve reliably.'}).waitFor();
+  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Welcome back',exact:true}).waitFor();
   console.log('PASS: built-container health/404, rendered shell, static JS, restart and mobile-width smoke. Seeded product behavior is covered separately by test:template.');
 } finally {
   await browser?.close();const result=spawnSync('docker',['rm','--force',name],{stdio:'pipe'});

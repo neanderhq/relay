@@ -1,66 +1,68 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Button } from '../../components/ui/button';
-import { Input } from '../../components/ui/input';
-import AuthFrame from '../../components/auth-frame';
+import { useEffect, useState, type FormEvent } from 'react';
+import { AccountField, AccountPage, EmailField, rememberEmail } from '../house/account';
+import { PasswordField } from '../house/auth';
 
 export default function SetupForm() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [code, setCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const router = useRouter();
-  const heading = useRef<HTMLHeadingElement>(null);
-  const rejection = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     const url = new URL(location.href);
     const linkCode = url.searchParams.get('oobCode');
-    if (linkCode) {
-      history.replaceState(null, '', url.pathname);
-      queueMicrotask(() => setCode(linkCode));
-    }
-    heading.current?.focus();
+    if (!linkCode) return;
+    history.replaceState(null, '', url.pathname);
+    queueMicrotask(() => setCode(linkCode));
   }, []);
-  useEffect(() => { if (error) rejection.current?.focus(); }, [error]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(''); setNotice('');
-    const form = event.currentTarget;
-    const data = new FormData(form);
-    if (code && data.get('password') !== data.get('confirmPassword')) { setError('Passwords do not match.'); return; }
+    const data = Object.fromEntries(new FormData(event.currentTarget));
     setSubmitting(true);
     try {
-      const body = code ? { ...Object.fromEntries(data), code } : { action: 'send-link', email: data.get('email') };
+      const body = code ? { ...data, code } : { action: 'send-link', email: data.email };
       const response = await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const result = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(result?.error ?? 'Unable to set up Neander IT Service Desk. Check the connection and try again.');
+      if (!response.ok) throw new Error(result?.error ?? 'Unable to create the workspace. Check the connection and try again.');
       if (code) {
+        rememberEmail();
         sessionStorage.setItem('relay-focus-new-workspace', '1');
-        router.replace('/');
-      } else setNotice('If this is the publisher’s address, check your email for a sign-in link.');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to set up Neander IT Service Desk.'); }
+        location.replace('/');
+      } else {
+        rememberEmail(String(data.email));
+        setNotice('If this is the publisher’s address, a verification link is on its way.');
+      }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Unable to create the workspace.'); }
     finally { setSubmitting(false); }
   }
-  return <AuthFrame wide>
-    <h1 ref={heading} tabIndex={-1}>Set up Neander IT Service Desk</h1><p className="authIntro">{code ? 'Enter the email that received the link and create your admin password.' : 'Use the email address you published with in Neander.'}</p>
-    <form className="authForm" method="post" action="/api/setup" onSubmit={submit}>
-      {code && <>
-        <label>Company name<Input name="companyName" autoComplete="organization" maxLength={200} required /></label>
-        <label>Company timezone<Input name="timezone" defaultValue="UTC" placeholder="Europe/Rome" required /></label>
-        <label>Administrator name<Input name="adminName" autoComplete="name" maxLength={200} required /></label>
-      </>}
-      <label>Email address<Input name="email" type="email" autoComplete="email" required /></label>
-      {code && <>
-        <label>Password<Input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={200} aria-describedby="setup-password-hint" required /></label>
-        <p id="setup-password-hint" className="fieldHint">Use at least 12 characters.</p>
-        <label>Confirm password<Input name="confirmPassword" type="password" autoComplete="new-password" minLength={12} maxLength={200} required /></label>
-      </>}
-      <Button type="submit" disabled={submitting}>{submitting ? 'Working…' : code ? 'Create workspace' : 'Send sign-in link'}</Button>
-      {error && <p role="alert" className="authError" ref={rejection} tabIndex={-1}>{error}</p>}
-      {notice && <p role="status">{notice}</p>}
-    </form>
-    <nav className="authLinks" aria-label="Other options">{code && <Button type="button" variant="secondary" className="authSecondary" onClick={()=>{setCode('');setError('');heading.current?.focus();}}>Request a new sign-in link</Button>}<Link className={code ? 'authGhost' : 'authSecondary'} href="/login">Already have an account? Sign in</Link></nav>
-  </AuthFrame>;
+  return <AccountPage title="Create your workspace" action="/api/setup" onSubmit={submit} busy={submitting} error={error} notice={notice}
+    description={code ? 'You’ll be its first administrator.' : 'Use the email address you published with in Neander. Your team joins by invitation.'}
+    submit={code ? 'Create workspace' : 'Send verification email'}
+    options={<>
+      {code && <button type="button" data-action="secondary" onClick={() => { setCode(''); setError(''); }}>Request a new link</button>}
+      <Link data-action="secondary" href="/login">Back to sign in</Link>
+    </>}>
+    <EmailField key={code ? 'claim' : 'request'} remembered />
+    {code && <>
+      <AccountField id="adminName" label="Your name" autoComplete="name" maxLength={200} />
+      <AccountField id="companyName" label="Company name" autoComplete="organization" maxLength={200} />
+      <TimeZone />
+      <PasswordField autoComplete="new-password" minLength={12} maxLength={200} aria-describedby="password-help">
+        <p data-auth-hint="" id="password-help">Use at least 12 characters.</p>
+      </PasswordField>
+    </>}
+  </AccountPage>;
+}
+
+// Response times count in this zone. This computer's own is nearly always the right one.
+function TimeZone() {
+  const own = Intl.DateTimeFormat().resolvedOptions().timeZone, zones = Intl.supportedValuesOf('timeZone');
+  return <div data-auth-field="">
+    <label htmlFor="timezone">Time zone</label>
+    <select id="timezone" name="timezone" defaultValue={own} className="h-11 w-full rounded-[10px] border border-(--auth-border) bg-(--auth-control) px-3 text-base sm:text-sm">
+      {(zones.includes(own) ? zones : [own, ...zones]).map((zone) => <option key={zone} value={zone}>{zone.replaceAll('_', ' ')}</option>)}
+    </select>
+  </div>;
 }

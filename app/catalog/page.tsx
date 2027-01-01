@@ -1,22 +1,90 @@
 'use client';
+import { useEffect, useState } from 'react';
+import { Choice, count, day, errorMessage, Field, Filter, FormPanel, ListSearch, MoreMenu, Notice, readJson, Records, Status } from '../../components/desk';
+import { DateField } from '../../components/date-field';
+import { Button } from '../../components/ui/button';
+import { catalogDraftStorageKey, clearDraftAfterResponse, getDraftStorage, readCatalogDraft, writeCatalogDraft } from '../../lib/drafts.ts';
 import { sentenceLabel } from '../../lib/labels.ts';
-import Link from 'next/link';
-import { FormEvent, useEffect, useState } from 'react';
-import { catalogDraftStorageKey, clearDraftAfterResponse, readCatalogDraft, writeCatalogDraft } from '../../lib/drafts.ts';
+import { Plus } from '../house/glyphs';
+import { PageHeader } from '../house/page-header';
+import { RecordDrawer } from '../house/record-drawer';
 
 type FormField = { name: string; label: string; type: string; required?: boolean; maxLength?: number };
 type CatalogForm = { id: string; itemType: string; title: string; version: number; serviceOwnerId: string | null; schema: { fields?: FormField[] } };
-type Request = { id: string; itemType: string; status: string; formVersion: number; createdAt: string };
+type Request = { id: string; itemType: string; status: string; createdAt: string };
+const statuses = ['pending_approval', 'approved', 'in_fulfillment', 'fulfilled', 'rejected', 'cancelled'];
+
 export default function CatalogPage() {
-  const [companyId, setCompanyId] = useState(''); const [userId, setUserId] = useState(''); const [draft, setDraft] = useState<Record<string,string>>({}); const [forms, setForms] = useState<CatalogForm[]>([]); const [requests, setRequests] = useState<Request[]>([]); const [selected, setSelected] = useState('laptop'); const [message, setMessage] = useState(''); const [loading, setLoading] = useState(true);
-  const [manager, setManager] = useState(false); const [owners, setOwners] = useState<{ id: string; name: string }[]>([]);
+  const [companyId, setCompanyId] = useState(''); const [userId, setUserId] = useState(''); const [manager, setManager] = useState(false);
+  const [draft, setDraft] = useState<Record<string, string>>({}); const [forms, setForms] = useState<CatalogForm[]>([]); const [requests, setRequests] = useState<Request[]>([]); const [owners, setOwners] = useState<{ id: string; name: string }[]>([]);
+  const [selected, setSelected] = useState('laptop'); const [panel, setPanel] = useState(''); const [message, setMessage] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false); const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState(''); const [status, setStatus] = useState('');
   const form = forms.find((candidate) => candidate.itemType === selected);
-  function storage() { try { return window.localStorage; } catch { return null; } }
-  async function load() { return fetch('/api/me').then(async (me) => { if (!me.ok) { setMessage('Sign in to access your company catalog.'); setLoading(false); return; } const data = await me.json(); const id = data.user.companyId as string; setUserId(data.user.id); setDraft(readCatalogDraft(storage(), data.user.id, selected)); setCompanyId(id); setManager(['admin','it_manager'].includes(data.user.role)); if (['admin','it_manager'].includes(data.user.role)) { const o = await fetch(`/api/catalog/approvers?companyId=${id}`).then((r) => r.json()); setOwners(o.people ?? []); } const [formsResponse, requestsResponse] = await Promise.all([fetch(`/api/catalog/forms?companyId=${encodeURIComponent(id)}`), fetch(`/api/catalog?companyId=${encodeURIComponent(id)}`)]); const formsData = await formsResponse.json(); const requestsData = await requestsResponse.json(); setForms(formsData.forms ?? []); setRequests(requestsData.requests ?? []); setLoading(false); }); }
-  useEffect(() => { void load(); }, []);
-  async function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); if (!form) return; const element = event.currentTarget; const values = Object.fromEntries(new FormData(element).entries()); const response = await fetch(`/api/catalog?companyId=${encodeURIComponent(companyId)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ itemType: selected, formData: values }) }); const data = await response.json(); if (!response.ok) { setMessage(data.error ?? 'Unable to submit request'); return; } clearDraftAfterResponse(storage(), catalogDraftStorageKey(userId, selected), response.status); setDraft({}); element.reset(); setMessage('Request submitted for manager approval.'); await load(); }
-  function saveDraft(element: HTMLFormElement) { if (!userId) return; const fields = Object.fromEntries([...new FormData(element).entries()].map(([key,value]) => [key,String(value)])); setDraft(fields); writeCatalogDraft(storage(), userId, selected, fields); }
-  return <main className="ticketWorkspace"><p className="eyebrow"><Link href="/">← Neander IT Service Desk workspace</Link></p><header><h1>Service catalog</h1><p className="lede">Choose a versioned service form. Requests stay within your company and move through manager approval, then service-owner approval, before fulfillment can begin.</p>
-    <p>Track catalog approvals under <a href="#my-requests">My requests</a>. Track service tickets under <Link href="/tickets">Tickets</Link>.</p>
-    </header><div className="ticketLayout"><section className="ticketPanel"><h2>New request</h2>{manager && <details><summary>Configure item service owners</summary>{forms.map((f) => <label key={f.id}>{f.title}<select value={f.serviceOwnerId ?? ''} onChange={async (e) => { const r = await fetch(`/api/catalog/forms?companyId=${companyId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ formId: f.id, ownerId: e.target.value }) }); const d = await r.json(); if (!r.ok) setMessage(d.error); else await load(); }}><option value="">Active independent fallback</option>{owners.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}</select></label>)}</details>}{loading ? <p>Loading catalog…</p> : <form key={`${userId}:${selected}`} onSubmit={submit}><label>Service<select value={selected} onChange={(event) => { const next = event.target.value; setSelected(next); setDraft(readCatalogDraft(storage(), userId, next)); }}>{forms.map((candidate) => <option key={candidate.id} value={candidate.itemType}>{candidate.title}</option>)}</select></label>{(form?.schema.fields ?? []).map((field) => <label key={field.name}>{field.label}<input name={field.name} type={field.type === 'date' ? 'date' : 'text'} required={field.required} maxLength={field.maxLength} defaultValue={draft[field.name] ?? ''} onChange={(event) => { if (event.currentTarget.form) saveDraft(event.currentTarget.form); }} /></label>)}<button type="submit">Submit for approval</button></form>}{message && <p className="formMessage">{message}</p>}</section><section className="ticketPanel"><div className="moduleTop"><h2 id="my-requests">My requests</h2><span>{requests.length} visible</span></div>{requests.length ? <ul className="ticketList">{requests.map((request) => <li key={request.id}><div><strong>{sentenceLabel(request.itemType)}</strong><small>Form v{request.formVersion} · {request.status.replace('_', ' ')}</small></div><Link href={`/catalog/${request.id}`}>Open →</Link></li>)}</ul> : <p>No catalog requests yet.</p>}</section></div></main>;
+  const storage = () => getDraftStorage('localStorage');
+
+  async function load() {
+    try {
+      const { user } = await readJson(await fetch('/api/me'));
+      const query = `companyId=${encodeURIComponent(user.companyId)}`, manages = ['admin', 'it_manager'].includes(user.role);
+      const [formData, requestData, ownerData] = await Promise.all([
+        fetch(`/api/catalog/forms?${query}`).then(readJson), fetch(`/api/catalog?${query}`).then(readJson), manages ? fetch(`/api/catalog/approvers?${query}`).then(readJson) : null,
+      ]);
+      setUserId(user.id); setCompanyId(user.companyId); setManager(manages);
+      setForms(formData.forms ?? []); setRequests(requestData.requests ?? []); setOwners(ownerData?.people ?? []);
+    } catch (cause) { setError(errorMessage(cause, 'Unable to load the catalog.')); } finally { setLoading(false); }
+  }
+  useEffect(() => { const timer = window.setTimeout(() => { void load(); }, 0); return () => window.clearTimeout(timer); }, []);
+
+  function choose(itemType: string) { setSelected(itemType); setDraft(readCatalogDraft(storage(), userId, itemType)); }
+  function saveField(name: string, value: string) {
+    const fields = { ...draft, [name]: value };
+    setDraft(fields); writeCatalogDraft(storage(), userId, selected, fields);
+  }
+  async function submit(fields: FormData) {
+    if (!form) return false;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/catalog?companyId=${encodeURIComponent(companyId)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ itemType: selected, formData: Object.fromEntries((form.schema.fields ?? []).map(({ name }) => [name, fields.get(name) ?? ''])) }) });
+      await readJson(response);
+      clearDraftAfterResponse(storage(), catalogDraftStorageKey(userId, selected), response.status);
+      setDraft({}); setMessage('Request sent for approval.'); await load();
+      return true;
+    } catch (cause) { setError(errorMessage(cause, 'Unable to submit the request.')); return false; } finally { setBusy(false); }
+  }
+  async function setOwner(formId: string, ownerId: string) {
+    setBusy(true); setError('');
+    try { await readJson(await fetch(`/api/catalog/forms?companyId=${companyId}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ formId, ownerId }) })); await load(); }
+    catch (cause) { setError(errorMessage(cause, 'Unable to save the service owner.')); } finally { setBusy(false); }
+  }
+  function show(next: string) { setError(''); setMessage(''); setPanel(next); }
+  const titleOf = (itemType: string) => forms.find((candidate) => candidate.itemType === itemType)?.title ?? sentenceLabel(itemType);
+  const rows = requests.filter((request) => (!status || request.status === status) && titleOf(request.itemType).toLowerCase().includes(search.trim().toLowerCase()));
+
+  return <main className="desk">
+    <PageHeader title="Service catalog" metadata="Ask for equipment, software or access. Your manager and the service owner approve each request.">{companyId && <>
+      {manager && <MoreMenu items={[{ label: 'Service owners', run: () => show('owners') }]} />}
+      <Button disabled={!forms.length} onClick={() => { choose(form?.itemType ?? forms[0].itemType); show('new'); }}><Plus />New request</Button></>}</PageHeader>
+    <Notice>{message || (!panel && error)}</Notice>
+    <div data-list-tools="">
+      <Filter label="Status" value={status} onChange={setStatus} options={[['', 'All statuses'], ...statuses.map((value) => [value, sentenceLabel(value)] as const)]} />
+      <ListSearch label="Search requests" value={search} onChange={setSearch} />
+    </div>
+    <Records label="Requests" rows={rows} href={(request) => `/catalog/${request.id}`} empty={loading ? 'Loading requests…' : requests.length ? 'No requests match. Try another search or filter.' : 'No requests yet. Ask for something new.'} columns={[
+      { head: count(rows.length, 'request'), cell: (request) => <span>{titleOf(request.itemType)}</span> },
+      { head: 'Status', cell: (request) => <Status value={request.status} /> },
+      { head: 'Requested', from: 'sm', cell: (request) => day(request.createdAt) },
+    ]} />
+    <FormPanel open={panel === 'new'} close={() => setPanel('')} title="New request" submit="Submit for approval" busy={busy} error={error} kept onSubmit={submit}>
+      <Choice label="Service" value={selected} onChange={choose} options={forms.map((candidate) => [candidate.itemType, candidate.title] as const)} />
+      {(form?.schema.fields ?? []).map((field) => field.type === 'date'
+        ? <DateField key={selected + field.name} label={field.label} name={field.name} required={field.required} value={draft[field.name] ?? ''} onChange={(value) => saveField(field.name, value)} />
+        : <Field key={selected + field.name} label={field.label} name={field.name} required={field.required} maxLength={field.maxLength}
+        value={draft[field.name] ?? ''} onChange={(event) => saveField(field.name, event.target.value)} />)}
+    </FormPanel>
+    <RecordDrawer open={panel === 'owners'} close={() => setPanel('')} title="Service owners" saving={busy}>
+      <div className="grid gap-5"><p className="text-sm text-muted-foreground">The owner gives the second approval. Changes are saved right away.</p>
+        {forms.map((item) => <Choice key={item.id} label={item.title} value={item.serviceOwnerId ?? ''} disabled={busy} onChange={(ownerId) => void setOwner(item.id, ownerId)} options={[['', 'Chosen automatically'], ...owners.map(({ id, name }) => [id, name] as const)]} />)}
+        {error && <p role="alert" className="desk-error">{error}</p>}</div>
+    </RecordDrawer>
+  </main>;
 }
