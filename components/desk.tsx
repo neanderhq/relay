@@ -40,6 +40,7 @@ export function Choice({ label, name, options, value, initial = '', placeholder 
   return <div className="grid min-w-0 gap-2 text-sm">
     <label className={hidden ? 'sr-only' : 'font-medium'} htmlFor={id}>{label}</label>
     <Select disabled={disabled} required={required} value={current || (hasEmpty ? 'none' : '')} onValueChange={next => {
+      if (!next) return;
       const picked = next === 'none' ? '' : next;
       setOwn(picked); changed(); onChange?.(picked);
     }}>

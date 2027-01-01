@@ -7,18 +7,33 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Choice, errorMessage, Field, FormPanel, LongField, moment, Notice, Person, Status } from '../../../components/desk';
 import { clearDraftAfterResponse, draftStorageKey, readDraft, writeDraft } from '../../../lib/drafts.ts';
+import { hasTicketActionChanges, ticketActionChanges, ticketActionValues, type TicketActionValues } from '../../../lib/tickets/actions.ts';
 type Detail = {
-  ticket: { id: string; subject: string; description: string; type: string; priority: string; status: string; version: number; impact: number; urgency: number; assigneeId?: string | null; groupId?: string | null; cancellationReason?: string | null; assigneeName?: string | null; groupName?: string | null; sla?: { responseDueAt: string; resolutionDueAt: string; responseBreached: boolean; resolutionBreached: boolean; paused: boolean } | null; resolution: string | null };
+  ticket: { id: string; subject: string; description: string; type: string; priority: string; status: string; version: number; impact: number; urgency: number; assigneeId?: string | null; groupId?: string | null; cancellationReason?: string | null; assigneeName?: string | null; groupName?: string | null; sla?: { responseDueAt: string; resolutionDueAt: string; firstResponseAt: string | null; resolvedAt: string | null; responseBreached: boolean; resolutionBreached: boolean; paused: boolean } | null; resolution: string | null };
   messages: { id: string; body: string; visibility: string; createdAt: string }[]; attachments: { id: string; filename: string; visibility: string }[];
   tasks: { id: string; title: string; status: string }[]; links: { id: string; ticketId: string; linkedTicketId: string; relation: string }[]; children: { id: string; subject: string; status: string }[];
 };
 const levels = [['1', '1 · Critical'], ['2', '2 · High'], ['3', '3 · Normal'], ['4', '4 · Low']] as const;
 const statuses = ['open', 'in_progress', 'pending', 'resolved', 'closed', 'reopened', 'cancelled'];
 
+function SlaSummary({ sla, status }: { sla: NonNullable<Detail['ticket']['sla']>; status: string }) {
+  const cancelled = status === 'cancelled', stopped = Boolean(sla.resolvedAt) || ['resolved', 'closed', 'cancelled'].includes(status);
+  const targets = [
+    { name: 'Response', doneAt: sla.firstResponseAt, dueAt: sla.responseDueAt, late: sla.responseBreached },
+    { name: 'Resolution', doneAt: cancelled ? null : sla.resolvedAt, dueAt: sla.resolutionDueAt, late: sla.resolutionBreached },
+  ];
+  return <section className="desk-panel" aria-label="SLA targets"><h2>SLA{cancelled ? ' · Stopped' : !stopped && sla.paused ? ' · Paused' : ''}</h2><dl className="desk-facts">{targets.map(({ name, doneAt, dueAt, late }) => {
+    const at = doneAt ?? (stopped ? null : dueAt);
+    return <div key={name}><dt>{name}{!doneAt && !stopped ? ' due' : ''}</dt><dd className={late ? 'text-destructive' : undefined}>{at ? <time dateTime={at}>{moment(at)}</time> : 'Not completed'}{late ? ' · Missed' : doneAt ? ' · Met' : ''}</dd></div>;
+  })}</dl></section>;
+}
+
 export default function TicketDetail({ params }: { params: Promise<{ ticketId: string }> }) {
-  const [id, setId] = useState(''); const [company, setCompany] = useState(''); const [userId, setUserId] = useState(''); const [staff, setStaff] = useState(false); const [data, setData] = useState<Detail | null>(null); const [message, setMessage] = useState(''); const [body, setBody] = useState(''); const [busy, setBusy] = useState(false); const [panel, setPanel] = useState(''); const [error, setError] = useState(''); const [status, setStatus] = useState(''); const [reason, setReason] = useState(''); const [queue, setQueue] = useState<{ id: string; subject: string; type: string }[]>([]); const replyKey = useRef('');
+  const [id, setId] = useState(''); const [company, setCompany] = useState(''); const [userId, setUserId] = useState(''); const [staff, setStaff] = useState(false); const [data, setData] = useState<Detail | null>(null); const [message, setMessage] = useState(''); const [body, setBody] = useState(''); const [busy, setBusy] = useState(false); const [panel, setPanel] = useState(''); const [error, setError] = useState(''); const [queue, setQueue] = useState<{ id: string; subject: string; type: string }[]>([]); const replyKey = useRef('');
   const [options, setOptions] = useState<{ people: { id: string; name: string }[]; groups: { id: string; name: string }[] }>({ people: [], groups: [] });
-  async function load(ticket: string, company: string) { const r = await fetch(`/api/tickets/${ticket}?companyId=${company}`); const d = await r.json(); if (!r.ok) { setError(d.error); return; } setData(d); setStatus(d.ticket.status); setReason(''); }
+  const [replied, setReplied] = useState({ text: '', failed: false });
+  const [edits, setEdits] = useState<{ values: TicketActionValues; baseline: Detail['ticket'] } | null>(null);
+  async function load(ticket: string, company: string) { const r = await fetch(`/api/tickets/${ticket}?companyId=${company}`); const d = await r.json(); if (!r.ok) throw new Error(d.error || 'Unable to load the ticket.'); setData(d); }
   useEffect(() => {
     void (async () => {
       try {
@@ -48,8 +63,10 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
       }
     })();
   }, [params]);
-  async function mutate(path: string, value: unknown, method = 'POST') {
-    setBusy(true); setError(''); setMessage('');
+  async function mutate(path: string, value: unknown, method = 'POST', savesEdits = false) {
+    const reply = path === '/messages', ticketUpdate = path === '' && method === 'PATCH';
+    const confirm = (text: string) => reply ? setReplied({ text, failed: false }) : setMessage(text);
+    setBusy(true); setError(''); setMessage(''); setReplied({ text: '', failed: false });
     try {
       const multipart = value instanceof FormData;
       const r = await fetch(`/api/tickets/${id}${path}?companyId=${company}`, {
@@ -58,12 +75,20 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
         body: multipart ? value : JSON.stringify(value),
       });
       const d = await r.json();
-      if (!r.ok) throw new Error(d.error);
-      await load(id, company);
-      setMessage(path === '' && method === 'PATCH' ? `Saved as ${sentenceLabel(d.ticket.status).toLowerCase()}.` : 'Saved.');
+      if (!r.ok) throw new Error(d.error || 'Unable to save.');
+      if (ticketUpdate) {
+        // The save is confirmed even if reading the ticket again fails.
+        setData((current) => current && { ...current, ticket: { ...current.ticket, ...d.ticket } });
+        // Another change to the ticket keeps unsaved edits and moves them to the version it just made.
+        setEdits((current) => savesEdits || !current ? null : { ...current, baseline: { ...current.baseline, ...d.ticket } });
+      }
+      const saved = ticketUpdate ? `Saved as ${sentenceLabel(d.ticket.status).toLowerCase()}.` : reply ? ((value as { visibility: string }).visibility === 'private' ? 'Private note saved.' : 'Public reply sent.') : 'Saved.';
+      confirm(saved);
+      try { await load(id, company); } catch { confirm(`${saved} Reload to see the latest details.`); }
       return r.status;
     } catch (e) {
-      setError(errorMessage(e, 'Unable to save.'));
+      const text = errorMessage(e, 'Unable to save.');
+      if (reply) setReplied({ text, failed: true }); else setError(text);
       return false;
     } finally {
       setBusy(false);
@@ -76,11 +101,10 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
   const canCancel = request && open;
   const others = queue.filter((row) => row.id !== id), subjectOf = (key: string) => queue.find((row) => row.id === key)?.subject ?? 'Open ticket';
   function show(next: string) { setError(''); setMessage(''); setPanel(next); }
-  async function update(fields: FormData) {
-    const changes = Object.fromEntries([...fields].filter(([, value]) => value !== ''));
-    await mutate('', { ...changes, impact: Number(fields.get('impact')), urgency: Number(fields.get('urgency')), version: ticket!.version }, 'PATCH');
-  }
-  const due = (at: string, late: boolean) => <span className={late ? 'text-destructive' : undefined}>{moment(at)}{late ? ' · Missed' : ''}</span>;
+  // A reply reloads the ticket, so unsaved edits stay here with the version they started from.
+  const baseline = edits?.baseline ?? ticket, values = edits?.values ?? { ...ticketActionValues(ticket), cancellationReason: '', majorIncidentId: '' };
+  const sent = values.status === 'cancelled' ? values : { ...values, cancellationReason: '' }, unsaved = hasTicketActionChanges(sent, baseline);
+  const edit = (change: Partial<TicketActionValues>) => setEdits({ values: { ...values, ...change }, baseline });
   return <main className="desk ticketDetail">
     <PageHeader title={ticket.subject} status={<Status value={ticket.status} />} metadata={`${sentenceLabel(ticket.type)} · ${ticket.priority.toUpperCase()}`}>
       {!staff && ['resolved', 'closed'].includes(ticket.status) && <Button variant="outline" disabled={busy} onClick={() => void mutate('', { status: 'reopened', version: ticket.version }, 'PATCH')}>Reopen</Button>}
@@ -95,25 +119,26 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
           {data.messages[0]?.body !== ticket.description && <article><p>{ticket.description}</p></article>}
           {data.messages.map((m) => <article key={m.id} data-private={m.visibility === 'private' ? '' : undefined}><p>{m.body}</p><small>{m.visibility === 'private' ? 'Private IT note' : 'Public reply'} · <time dateTime={m.createdAt}>{moment(m.createdAt)}</time></small></article>)}
           <form method="post" className="grid gap-3" onSubmit={async (e) => { e.preventDefault(); const visibility = new FormData(e.currentTarget).get('visibility') ?? 'public'; replyKey.current ||= crypto.randomUUID(); const status = await mutate('/messages', { body, visibility, idempotencyKey: replyKey.current }); if (status && clearDraftAfterResponse(localStorage, draftStorageKey(userId, id), status)) { setBody(''); replyKey.current = ''; } }}>
-            <LongField label="Reply" value={body} onChange={(e) => { setBody(e.target.value); if (userId && id) writeDraft(localStorage, draftStorageKey(userId, id), { body: e.target.value }); }} required maxLength={5000} />
-            <div className="flex flex-wrap items-center justify-end gap-2">{staff && <div className="w-44"><Choice hidden label="Visibility" name="visibility" initial="public" options={[['public', 'Public reply'], ['private', 'Private note']]} /></div>}<Button type="submit" disabled={busy}>Send reply</Button></div>
+            <LongField label="Reply" readOnly={busy} value={body} onChange={(e) => { setBody(e.target.value); if (userId && id) writeDraft(localStorage, draftStorageKey(userId, id), { body: e.target.value }); }} required maxLength={5000} />
+            <div className="flex flex-wrap items-center justify-end gap-2"><p role="status" className={replied.failed ? 'mr-auto text-sm text-destructive' : 'mr-auto text-sm text-muted-foreground'}>{replied.text}</p>{staff && <div className="w-44"><Choice hidden label="Visibility" name="visibility" initial="public" options={[['public', 'Public reply'], ['private', 'Private note']]} /></div>}<Button type="submit" disabled={busy}>Send reply</Button></div>
           </form></div></section>
         <section className="desk-panel"><h2>Files</h2><div className="grid gap-4">
           {data.attachments.length > 0 && <ul className="desk-list">{data.attachments.map((a) => <li key={a.id}><a href={`/api/tickets/${id}/attachments/${a.id}?companyId=${company}`}>{a.filename}</a>{staff && <small>{sentenceLabel(a.visibility)}</small>}</li>)}</ul>}
           <TicketAttachment key={id} staff={staff} busy={busy} upload={file=>mutate('/attachments',file)} /></div></section>
       </div>
       <div className="grid gap-4">
-        {ticket.sla && <section className="desk-panel"><h2>SLA{ticket.sla.paused ? ' · Paused' : ''}</h2><dl className="desk-facts"><div><dt>Response due</dt><dd>{due(ticket.sla.responseDueAt, ticket.sla.responseBreached)}</dd></div><div><dt>Resolution due</dt><dd>{due(ticket.sla.resolutionDueAt, ticket.sla.resolutionBreached)}</dd></div></dl></section>}
+        {ticket.sla && <SlaSummary sla={ticket.sla} status={ticket.status} />}
         <section className="desk-panel"><h2>Details</h2>
           {!staff ? <dl className="desk-facts"><div><dt>Assignee</dt><dd><Person id={ticket.assigneeId} name={ticket.assigneeName ?? undefined} /></dd></div><div><dt>Group</dt><dd>{ticket.groupName ?? '—'}</dd></div></dl>
-            : <form method="post" key={`${ticket.id}:${ticket.version}`} className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void update(new FormData(event.currentTarget)); }}>
-              <Choice label="Status" name="status" value={status} disabled={busy} onChange={setStatus} help={status === 'resolved' ? 'Resolved records the fix. Select Closed to finish the ticket.' : undefined} options={statuses.filter((value) => value !== 'cancelled' || canCancel || ticket.status === 'cancelled').map((value) => [value, sentenceLabel(value)] as const)} />
-              {canCancel && status === 'cancelled' && <Field label="Cancellation reason" name="cancellationReason" value={reason} onChange={(event) => setReason(event.target.value)} required maxLength={500} pattern={'.*\\S.*'} />}
-              <LongField label="Resolution" name="resolution" required={['resolved', 'closed'].includes(status)} defaultValue={ticket.resolution ?? ''} help="The requester can see this. Required to resolve or close." />
-              <Choice label="Assignee" name="assigneeId" initial={ticket.assigneeId ?? ''} options={[...(ticket.assigneeId ? [] : [['', 'Unassigned'] as const]), ...options.people.map((p) => [p.id, p.name] as const)]} />
-              <Choice label="Group" name="groupId" initial={ticket.groupId ?? ''} options={[...(ticket.groupId ? [] : [['', 'No group'] as const]), ...options.groups.map((g) => [g.id, g.name] as const)]} />
-              <div className="grid grid-cols-2 gap-3"><Choice label="Impact" name="impact" initial={String(ticket.impact)} options={levels} /><Choice label="Urgency" name="urgency" initial={String(ticket.urgency)} options={levels} /></div>
-              <Button type="submit" disabled={busy}>Save ticket</Button>
+            : <form method="post" className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void mutate('', { ...ticketActionChanges(sent), version: baseline.version }, 'PATCH', true); }}>
+              <Choice label="Status" name="status" value={values.status} disabled={busy} onChange={(next) => edit({ status: next })} help={values.status === 'resolved' ? 'Resolved records the fix. Select Closed to finish the ticket.' : undefined} options={statuses.filter((value) => value !== 'cancelled' || canCancel || ticket.status === 'cancelled').map((value) => [value, sentenceLabel(value)] as const)} />
+              {canCancel && values.status === 'cancelled' && <Field label="Cancellation reason" name="cancellationReason" disabled={busy} value={values.cancellationReason} onChange={(event) => edit({ cancellationReason: event.target.value })} required maxLength={500} pattern={'.*\\S.*'} />}
+              <LongField label="Resolution" name="resolution" required={['resolved', 'closed'].includes(values.status)} disabled={busy} value={values.resolution} onChange={(event) => edit({ resolution: event.target.value })} help="The requester can see this. Required to resolve or close." />
+              <Choice label="Assignee" name="assigneeId" disabled={busy} value={values.assigneeId} onChange={(next) => edit({ assigneeId: next })} options={[...(ticket.assigneeId ? [] : [['', 'Unassigned'] as const]), ...options.people.map((p) => [p.id, p.name] as const)]} />
+              <Choice label="Group" name="groupId" disabled={busy} value={values.groupId} onChange={(next) => edit({ groupId: next })} options={[...(ticket.groupId ? [] : [['', 'No group'] as const]), ...options.groups.map((g) => [g.id, g.name] as const)]} />
+              <div className="grid grid-cols-2 gap-3"><Choice label="Impact" name="impact" disabled={busy} value={values.impact} onChange={(next) => edit({ impact: next })} options={levels} /><Choice label="Urgency" name="urgency" disabled={busy} value={values.urgency} onChange={(next) => edit({ urgency: next })} options={levels} /></div>
+              <div className="grid"><p role="status" className="text-sm text-muted-foreground not-empty:mb-2">{unsaved ? 'You have unsaved changes.' : ''}</p>
+                <Button type="submit" disabled={busy}>Save ticket</Button></div>
             </form>}
         </section>
         {staff && <section className="desk-panel"><h2>Tasks</h2><div className="grid gap-4">
@@ -133,7 +158,7 @@ export default function TicketDetail({ params }: { params: Promise<{ ticketId: s
       <Field label="Task" name="title" required />
     </FormPanel>
     <FormPanel small open={panel === 'link'} close={() => setPanel('')} title="Link ticket" submit="Link ticket" busy={busy} error={error} onSubmit={async (fields) => !!(fields.get('relation') === 'parent'
-      ? await mutate('', { majorIncidentId: fields.get('linkedTicketId'), version: ticket.version }, 'PATCH') : await mutate('/links', Object.fromEntries(fields)))}>
+      ? await mutate('', { majorIncidentId: fields.get('linkedTicketId'), version: baseline.version }, 'PATCH') : await mutate('/links', Object.fromEntries(fields)))}>
       <Choice label="Ticket" name="linkedTicketId" required placeholder="Select a ticket" options={others.map((row) => [row.id, row.subject] as const)} />
       <Choice label="Relation" name="relation" initial="related" options={[['related', 'Related'], ['duplicate', 'Duplicate'], ['parent', 'Part of this major incident']]} />
     </FormPanel>
