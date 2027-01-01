@@ -739,3 +739,11 @@ body [data-inline-field] > textarea, body [data-inline-field] > textarea:focus {
 [data-card-grid] > * { min-width: 0; height: auto; min-height: 0; }
 [data-card-grid] [data-card-title], [data-card-grid] [data-card-text] { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow-wrap: anywhere; }
 [data-card-grid] [data-card-text] { -webkit-line-clamp: 2; }
+
+/* Semantic actions only. Leave explicit drag, resize and editing affordances intact. */
+:where(button, a[href], summary, select, input:is([type=button],[type=submit],[type=reset],[type=checkbox],[type=radio]),
+  [role=button], [role=link], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio],
+  [role=option], [role=switch], [role=checkbox], [role=radio], [data-record-row]:has(button:enabled, a[href])):where(:not(:disabled, [aria-disabled=true], [data-disabled], [inert], [inert] *, [draggable=true],
+  [contenteditable]:not([contenteditable=false]), [data-drag-handle], [data-resize-handle],
+  [class*="cursor-grab"], [class*="-resize"], [class*="cursor-move"])) { cursor: pointer; }
+:is(button, input, select, a[href], summary, [role]):is(:disabled, [aria-disabled=true], [data-disabled]) { cursor: default; }

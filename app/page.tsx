@@ -25,21 +25,16 @@ export default async function Home() {
   return <main className="workspace">
     <header className="workspaceHeader">
       <div><p className="eyebrow">Service desk</p><h1>IT service overview</h1><p className="lede">Track tickets, request equipment or find a solution in Knowledge.</p></div>
-      <div className="identity" aria-label="Current authentication state">
-        <span className={`statusDot ${current ? 'signedIn' : ''}`} aria-hidden="true" />
+      {!current && <div className="identity" aria-label="Current authentication state">
+        <span className="statusDot" aria-hidden="true" />
         <div className="identityDetails">
-          {current ? <>
-            <strong>{current.publicUser.name}</strong>
-            <span>{current.publicUser.role.replace('_', ' ')} · signed in</span>
-          </> : <>
-            <strong>{needsSetup ? 'First time here?' : 'Sign in to Neander IT Service Desk'}</strong>
-            <span>{needsSetup ? 'The project owner can set up the company workspace.' : 'Use your Neander IT Service Desk account to access company data.'}</span>
-            {needsSetup && <Button asChild><Link href="/setup">Set up Neander IT Service Desk</Link></Button>}
-            <Link href="/login">Sign in</Link>
-            <Link href="/forgot-password">Forgot your password?</Link>
-          </>}
+          <strong>{needsSetup ? 'First time here?' : 'Sign in to Neander IT Service Desk'}</strong>
+          <span>{needsSetup ? 'The project owner can set up the company workspace.' : 'Use your Neander IT Service Desk account to access company data.'}</span>
+          {needsSetup && <Button asChild><Link href="/setup">Set up Neander IT Service Desk</Link></Button>}
+          <Link href="/login">Sign in</Link>
+          <Link href="/forgot-password">Forgot your password?</Link>
         </div>
-      </div>
+      </div>}
     </header>
     {current?.membership.role === 'admin' && <section className="workspaceStart" aria-label="Get started">
       <div><WorkspaceStartHeading /><p>Invite employees to submit requests and IT staff to work the queue.</p></div>

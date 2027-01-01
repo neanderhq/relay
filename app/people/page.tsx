@@ -1,5 +1,13 @@
 'use client';
-import Link from 'next/link';
+import { ModalHead, modalClass, drawerForm, DrawerBody, DrawerFooter } from "../../components/modal-parts";
+import { Dialog, DialogTrigger, DialogClose, DialogContent } from "../../components/ui/dialog";
+import { Select, SelectTrigger, SelectContent, SelectValue, SelectItem } from "../../components/ui/select";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
+import { InitialsAvatar } from "../house/initials-avatar";
+import { PageHeader } from "../house/page-header";
+import { RecordDrawer } from "../house/record-drawer";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../components/ui/table";
 import { FormEvent, useCallback, useEffect, useState } from 'react';
 import { WorkspaceAccessStatus, useWorkspaceRequest } from '../../components/workspace-session';
 import { clearDraft, draftStorageKey, getDraftStorage, readDraft, writeDraft } from '../../lib/drafts.ts';
@@ -15,6 +23,13 @@ type Person = { id: string; name: string; email: string; role: string; active: b
 type Batch = { id: string; appliedAt: string | null; rows: { row: number; values: string[]; errors: string[] }[] };
 export default function PeoplePage() {
   const { request, status, retrySessionCheck } = useWorkspaceRequest({ checkForbidden: true });
+  const [actor, setActor] = useState({id:"", role:""});
+  const [panel, setPanel] = useState("");
+  const [opened, setOpened] = useState(false);
+  const [search, setSearch] = useState("");
+  const [descending, setDescending] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState("");
   const [directoryKey, setDirectoryKey] = useState('');
   const [directory, setDirectory] = useState<Record<string, string>>({});
   const [company, setCompany] = useState(''); const [people, setPeople] = useState<Person[]>([]); const [groups, setGroups] = useState<{ id: string; name: string; sensitive: boolean }[]>([]);
@@ -44,13 +59,16 @@ export default function PeoplePage() {
       const key = draftStorageKey(user.id, `directory:${user.companyId}`);
       setDirectory(readDraft(getDraftStorage('sessionStorage'), key));
       setDirectoryKey(key);
+      setActor({id:user.id, role:user.role});
       setCompany(user.companyId);
     }
     void openDirectory().catch((error: Error) => setMessage(error.message));
   }, [load, request]);
 
   async function post(path: string, body: unknown, method = 'POST') {
-    if (!company) return null;
+    if (!company || busy) return null;
+    setBusy(true);
+    setMessage('');
     try {
       const response = await request(`/api/people${path}?companyId=${company}`, {
         method,
@@ -68,7 +86,7 @@ export default function PeoplePage() {
     } catch (error) {
       setMessage(String(error));
       return null;
-    }
+    } finally { setBusy(false); }
   }
 
   function saveDirectory(fields: Record<string, string>) {
@@ -85,22 +103,165 @@ export default function PeoplePage() {
     if (saved && ['type', 'name', 'sensitive'].every((key) => fields.get(key) === current.get(key))) {
       clearDraft(getDraftStorage('sessionStorage'), directoryKey);
       setDirectory({});
+      setOpened(false);
     }
   }
 
+  const [inviting,setInviting] = useState(false);
+  const [sending,setSending] = useState(false);
+  const [role,setRole] = useState<string>("requester");
   async function invite(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget;
-    if (await post('/invitations', Object.fromEntries(new FormData(form)))) form.reset();
+    if (sending) return;
+    setSending(true);
+    try {
+      if (await post('/invitations', Object.fromEntries(new FormData(form)))) setInviting(false);
+    } finally { setSending(false); }
   }
-  return <main className="ticketWorkspace"><Link href="/">← Neander IT Service Desk workspace</Link><h1>People</h1>{status !== 'active' ? <WorkspaceAccessStatus status={status} retry={retrySessionCheck} /> : <p role="status">{message || (!company ? 'Loading People…' : '')}</p>}
-    {status === 'active' && company && <div className="ticketLayout"><section className="ticketPanel"><h2>Invite a colleague</h2><p>Colleagues receive a personal invitation link that expires in 48 hours.</p><form onSubmit={invite}><label>Email<input name="email" type="email" autoComplete="email" required /></label><label htmlFor="invitation-role">Role</label><select id="invitation-role" name="role">{inviteRoles.map(([value, title]) => <option key={value} value={value}>{title}</option>)}</select><button data-action="primary" disabled={!company}>Queue invitation</button></form><h2>Employee CSV</h2><p>Headers: email,name,role,department,site,group. Preview records row errors before any employee is created.</p><textarea aria-label="Employee CSV" rows={8} value={csv} onChange={(e) => { setCsv(e.target.value); setBatch(null); }} /><button onClick={async () => { const d = await post('', { type: 'import', csv, idempotencyKey: crypto.randomUUID() }); if (d) setBatch(d.batch); }}>Preview import</button>{batch && <><ul>{batch.rows.map((r) => <li key={r.row}>Row {r.row}: {r.values[0]} — {r.errors.join('; ') || 'Ready'}</li>)}</ul><button disabled={!!batch.appliedAt || !batch.rows.length || batch.rows.some((r) => r.errors.length)} onClick={async () => { const d = await post('', { type: 'apply_import', batchId: batch.id }); if (d) setBatch(d.batch); }}>{batch.appliedAt ? 'Imported' : 'Apply import'}</button></>}<h2>New directory record</h2><form onSubmit={createDirectoryRecord}>
-      <label>Type<select name="type" value={directory.type ?? 'department'} onChange={(e) => saveDirectory({ ...directory, type: e.target.value })}><option>department</option><option>site</option><option>group</option></select></label>
-      <label>Name<input name="name" required value={directory.name ?? ''} onChange={(e) => saveDirectory({ ...directory, name: e.target.value })} /></label>
-      <label><input name="sensitive" type="checkbox" checked={directory.sensitive === 'on'} onChange={(e) => saveDirectory({ ...directory, sensitive: e.target.checked ? 'on' : '' })} />Sensitive group (group technicians and managers only)</label>
-      <button>Create</button>
-    </form></section><section className="ticketPanel"><h2>Directory</h2><label>Reassign deactivated staff records to<select value={replacement} onChange={(e) => setReplacement(e.target.value)}><option value="">Current administrator</option>{people.filter((p) => p.active && ['admin','it_manager','technician'].includes(p.role)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><ul className="ticketList">{people.map((p) => <li key={p.id}><div><strong>{p.name}</strong><small>{p.email} · {p.role} · {p.awaitingInvitation ? 'Invitation required' : p.active ? 'active' : 'inactive'}</small><label>Manager<select value={p.managerId ?? ''} onChange={(e) => void post(`/${p.id}`, { managerId: e.target.value || null }, 'PATCH')}><option value="">Not assigned</option>{people.filter((q) => q.active && q.id !== p.id).map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}</select></label><label>Group<select value={p.groupId ?? ''} onChange={(e) => void post(`/${p.id}`, { groupId: e.target.value || null }, 'PATCH')}><option value="">None</option>{groups.map((g) => <option key={g.id} value={g.id}>{g.name}{g.sensitive ? ' (sensitive)' : ''}</option>)}</select></label></div>
-      {p.canCancelInvitation && <button onClick={() => void post(`/${p.id}`, { cancelInvitation: true }, 'PATCH')}>Cancel invitation</button>}
-      {p.awaitingInvitation && <button onClick={() => void post(`/${p.id}`, { reassignOnly: true, reassignTo: replacement || undefined }, 'PATCH')}>Reassign records</button>}
-      {p.active && <button onClick={() => void post(`/${p.id}`, { active: false, reassignTo: replacement || undefined }, 'PATCH')}>Deactivate and reassign</button>}</li>)}</ul></section></div>}</main>;
+
+  const ready = status === "active" && !!company;
+  const names = new Map(people.map(p => [p.id,p.name || p.email]));
+  const teams = new Map(groups.map(g => [g.id,g.name]));
+  const selected = people.find(p => p.id === panel);
+  const roleLabel = (role:string) => inviteRoles.find(([id])=>id===role)?.[1].split(" · ")[0] ?? role;
+  const state = (p:Person) => p.awaitingInvitation ? "Invitation required" : p.active ? "Active" : "Inactive";
+  const rows = people.filter(p => [p.name,p.email,roleLabel(p.role),teams.get(p.groupId ?? ""),names.get(p.managerId ?? "")]
+    .join(" ").toLowerCase().includes(search.trim().toLowerCase()))
+    .sort((a,b) => (a.name || a.email).localeCompare(b.name || b.email) * (descending ? -1 : 1));
+  function show(key:string) {
+    if (busy) return;
+    setMessage(""); setReplacement(""); setConfirm(""); setPanel(key); setOpened(true);
+  }
+  const canEdit = selected && (actor.role === "admin" || (actor.role === "it_manager" && ["requester","approver","technician"].includes(selected.role)));
+  const lastAdmin = selected?.role === "admin" && people.filter(p=>p.active && p.role==="admin").length===1;
+  function choice(label:string, value:string, options:{id:string;name:string}[], change:(id:string)=>void, empty?:string) {
+    return <div className="grid gap-2 text-sm">
+      <label className="font-medium" htmlFor={"field-"+label}>{label}</label>
+      <Select disabled={busy} value={value || "none"} onValueChange={id=>{setConfirm("");change(id==="none"?"":id);}}>
+        <SelectTrigger className="w-full" id={"field-"+label}><SelectValue /></SelectTrigger>
+        <SelectContent position="popper">
+          {empty && <SelectItem value="none">{empty}</SelectItem>}
+          {options.map(o=><SelectItem key={o.id} value={o.id}>{o.name}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
+  }
+  const notice = message && <p role="status" className="text-sm">{message}</p>;
+  return <main className="ticketWorkspace">
+    <PageHeader title="People">
+      {ready && <>
+        <div data-list-search="">
+          <Input type="search" aria-label="Search people" placeholder="Search people" value={search} onChange={e=>setSearch(e.target.value)}/>
+        </div>
+        <Dialog open={inviting} onOpenChange={next=>{ if(!sending){ if(next){setRole("requester");setMessage("");}setInviting(next); } }}>
+      <DialogTrigger asChild><Button variant="outline">Invite a colleague</Button></DialogTrigger>
+      <DialogContent className={modalClass}>
+        <ModalHead title="Invite a colleague" description="Colleagues receive a personal invitation link that expires in 48 hours." />
+        <form className={drawerForm} onSubmit={invite}>
+          <DrawerBody>
+            <label className="grid gap-2 text-sm font-medium">Email<Input name="email" type="email" autoComplete="email" required /></label>
+            <div className="grid gap-2"><label className="text-sm font-medium" htmlFor="invitation-role">Role</label>
+              <Select name="role" value={role} onValueChange={setRole}>
+                <SelectTrigger className="w-full" id="invitation-role" aria-describedby="role-info"><SelectValue /></SelectTrigger>
+                <SelectContent position="popper">{inviteRoles.map(([value,title])=><SelectItem key={value} value={value}>{title.split(" · ")[0]}</SelectItem>)}</SelectContent>
+              </Select>
+              <p id="role-info" className="text-xs text-muted-foreground">{inviteRoles.find(([value])=>value===role)?.[1].split(" · ")[1]}</p>
+            </div>
+            {message && <p role="status">{message}</p>}
+          </DrawerBody>
+          <DrawerFooter><DialogClose asChild><Button type="button" variant="outline" disabled={sending}>Cancel</Button></DialogClose>
+            <Button type="submit" disabled={!company||sending}>{sending?"Queuing…":"Queue invitation"}</Button>
+          </DrawerFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+        <Button variant="outline" onClick={()=>show("import")}>Import CSV</Button>
+        <Button onClick={()=>show("create")}>New record</Button>
+      </>}
+    </PageHeader>
+    {status !== "active" ? <WorkspaceAccessStatus status={status} retry={retrySessionCheck} /> :
+      !company ? <p role="status">{message || "Loading People…"}</p> : !opened && !inviting && notice}
+    {ready && <>
+      <div data-table-frame="" role="region" aria-label="Directory" className="min-w-0 overflow-auto">
+        <Table aria-label="People">
+          <TableHeader><TableRow>
+            <TableHead aria-sort={descending?"descending":"ascending"}><Button variant="ghost" size="sm" onClick={()=>setDescending(!descending)}>Member {descending?"↓":"↑"}</Button></TableHead>
+            <TableHead className="hidden sm:table-cell">Role</TableHead><TableHead>Status</TableHead>
+            <TableHead className="hidden lg:table-cell">Manager</TableHead><TableHead className="hidden lg:table-cell">Group</TableHead>
+          </TableRow></TableHeader>
+          <TableBody>
+            {rows.map(p=><TableRow key={p.id} data-record-row="" className="cursor-pointer" onClick={e=>{
+              e.currentTarget.querySelector("button")?.focus(); show(p.id);
+            }}>
+              <TableCell><button type="button" aria-haspopup="dialog" data-slot="member-trigger" className="flex cursor-pointer items-center gap-3 text-left">
+                <InitialsAvatar id={p.id} name={p.name || p.email} size="small" />
+                <span className="grid max-w-[45vw] sm:max-w-xs">
+                  <span className="truncate font-medium">{p.name || p.email}</span>
+                  {p.name && <span className="truncate text-xs text-muted-foreground">{p.email}</span>}
+                  <span className="text-xs text-muted-foreground sm:hidden">{roleLabel(p.role)}</span>
+                </span>
+              </button></TableCell>
+              <TableCell className="hidden sm:table-cell">{roleLabel(p.role)}</TableCell><TableCell>{state(p)}</TableCell>
+              <TableCell className="hidden lg:table-cell">{names.get(p.managerId ?? "") || "—"}</TableCell>
+              <TableCell className="hidden lg:table-cell">{teams.get(p.groupId ?? "") || "—"}</TableCell>
+            </TableRow>)}
+          </TableBody>
+        </Table>
+        {!rows.length && <p role="status" className="p-6 text-center text-sm">No people found</p>}
+      </div>
+      <RecordDrawer open={opened} close={()=>setOpened(false)} saving={busy}
+        title={panel==="create"?"New directory record":panel==="import"?"Import employees":selected?.name || selected?.email || "Member"}>
+        <div className="grid gap-5 text-sm">
+          {notice}
+          {panel==="create" && <form className="grid gap-5" onSubmit={createDirectoryRecord}>
+            {choice("Type",directory.type ?? "department",["Department","Site","Group"].map(name=>({name,id:name.toLowerCase()})),type=>saveDirectory({...directory,type}))}
+            <input type="hidden" name="type" value={directory.type ?? "department"}/>
+            <label className="grid gap-2">Name<Input name="name" required value={directory.name ?? ""} onChange={e=>saveDirectory({...directory,name:e.target.value})}/></label>
+            <label className="flex gap-2"><input name="sensitive" type="checkbox" checked={directory.sensitive==="on"} onChange={e=>saveDirectory({...directory,sensitive:e.target.checked?"on":""})}/>Sensitive group (group technicians and managers only)</label>
+            <Button disabled={busy}>Create</Button>
+          </form>}
+          {panel==="import" && <>
+            <label className="grid gap-2">Employee CSV
+              <span className="text-muted-foreground">Headers: email,name,role,department,site,group</span>
+              <textarea aria-label="Employee CSV" className="rounded-md border border-input p-3" rows={8} disabled={busy} value={csv} onChange={e=>{setCsv(e.target.value);setBatch(null);setMessage("");}}/>
+            </label>
+            <Button disabled={busy || !csv.trim()} onClick={async()=>{
+              const d=await post("",{type:"import",csv,idempotencyKey:crypto.randomUUID()}); if(d){setBatch(d.batch);setMessage("Preview only. No employees created.");}
+            }}>Preview import</Button>
+            {batch && <>
+              <ul>{batch.rows.map(r=><li key={r.row}>Row {r.row}: {r.values[0]} — {r.errors.join("; ") || "Ready"}</li>)}</ul>
+              <Button disabled={busy || !!batch.appliedAt || !batch.rows.length || batch.rows.some(r=>r.errors.length)} onClick={async()=>{
+                const d=await post("",{type:"apply_import",batchId:batch.id}); if(d)setBatch(d.batch);
+              }}>{batch.appliedAt?"Imported":"Apply import"}</Button>
+            </>}
+          </>}
+          {selected && <>
+            <p className="break-all">{selected.email}</p>
+            <p>{roleLabel(selected.role)} · {state(selected)}</p>
+            {canEdit ? <>
+              {choice("Manager",selected.managerId ?? "",people.filter(p=>p.active && p.id!==selected.id),id=>void post("/"+selected.id,{managerId:id || null},"PATCH"),"Not assigned")}
+              {choice("Group",selected.groupId ?? "",groups.map(g=>({...g,name:g.name+(g.sensitive?" (sensitive)":"")})),id=>void post("/"+selected.id,{groupId:id || null},"PATCH"),"None")}
+              {selected.canCancelInvitation && <Button variant="outline" disabled={busy} onClick={()=>setConfirm("Cancel invitation")}>Cancel invitation</Button>}
+              {(selected.awaitingInvitation || selected.active) && !lastAdmin && <>
+                {choice("Reassign records to",replacement,people.filter(p=>p.active && p.id!==selected.id && ["admin","it_manager","technician"].includes(p.role)),setReplacement,actor.id!==selected.id?"Current administrator":"Choose staff")}
+                {selected.awaitingInvitation && <Button variant="outline" disabled={busy} onClick={()=>setConfirm("Reassign records")}>Reassign records</Button>}
+                {selected.active && <Button variant="outline" disabled={busy || (actor.id===selected.id && !replacement)} onClick={()=>setConfirm("Deactivate and reassign")}>Deactivate and reassign</Button>}
+              </>}
+              {lastAdmin && <p>The workspace needs at least one active administrator.</p>}
+              {confirm && <div role="group" aria-label="Confirm action" className="grid gap-3">
+                <p>{confirm} for {selected.name || selected.email}?</p>
+                <Button variant="outline" disabled={busy} onClick={()=>setConfirm("")}>Cancel</Button>
+                <Button variant="destructive" disabled={busy} onClick={async()=>{
+                  const action=confirm==="Cancel invitation"?{cancelInvitation:true}:{
+                    ...(confirm==="Reassign records"?{reassignOnly:true}:{active:false}),reassignTo:replacement || undefined};
+                  if(await post("/"+selected.id,action,"PATCH")) setOpened(false);
+                }}>Confirm {confirm.toLowerCase()}</Button>
+              </div>}
+            </> : <p>Manager: {names.get(selected.managerId ?? "") || "Not assigned"} · Group: {teams.get(selected.groupId ?? "") || "None"}</p>}
+          </>}
+        </div>
+      </RecordDrawer>
+    </>}
+  </main>;
 }

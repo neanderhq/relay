@@ -1,4 +1,5 @@
 'use client';
+import { PageEnter } from '../app/house/motion';
 import { AppShell } from '../app/house/app-shell';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -39,6 +40,6 @@ export default function AppHeader({ name, email, role, children }: { name?: stri
     account={{name,email:email??"",role:role?.replaceAll("_"," ")??"Member",
       signOut:async()=>{const result=await fetch("/api/auth/sign-out",{method:"POST"});
         if(result.ok) router.refresh(); else window.alert("Could not sign out. Please try again.");}}}>
-    <SignedInWorkspaceContext value={true}><div key={pathname} data-content-enter="">{children}</div></SignedInWorkspaceContext>
+    <SignedInWorkspaceContext value={true}><PageEnter page={pathname}>{children}</PageEnter></SignedInWorkspaceContext>
   </AppShell>;
 }

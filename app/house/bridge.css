@@ -97,3 +97,58 @@ body [data-slot="tabs-list"]:not([data-slide-ready]) > [data-state="active"] {ba
 [data-record-row] .rowSelect { position: relative; z-index: 1; }
 .queuePage [data-action="search"] {background:var(--foreground); color:var(--background); border:0; box-shadow:none;}
 .queuePage [data-action="search"]:hover {opacity:.9;}
+
+/* Preserve the approved mark without clipping it to the old circular tile. */
+:is([data-ui="brand-mark"],.brand-mark):has(img[src="/product-mark.svg?v=faca301b62ce"]), img[src="/product-mark.svg?v=faca301b62ce"] { background:transparent !important; border-radius:26% !important; object-fit:contain; }
+/* This app imports Tailwind utilities without preflight. Scope the recipe defaults to portals. */
+@layer base {
+  :where([data-slot="dialog-content"], [data-slot="select-content"], [data-slot="dialog-overlay"]),
+  :where([data-slot="dialog-content"], [data-slot="select-content"]) * {
+    border: 0 solid var(--border);
+    margin: 0;
+  }
+}
+
+/* Email Campaigns touch targets for shared single-line controls. */
+@media (max-width: 767px) {
+  :is([data-slot="button"], [data-slot="dialog-close"][data-variant], [data-slot="input"], [data-slot="select-trigger"]):not([data-slot="calendar"] *) { min-height: 44px; }
+  [data-slot="button"][data-size^="icon"]:not([data-slot="calendar"] *) { min-width: 44px; }
+  :is([data-slot="input"], [data-slot="textarea"]) { font-size: 16px; }
+}
+
+/* Supply the table recipe's preflight defaults without resetting legacy panels. */
+@layer base {
+  [data-table-frame] table { border-collapse: collapse; }
+  [data-table-frame] :is(tr, th, td, button) { border: 0 solid var(--border); }
+  [data-table-frame] button, [data-drawer] [data-slot="dialog-close"] {
+    background: transparent; padding: 0; color: inherit; font: inherit;
+  }
+}
+
+.ticketDetail input[type="file"][hidden] { display: none; }
+.ticketDetail form[aria-label="Attach a file"] [data-over] { border-color: var(--foreground); }
+.ticketDetail form[aria-label="Attach a file"] label { margin: 0; }
+.ticketDetail form[aria-label="Attach a file"] button { margin: 0; }
+.ticketDetail article { overflow-wrap: anywhere; }
+.ticketDetail article small { color: var(--muted-foreground); }
+.ticketDetail :is(input,select,textarea) { min-width: 0; }
+@media (min-width: 960px) {
+  .ticketDetail { grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr); }
+}
+@media (max-width: 959px) {
+  .ticketDetail { grid-template-columns: minmax(0,1fr); }
+}
+@layer base {
+  .ticketDetail [data-slot="button"], [data-heading-actions] [data-slot="button"] {
+    border: 0 solid var(--border);
+    background-color: transparent;
+    color: inherit;
+  }
+}
+@media (min-width: 768px) {
+  [data-heading-actions]:has([data-list-search]) {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+}

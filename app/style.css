@@ -21,7 +21,6 @@ a:not([data-slot="button"]):hover { text-decoration-color: var(--muted-foregroun
 .identity strong { font-size: 14px; font-weight: 600; }
 .identity span:last-child { color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
 .statusDot { width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: #a3a3a3; }
-.statusDot.signedIn { background: var(--success); }
 .moduleGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; padding: 24px 0; }
 .moduleCard { display: flex; flex-direction: column; padding: 24px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); }
 .moduleCard.planned { background: var(--sidebar); }
