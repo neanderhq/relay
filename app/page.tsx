@@ -4,9 +4,11 @@ import { getDb } from '../db/client.ts';
 import { memberships } from '../db/schema.ts';
 import { sessionToken } from '../lib/auth/http.ts';
 import { getSession } from '../lib/auth/service.ts';
+import { waitingApprovals } from '../lib/approvals.ts';
 import { queryTickets } from '../lib/tickets/queries.ts';
 import { Button } from '../components/ui/button';
 import { OpenTickets } from '../components/open-tickets';
+import { WaitingApprovals } from '../components/waiting-approvals';
 import { AlertIcon, ClockIcon, PauseIcon, PersonIcon, TicketIcon } from './house/glyphs';
 import { PageHeader } from './house/page-header';
 import { StatCards, type Stat } from './house/stat-cards';
@@ -21,10 +23,11 @@ export default async function Home() {
 
   const { companyId, role } = current.membership, staff = ['admin', 'it_manager', 'technician'].includes(role);
   const list = (filters: Record<string, string>, pageSize = 1) => queryTickets(companyId, current.user.id, role, { ...filters, pageSize });
-  const [open, working, pending, unassigned, resolved, members] = await Promise.all([
+  const [open, working, pending, unassigned, resolved, members, approvals] = await Promise.all([
     list({ status: 'open' }, 6), list({ status: 'in_progress' }), list({ status: 'pending' }),
     staff ? list({ status: 'open', assigneeId: 'unassigned' }) : null, staff ? null : list({ status: 'resolved' }),
     role === 'admin' ? getDb().select({ total: rowsIn() }).from(memberships).where(eq(memberships.companyId, companyId)) : null,
+    waitingApprovals(companyId, current.user.id, role),
   ]);
   const stats: Stat[] = [
     { label: 'Open', value: open.total, icon: TicketIcon, tone: 'work', amount: 'Not started yet', href: '/tickets?status=open' },
@@ -41,6 +44,9 @@ export default async function Home() {
       <Button asChild variant="outline"><Link href="/people">Invite your team</Link></Button>
     </section>}
     <StatCards label="Ticket overview" items={stats} />
+    {(approvals.length > 0 || role === 'approver') && <section className="desk-section"><h2>Waiting for your approval</h2>
+      <WaitingApprovals rows={approvals.map(row => ({ ...row, createdAt: row.createdAt.toISOString() }))} />
+    </section>}
     <section className="desk-section"><h2>{staff ? 'Open the longest' : 'Your open tickets'}</h2>
       <OpenTickets rows={open.tickets.map(({ id, subject, type, priority, createdAt }) => ({ id, subject, type, priority, createdAt: createdAt.toISOString() }))} />
     </section>

@@ -11,13 +11,14 @@ import { RecordDrawer } from '../house/record-drawer';
 type Role = 'admin' | 'it_manager' | 'technician' | 'requester' | 'approver';
 type ChangeType = 'standard' | 'normal' | 'emergency';
 type ChangeTemplate = { id: string; name: string; type: ChangeType; risk: number; implementationPlan: string; testPlan: string; rollbackPlan: string };
-type Change = { id: string; number: string; title: string; description: string; type: ChangeType; status: string; version: number; requesterId: string; ownerId: string | null; outcome: string | null };
+type Change = { id: string; number: string; title: string; description: string; type: ChangeType; status: string; version: number; requesterId: string; ownerId: string | null; outcome: string | null; risk: number; implementationPlan: string; testPlan: string; rollbackPlan: string };
 type Person = { id: string; name: string; role: Role };
 type Me = { user: { id: string; companyId: string; role: Role } };
 const staff: Role[] = ['admin', 'it_manager', 'technician'];
 const approvers: Role[] = ['admin', 'it_manager'];
 
 const types: Option[] = [['standard', 'Standard'], ['normal', 'Normal'], ['emergency', 'Emergency']];
+const risks: Option[] = [['1', '1 · Very low'], ['2', '2 · Low'], ['3', '3 · Medium'], ['4', '4 · High'], ['5', '5 · Very high']];
 const finished = ['completed', 'failed', 'rolled_back', 'cancelled'];
 const statuses = ['draft', 'pending_approval', 'approved', 'scheduled', 'implementing', ...finished, 'rejected'];
 
@@ -37,8 +38,8 @@ export default function ChangesPage() {
       const { user } = await readJson(await fetch('/api/me')) as Me;
       setMe(user);
       const [changeData, peopleData] = await Promise.all([
-        readJson(await fetch(`/api/changes?companyId=${encodeURIComponent(user.companyId)}`)),
-        readJson(await fetch(`/api/people/directory?companyId=${encodeURIComponent(user.companyId)}`)),
+        fetch(`/api/changes?companyId=${encodeURIComponent(user.companyId)}`).then(readJson),
+        fetch(`/api/people/directory?companyId=${encodeURIComponent(user.companyId)}`).then(readJson),
       ]);
       setRows(changeData.changes ?? []);
       setTemplates(changeData.templates ?? []);
@@ -113,7 +114,7 @@ export default function ChangesPage() {
       <ListSearch label="Search changes" value={search} onChange={setSearch} />
     </div>
     <Records label="Changes" rows={shown} open={(row) => { setMessage(''); setError(''); setSelectedId(row.id); setOpened(true); }}
-      empty={rows.length ? 'No changes match. Try another search or filter.' : 'No changes yet. Plan one from a template.'} columns={[
+      empty={rows.length ? 'No changes match. Try another search or filter.' : isStaff ? 'No changes yet. Plan one from a template.' : 'No changes yet.'} columns={[
         { head: count(shown.length, 'change'), cell: (row) => <><span>{row.title}</span><small>{row.number}</small></> },
         { head: 'Status', cell: (row) => <Status value={row.status} /> },
         { head: 'Type', from: 'sm', cell: (row) => sentenceLabel(row.type) },
@@ -126,8 +127,9 @@ export default function ChangesPage() {
       {change && <div className="grid gap-5">
         <Notice>{message || (!panel && error)}</Notice>
         <div className="desk-part"><p>{change.description}</p>
-          <Facts items={[['Number', change.number], ['Status', <Status key="status" value={change.status} />], ['Type', sentenceLabel(change.type)],
+          <Facts items={[['Number', change.number], ['Status', <Status key="status" value={change.status} />], ['Type', sentenceLabel(change.type)], ['Risk', risks.find(([value]) => value === String(change.risk))?.[1] ?? change.risk],
             ['Requested by', <Owner key="requester" id={change.requesterId} name={nameOf(change.requesterId)} />], ['Owner', <Owner key="owner" id={change.ownerId} name={nameOf(change.ownerId)} />]]} /></div>
+        {([['Implementation plan', change.implementationPlan], ['Test plan', change.testPlan], ['Rollback plan', change.rollbackPlan]] as const).map(([title, plan]) => plan && <section key={title} className="desk-part"><h3>{title}</h3><p className="whitespace-pre-wrap">{plan}</p></section>)}
         {change.outcome && <section className="desk-part"><h3>Outcome</h3><p className="whitespace-pre-wrap">{change.outcome}</p></section>}
       </div>}
     </RecordDrawer>
@@ -139,7 +141,7 @@ export default function ChangesPage() {
     </FormPanel>
     <FormPanel open={panel === 'template'} close={() => setPanel('')} title="New template" description={templates.length ? undefined : 'Changes start from a template. Create your first one.'} submit="Save template" busy={busy} error={error} onSubmit={createTemplate}>
       <Field label="Name" name="name" required /><Choice label="Type" name="type" initial="standard" options={types} />
-      <Choice label="Risk" name="risk" initial="2" options={[['1', '1 · Very low'], ['2', '2 · Low'], ['3', '3 · Medium'], ['4', '4 · High'], ['5', '5 · Very high']]} />
+      <Choice label="Risk" name="risk" initial="2" options={risks} />
       <LongField label="Implementation plan" name="implementationPlan" required /><LongField label="Test plan" name="testPlan" required /><LongField label="Rollback plan" name="rollbackPlan" required />
     </FormPanel>
     {change && <FormPanel small open={panel === 'status'} close={() => setPanel('')} title="Update status" submit="Update status" busy={busy} error={error} onSubmit={async (fields) => {

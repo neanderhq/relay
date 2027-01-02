@@ -25,7 +25,11 @@ test('catalog requests enforce ordered approvals, idempotency, and tenant bounda
     await sql`update users set active=false where id=${inactiveAccount.id}`;
     await sql`update memberships set manager_id = ${requester.id} where user_id = ${requester.id} and company_id = ${companyA.id}`;
     const catalog = await import('../lib/catalog/service.ts');
-    await catalog.ensureDefaultCatalogForms(companyA.id);
+    // People who open an empty catalog at the same moment all get the same forms.
+    const opened = await Promise.all([1, 2, 3, 4].map(() => catalog.ensureDefaultCatalogForms(companyA.id)));
+    assert.equal(new Set(opened.map((forms) => JSON.stringify(forms.map(({ id }) => id)))).size, 1);
+    const { waitingApprovals } = await import('../lib/approvals.ts');
+    const waitsFor = async (user, role, item) => (await waitingApprovals(companyA.id, user.id, role)).some(({ id }) => id === item.id);
     process.env.RELAY_PUBLIC_URL = 'https://relay.example.test';
     const request = await catalog.createCatalogRequest(companyA.id, requester.id, 'requester', 'laptop', { model: 'Standard', startDate: '2026-12-01', reason: 'New starter' });
     await sql`update catalog_approvals set approver_id=${manager.id} where request_id=${request.id} and stage='manager'`;
@@ -73,10 +77,16 @@ test('catalog requests enforce ordered approvals, idempotency, and tenant bounda
     assert.equal(requesterRoleApproval.decision, 'approved');
     await assert.rejects(() => catalog.addCatalogTask(companyA.id, owner.id, 'technician', request.id, 'Prepare laptop'), /approved/);
     await assert.rejects(() => catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', request.revision), /Manager approval/);
+    assert.equal(await waitsFor(manager, 'it_manager', request), true);
+    assert.equal(await waitsFor(owner, 'technician', request), false, 'the service owner waits for the manager');
     const managerApproval = await catalog.decideCatalogApproval(companyA.id, manager.id, 'it_manager', request.id, 'manager', 'approved', request.revision, undefined, 'manager-1');
     assert.equal(managerApproval.decision, 'approved');
+    assert.equal(await waitsFor(manager, 'it_manager', request), false);
+    assert.equal(await waitsFor(owner, 'technician', request), true);
+    assert.equal((await waitingApprovals(companyB.id, owner.id, 'technician')).length, 0);
     const ownerApproval = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', request.revision + 1, undefined, 'owner-1');
     assert.equal(ownerApproval.decision, 'approved');
+    assert.equal(await waitsFor(owner, 'technician', request), false);
     const duplicate = await catalog.decideCatalogApproval(companyA.id, owner.id, 'technician', request.id, 'service_owner', 'approved', request.revision + 1, undefined, 'owner-1');
     assert.equal(duplicate.id, ownerApproval.id);
     const task = await catalog.addCatalogTask(companyA.id, owner.id, 'technician', request.id, 'Prepare laptop', owner.id, 'task-1');
