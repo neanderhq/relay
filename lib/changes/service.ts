@@ -45,7 +45,7 @@ export async function approveChange(companyId: string, actorUserId: string, acto
     if (change.type === 'emergency' && actorRole !== 'admin') throw new ForbiddenError('Emergency changes require an administrator approval');
     if (change.version !== version) throw new ConflictError('Stale change approval; reload before deciding');
     if (actorUserId === change.requesterId || actorUserId === change.ownerId) throw new ForbiddenError('Change requesters and owners cannot approve their own change');
-    const [updated] = await tx.update(changes).set({ status: decision === 'approved' ? 'approved' : 'draft', version: decision === 'rejected' ? change.version + 1 : change.version, updatedAt: new Date() }).where(and(eq(changes.id, changeId), eq(changes.companyId, companyId), eq(changes.status, 'pending_approval'), eq(changes.version, version))).returning();
+    const [updated] = await tx.update(changes).set({ status: decision === 'approved' ? 'approved' : 'draft', version: decision === 'rejected' ? change.version + 1 : change.version, approvalVersion: null, updatedAt: new Date() }).where(and(eq(changes.id, changeId), eq(changes.companyId, companyId), eq(changes.status, 'pending_approval'), eq(changes.version, version))).returning();
     if (!updated) throw new ConflictError('Change is not awaiting approval');
     const [approval] = await tx.insert(changeApprovals).values({ companyId, changeId, approverId: actorUserId, state: decision, version, comment: comment ?? null, decisionAt: new Date(), idempotencyKey }).returning();     await tx.insert(changeAudit).values({ companyId, changeId, actorUserId, action: `change.${decision}`, details: { version } }); return approval;
   });
@@ -65,11 +65,20 @@ export async function updateChange(companyId: string, actorUserId: string, actor
     if (reassignedOwner) await assertActiveStaff(tx, companyId, reassignedOwner, 'Change owner');
     // A material edit after drafting sends the change back for approval; any earlier decision no longer applies.
     const reapprove = material && current.status !== 'draft'; const resubmit = current.status === 'draft' && input.status === 'pending_approval';
+    const startsApproval = reapprove || resubmit;
+    const version = current.version + 1;
+    const status = reapprove ? 'pending_approval' : input.status ?? current.status;
+    // Keep the queue version stable across edits that do not restart approval.
+    const approvalVersion = status !== 'pending_approval' ? null
+      : startsApproval ? version : current.approvalVersion ?? current.version;
     const { emergencyReviewed, services: serviceIds, assets: assetIds, ...fields } = input;
     if (emergencyReviewed && current.type !== 'emergency') throw new Error('Post-implementation review is only for emergency changes');
     if (emergencyReviewed && !['implementing','failed','rolled_back'].includes(current.status)) throw new Error('Post-implementation review is only allowed after implementation begins');
     if (emergencyReviewed && actorRole !== 'admin' && actorRole !== 'it_manager') throw new ForbiddenError('Only a manager may record the emergency review');
-    const [updated] = await tx.update(changes).set({ ...fields, emergencyReviewedAt: emergencyReviewed ? new Date() : undefined, ...plans, version: current.version + 1, status: reapprove ? 'pending_approval' : input.status ?? current.status, updatedAt: new Date() }).where(and(eq(changes.id, changeId), eq(changes.companyId, companyId), eq(changes.version, Number(body.version)))).returning();
+    const [updated] = await tx.update(changes).set({
+      ...fields, emergencyReviewedAt: emergencyReviewed ? new Date() : undefined, ...plans,
+      version, status, approvalVersion, updatedAt: new Date(),
+    }).where(and(eq(changes.id, changeId), eq(changes.companyId, companyId), eq(changes.version, Number(body.version)))).returning();
     if (!updated) throw new ConflictError('Change was changed by someone else; reload before retrying');
     if (serviceIds) {
       const valid = serviceIds.length ? await tx.select({ id: services.id }).from(services).where(and(eq(services.companyId, companyId), inArray(services.id, serviceIds))) : [];
@@ -83,8 +92,8 @@ export async function updateChange(companyId: string, actorUserId: string, actor
       await tx.delete(changeAssets).where(eq(changeAssets.changeId, changeId));
       if (assetIds.length) await tx.insert(changeAssets).values(assetIds.map((assetId) => ({ changeId, assetId })));
     }
-    if((reapprove||resubmit)&&updated.status==='pending_approval'){
-      const approvers=await tx.select({userId:memberships.userId,email:users.email}).from(memberships).innerJoin(users,eq(users.id,memberships.userId)).where(and(eq(memberships.companyId,companyId),eq(memberships.active,true),eq(users.active,true),inArray(memberships.role,current.type==='emergency'?['admin']:['admin','it_manager'])));
+    if (startsApproval) {
+      const approvers=await tx.select({userId:memberships.userId,email:users.email}).from(memberships).innerJoin(users,eq(users.id,memberships.userId)).where(and(eq(memberships.companyId,companyId),eq(memberships.active,true),eq(users.active,true),inArray(memberships.role,updated.type==='emergency'?['admin']:['admin','it_manager'])));
       for(const approver of approvers)if(approver.userId!==updated.requesterId&&approver.userId!==updated.ownerId)await queueMail(tx,companyId,'change_approval',`change-approval:${updated.id}:${updated.version}:${approver.userId}`,{
         email: approver.email, subject: `Approval required for ${updated.number}`,
         preview: 'A service change is ready for your review.',

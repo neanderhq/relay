@@ -9,7 +9,6 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { getSql } from '../db/client.ts';
 import { createAsset, importAssets } from '../lib/assets/service.ts';
-import { createChange, updateChange } from '../lib/changes/service.ts';
 import { createArticle, submitArticleReview } from '../lib/knowledge/service.ts';
 import { applyImport, previewImport } from '../lib/people/workflows.ts';
 import { createProblem, linkProblemTicket, updateProblem } from '../lib/problems/service.ts';
@@ -135,29 +134,31 @@ test('routing migration and backups retain company targets and preserve history 
     await updateProblem(source.id, manager.id, 'admin', ownedProblem.id, {
       version: ownedProblem.version, ownerId: problemOwner.id.toUpperCase(),
     });
-    const ownedChange = await createChange(source.id, manager.id, 'admin', {
-      number: 'CHG-OWNER', type: 'normal', title: 'Preserved change owner', description: 'Fictional change',
-      risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
-    });
-    await updateChange(source.id, manager.id, 'admin', ownedChange.id, {
-      version: ownedChange.version, ownerId: changeOwner.id.toUpperCase(),
-    });
+    // Keep the old-schema owner fixtures independent of the current change service.
+    const legacyChangeRow = async (number, title, owner, details = {}) => {
+      const { rows: [change] } = await pool.query(`
+        INSERT INTO changes (company_id, number, type, title, description, requester_id, owner_id,
+          risk, implementation_plan, test_plan, rollback_plan)
+        VALUES ($1,$2,'normal',$3,'Fictional change',$4,$5,1,'Install','Verify','Revert')
+        RETURNING id, number`, [source.id, number, title, manager.id, owner]);
+      await pool.query(`INSERT INTO change_audit (company_id, change_id, actor_user_id, action, details)
+        VALUES ($1,$2,$3,'change.created',$4)`, [source.id, change.id, manager.id, details]);
+      return change;
+    };
+    const ownedChange = await legacyChangeRow('CHG-OWNER', 'Preserved change owner', changeOwner.id, { ownerEvidenceRecorded: true });
+    await pool.query('UPDATE changes SET version=2 WHERE id=$1', [ownedChange.id]);
+    await pool.query(`INSERT INTO change_audit (company_id, change_id, actor_user_id, action, details)
+      VALUES ($1,$2,$3,'change.material_edit',jsonb_build_object('ownerId',$4::text))`,
+      [source.id, ownedChange.id, manager.id, changeOwner.id.toUpperCase()]);
+    await pool.query(`INSERT INTO people_audit (company_id, actor_user_id, target_user_id, action, details)
+      VALUES ($1,$2,$3,'change.owner_verified',jsonb_build_object('changeId',$4::text))`,
+      [source.id, manager.id, changeOwner.id, ownedChange.id]);
     const priorProblem = await createProblem(source.id, manager.id, 'admin', {
       number: 'PRB-PRIOR', title: 'Pre-patch problem owner', description: 'Fictional prior record', ownerId: priorProblemOwner.id,
     });
     await pool.query("DELETE FROM people_audit WHERE action='problem.owner_verified' AND details->>'problemId'=$1", [priorProblem.id]);
-    const priorChange = await createChange(source.id, manager.id, 'admin', {
-      number: 'CHG-PRIOR', type: 'normal', title: 'Pre-patch change owner', description: 'Fictional prior record',
-      ownerId: priorChangeOwner.id, risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
-    });
-    await pool.query("DELETE FROM people_audit WHERE action='change.owner_verified' AND details->>'changeId'=$1", [priorChange.id]);
-    await pool.query("UPDATE change_audit SET details=details-'ownerEvidenceRecorded' WHERE change_id=$1", [priorChange.id]);
-    const legacyChange = await createChange(source.id, manager.id, 'admin', {
-      number: 'CHG-LEGACY', type: 'normal', title: 'Legacy change owner', description: 'Fictional legacy record',
-      risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
-    });
-    await pool.query("UPDATE change_audit SET details='{}' WHERE change_id=$1", [legacyChange.id]);
-    await pool.query('UPDATE changes SET owner_id=$1 WHERE id=$2', [outsider.id, legacyChange.id]);
+    const priorChange = await legacyChangeRow('CHG-PRIOR', 'Pre-patch change owner', priorChangeOwner.id, { services: [], assets: [] });
+    const legacyChange = await legacyChangeRow('CHG-LEGACY', 'Legacy change owner', outsider.id);
     const legacyProblem = await createProblem(source.id, manager.id, 'admin', {
       number: 'PRB-LEGACY', title: 'Legacy owner reference', description: 'Fictional legacy record',
     });
@@ -171,12 +172,8 @@ test('routing migration and backups retain company targets and preserve history 
       number: 'PRB-UNDOCUMENTED', title: 'Former problem owner', description: 'Fictional legacy record',
       ownerId: undocumentedOwner.id,
     });
-    const undocumentedChange = await createChange(source.id, manager.id, 'admin', {
-      number: 'CHG-UNDOCUMENTED', type: 'normal', title: 'Former change owner', description: 'Fictional legacy record',
-      ownerId: undocumentedOwner.id, risk: 1, implementationPlan: 'Install', testPlan: 'Verify', rollbackPlan: 'Revert',
-    });
+    const undocumentedChange = await legacyChangeRow('CHG-UNDOCUMENTED', 'Former change owner', undocumentedOwner.id);
     await pool.query("DELETE FROM people_audit WHERE company_id=$1 AND target_user_id=$2", [source.id, undocumentedOwner.id]);
-    await pool.query("UPDATE change_audit SET details='{}' WHERE change_id=$1", [undocumentedChange.id]);
     const [legacyAsset] = await createAsset(source.id, 'admin', {
       assetTag: 'LEGACY-CUSTODY', type: 'equipment', name: 'Fictional legacy asset',
     });

@@ -197,6 +197,13 @@
       "when": 1795451800000,
       "tag": "0028_restored_catalog_owner",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795451900000,
+      "tag": "0029_change_approval_version",
+      "breakpoints": true
     }
   ]
 }
