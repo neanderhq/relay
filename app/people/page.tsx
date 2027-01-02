@@ -165,7 +165,7 @@ export default function PeoplePage() {
             <div className="grid gap-2"><label className="text-sm font-medium" htmlFor="invitation-role">Role</label>
               <Select name="role" value={role} onValueChange={setRole}>
                 <SelectTrigger className="w-full" id="invitation-role" aria-describedby="role-info"><SelectValue /></SelectTrigger>
-                <SelectContent position="popper">{inviteRoles.map(([value,title])=><SelectItem key={value} value={value}>{title.split(" · ")[0]}</SelectItem>)}</SelectContent>
+                <SelectContent position="popper">{inviteRoles.filter(([value])=>actor.role==="admin" || !["it_manager","admin"].includes(value)).map(([value,title])=><SelectItem key={value} value={value}>{title.split(" · ")[0]}</SelectItem>)}</SelectContent>
               </Select>
               <p id="role-info" className="text-xs text-muted-foreground">{inviteRoles.find(([value])=>value===role)?.[1].split(" · ")[1]}</p>
             </div>
@@ -243,7 +243,7 @@ export default function PeoplePage() {
               {choice("Group",selected.groupId ?? "",groups.map(g=>({...g,name:g.name+(g.sensitive?" (sensitive)":"")})),id=>void post("/"+selected.id,{groupId:id || null},"PATCH"),"None")}
               {selected.canCancelInvitation && <Button variant="outline" disabled={busy} onClick={()=>setConfirm("Cancel invitation")}>Cancel invitation</Button>}
               {(selected.awaitingInvitation || selected.active) && !lastAdmin && <>
-                {choice("Reassign records to",replacement,people.filter(p=>p.active && p.id!==selected.id && ["admin","it_manager","technician"].includes(p.role)),setReplacement,actor.id!==selected.id?"Current administrator":"Choose staff")}
+                {choice("Reassign records to",replacement,people.filter(p=>p.active && p.id!==selected.id && ["admin","it_manager","technician"].includes(p.role)),setReplacement,actor.id!==selected.id?"Me":"Choose staff")}
                 {selected.awaitingInvitation && <Button variant="outline" disabled={busy} onClick={()=>setConfirm("Reassign records")}>Reassign records</Button>}
                 {selected.active && <Button variant="outline" disabled={busy || (actor.id===selected.id && !replacement)} onClick={()=>setConfirm("Deactivate and reassign")}>Deactivate and reassign</Button>}
               </>}
